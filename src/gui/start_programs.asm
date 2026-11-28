@@ -1,6 +1,6 @@
 ;; MODULE gui/start_programs
 ;; LAYER 6
-;; EXPORTS start_programs_open_update_restart, start_programs_init, start_programs_open_help, start_programs_tick, start_programs_cmd_formload, start_programs_click, start_programs_key_filter, sp_arm_holds, sp_disarm, sp_disarm_settings, sp_arm_card_wid, sp_ptr_up_x, sp_ptr_up_y, sp_ptr_up_seq, sp_ptr_inj_seq, sp_form_widgets_n
+;; EXPORTS start_programs_open_update_restart, start_programs_init, start_programs_open_help, start_programs_tick, start_programs_cmd_formload, start_programs_click, start_programs_key_filter, sp_arm_holds, sp_disarm, sp_disarm_settings, sp_arm_card_wid, sp_ptr_up_x, sp_ptr_up_y, sp_ptr_up_seq, sp_ptr_inj_seq, sp_form_widgets_n, sp_help_scan
 ;; IMPORTS gui/settings_terminal_network, gui/settings_updates, gui/settings_update_backend, gui/app_reader, gui/form_loader, gui/widget, gui/window_mgmt, gui/terminal_app, gui/power_exec, gui/settings_prefs, gui/help_view, gui/wifi_local, gui/wm_pointer, dev/input/ps2, boot/gop, svc/command, svc/command_cons, boot/serial, sec/keyprov, svc/command_auth_lab, sec/principal
 ;; CAPS CAP_GUI
 ;; OWNER saga:msi_start_programs_settings
@@ -1149,9 +1149,9 @@ start_programs_tick:
     call wifi_local_tick
 %endif
     call sp_apps_tick
-    cmp  byte [rel stp_pending], 0
-    je   .power
-    call sp_settings_scan               ; RCQ-17: a recorded Settings action
+    ; Search text changes do not queue an action. Discover the live form and
+    ; let its idle tick refresh results as well as consume recorded actions.
+    call sp_settings_scan
     call settings_prefs_tick
 .power:
     movzx eax, byte [rel sp_pending]

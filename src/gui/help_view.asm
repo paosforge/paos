@@ -1,7 +1,7 @@
 ;; MODULE gui/help_view
 ;; LAYER 6
 ;; EXPORTS help_view_init, help_view_get, help_view_draw, help_view_hit, help_view_key, help_view_click, help_view_type, hv_ids, hv_slot, hv_live
-;; IMPORTS gui/widget, gui/window_mgmt, gui/l10n_paint, gui/res_pack_boot, svc/command_auth, sec/session, boot/serial
+;; IMPORTS gui/widget, gui/window_mgmt, gui/start_programs, gui/l10n_paint, gui/res_pack_boot, svc/command_auth, sec/session, core/lib/str, boot/serial
 ;; CAPS CAP_GUI
 ;; OWNER rc-input-claude
 ;; CONTEXT: bsp_only
@@ -30,8 +30,8 @@
 ;
 ; READ-ONLY. The view writes only its own hv_* state: no setting, file, verb or
 ; network. A key or a click only navigates, so an injected one needs no origin
-; gate (rc-sec classifies the start_programs route). WIDGETSET on the view is
-; refused.
+; gate (rc-sec classifies the start_programs route). WIDGETSET navigate routes
+; only named navigation keys through that same handler; content writes stay refused.
 ;
 ; KEYS (the Help window focused; the view itself is not a focus stop, so focus
 ; rests on the buttons and these keys act from any of them; Tab stays the kit's):
@@ -97,9 +97,49 @@ help_view_init:
     mov  eax, 1
     ret
 
-; help_view_set: WIDGETSET on the view is refused (read-only). -> EAX 1
+; WIDGETSET <view> navigate <key>: navigation, never a content write.
+; Uses the existing exact-live-instance read validation, then the same native
+; Help key handler. The registered WIDGETSET command owns caller/host authority.
+; Keys are named below; no key is sent to the shared ring or another window.
+; -> EAX 0 on accepted navigation, 1 for an unsupported field/key/live instance.
 help_view_set:
+    push rbx
+    push r12
+    push r13
+    mov  r12d, edi
+    mov  r13, rdx
+    lea  rdi, [rel hv_s_navigate]
+    call strcmp
+    test eax, eax
+    jnz  .bad
+    lea  rbx, [rel hv_nav_keys]
+.find:
+    mov  rdi, rbx
+    mov  rsi, r13
+    call strcmp
+    test eax, eax
+    jz   .key
+    add  rbx, 16
+    cmp  qword [rbx], 0
+    jne  .find
+.bad:
     mov  eax, 1
+    jmp  .out
+.key:
+    call sp_help_scan                   ; same form-owned scan as native keys/clicks
+    mov  edi, r12d
+    lea  rsi, [rel hv_s_state_field]
+    call help_view_get
+    test rax, rax
+    jz   .bad
+    mov  eax, [rbx + 8]
+    mov  edi, r12d
+    call help_view_key
+    xor  eax, 1                        ; native taken=1 -> setter accepted=0
+.out:
+    pop  r13
+    pop  r12
+    pop  rbx
     ret
 
 ; ---------------------------------------------------------------------------
@@ -228,7 +268,169 @@ help_view_get:
     pop  rbx
     ret
 .token:
-    jmp  wgt_label_get
+    jmp  help_view_get_text
+
+; Read public Help content through the same native widget getter. Fields are
+; title, blocks, block:<zero-based decimal>. On Contents, blocks are the page
+; titles; on a page, its resource/native blocks. No navigation or paint occurs.
+; value/text retain the original form token. Every new field first uses the
+; exact state getter's live/birth/window/type/lock admission above.
+help_view_get_text:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  r12d, edi
+    mov  r13, rsi
+    xor  ebx, ebx                      ; title
+    lea  rdi, [rel hv_s_title_field]
+    call strcmp
+    test eax, eax
+    jz   .admit
+    inc  ebx                           ; blocks
+    lea  rdi, [rel hv_s_blocks_field]
+    mov  rsi, r13
+    call strcmp
+    test eax, eax
+    jz   .admit
+    lea  rdi, [rel hv_s_block_prefix]
+    mov  rsi, r13
+    mov  ecx, 6
+.prefix:
+    mov  al, [rsi]
+    cmp  al, [rdi]
+    jne  .token
+    inc  rsi
+    inc  rdi
+    dec  ecx
+    jnz  .prefix
+    mov  ebx, 2                        ; block:<index>
+    xor  r14d, r14d
+    cmp  byte [rsi], 0
+    je   .bad
+.index:
+    movzx eax, byte [rsi]
+    test eax, eax
+    jz   .admit
+    sub  eax, '0'
+    cmp  eax, 9
+    ja   .bad
+    cmp  r14d, 6553                    ; bounded before multiply/add
+    ja   .bad
+    imul r14d, r14d, 10
+    add  r14d, eax
+    cmp  r14d, 65535
+    ja   .bad
+    inc  rsi
+    jmp  .index
+.admit:
+    mov  edi, r12d
+    lea  rsi, [rel hv_s_state_field]
+    call help_view_get
+    test rax, rax
+    jz   .bad
+    call hv_help_page_count
+    mov  ebp, eax
+    test eax, eax
+    jz   .unavailable
+    mov  r15d, [rel hv_page]
+    cmp  r15d, -1
+    je   .contents
+    mov  edi, r15d
+    call hv_help_page
+    test eax, eax
+    jz   .bad
+    mov  ebp, ecx
+    cmp  ebx, 1
+    je   .count
+    mov  esi, -1
+    test ebx, ebx
+    jz   .record
+    cmp  r14d, ebp
+    jae  .bad
+    mov  esi, r14d
+    jmp  .record
+.contents:
+    cmp  ebx, 1
+    je   .count
+    test ebx, ebx
+    jz   .contents_title
+    cmp  r14d, ebp
+    jae  .bad
+    mov  r15d, r14d
+    mov  esi, -1
+.record:
+    mov  edi, r15d
+    call hv_help_is_commands
+    test eax, eax
+    jnz  .native
+    mov  edi, r15d
+    lea  r8, [rel hv_text_buf]
+    mov  ecx, 1025
+    call l10n_help_copy                 ; exact trusted painter composition
+    test eax, eax
+    js   .bad
+    lea  rax, [rel hv_text_buf]
+    jmp  .out
+.native:
+    mov  edi, esi
+    call command_catalog_block_text    ; same generated block as native paint
+    test rsi, rsi
+    jz   .bad
+    lea  rdi, [rel hv_text_buf]
+    xor  ecx, ecx
+.native_size:
+    cmp  ecx, 1024
+    ja   .bad
+    cmp  byte [rsi + rcx], 0
+    je   .native_copy
+    inc  ecx
+    jmp  .native_size
+.native_copy:
+    xor  edx, edx
+.native_byte:
+    mov  al, [rsi + rdx]
+    mov  [rdi + rdx], al
+    inc  edx
+    test al, al
+    jnz  .native_byte
+    mov  rax, rdi
+    jmp  .out
+.count:
+    lea  rdi, [rel hv_text_buf]
+    push rdi
+    mov  eax, ebp
+    call hv_state_put_dec
+    mov  byte [rdi], 0
+    pop  rax
+    jmp  .out
+.unavailable:
+    cmp  ebx, 1
+    je   .count                         ; no pack has zero content blocks
+    test ebx, ebx
+    jnz  .bad
+    lea  rax, [rel hv_s_unavailable]
+    jmp  .out
+.contents_title:
+    lea  rax, [rel hv_s_contents_title]
+    jmp  .out
+.token:
+    mov  edi, r12d
+    mov  rsi, r13
+    call wgt_label_get
+    jmp  .out
+.bad:
+    xor  eax, eax
+.out:
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    pop  rbx
+    ret
 
 ; Only fixed protocol literals and bounded unsigned integers enter the 96-byte
 ; scratch (maximum 75 bytes including NUL, even for ten-digit u32 numbers).
@@ -1163,6 +1365,28 @@ hv_help_paint:
     call l10n_help_paint
     ret
 
+; Fixed protocol navigation tokens (qword names include their NUL padding).
+hv_s_navigate:    db "navigate", 0
+hv_s_state_field: db "state", 0
+hv_s_title_field: db "title", 0
+hv_s_blocks_field: db "blocks", 0
+hv_s_block_prefix: db "block:", 0
+hv_s_contents_title: db "Contents", 0
+hv_nav_keys:
+    dq "up", GUI_KEY_UP
+    dq "down", GUI_KEY_DOWN
+    dq "home", GUI_KEY_HOME
+    dq "end", GUI_KEY_END
+    dq "pgup", GUI_KEY_PGUP
+    dq "pgdn", GUI_KEY_PGDN
+    dq "enter", GUI_KEY_ENTER
+    dq "left", GUI_KEY_LEFT
+    dq "right", GUI_KEY_RIGHT
+    dq "esc", GUI_KEY_ESC
+    dq "back", GUI_KEY_BACKSPACE
+    dq "space", ' '
+    dq 0, 0
+
 ; Machine-readable state fields; these are not displayed UI strings.
 hv_s_state:       db "help page=", 0
 hv_s_contents:    db "contents", 0
@@ -1183,6 +1407,7 @@ alignb 8
 hv_birth:          resq 1               ; exact native allocator birth, 0 none
 hv_host:           resd 1               ; stamped WM identity captured with birth
 hv_state_buf:      resb 96              ; passive machine-readable state scratch
+hv_text_buf:       resb 1025            ; one bounded composed public Help block
 hv_page:           resd 1               ; -1 the Contents, else the page shown
 hv_first:          resd 1               ; the first item shown (0 = the title)
 hv_sel:            resd 1               ; the selected Contents title

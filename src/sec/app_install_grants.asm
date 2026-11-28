@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/app_install_grants
 ;; LAYER 6
 ;; PURPOSE Remember exact owner-selected install policy without reusing VM authority.
 ;; EXPORTS app_install_grants_observe, app_install_grants_preebs, app_install_grants_save, app_install_grants_restore, app_install_grants_revoke_durable, app_install_grants_revoke_exact, app_install_grants_init, app_install_grants_remember, app_install_grants_lookup, app_install_grants_revoke, app_install_grants_runtime, app_install_grants_room, app_install_grants_requested
-;; IMPORTS sec/app_grants, sec/app_binding, sec/session, svc/app_script, svc/app_package, svc/app_analysis, svc/command, core/smp
+;; IMPORTS sec/app_grants, sec/app_binding, sec/session, svc/app_script, svc/app_package, svc/app_analysis, svc/command, core/smp, boot/serial
 ;; OWNER saga:app_grants
 ;; CONTEXT: bsp_only
 ; Native-only cooperative BSP API. INPUT must prove its actual human install
@@ -1062,7 +1063,9 @@ ig_store_get:
     and rsp,-16
     sub rsp,48
     mov [rsp+32],r10
+    RUNTIME_PROGRESS 52, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 52, 4 ; EFI after; original status preserved
     mov rsp,r13
     test rax,rax
     jz .read
@@ -1132,7 +1135,9 @@ ig_store_write:
     sub rsp,48
     lea rax,[rel ig_stage]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 53, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 53, 2 ; EFI after; original status preserved
     mov rsp,r13
     test rax,rax
     jnz .bad

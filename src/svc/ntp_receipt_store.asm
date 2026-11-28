@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/ntp_receipt_store
 ;; LAYER 5
 ;; EXPORTS ntp_receipt_nvram_store
-;; IMPORTS net/ntp, boot/header, boot/boot_v2_health, boot/nvram_access, fs/storage_access, core/lib/crc32, core/lib/mem
+;; IMPORTS net/ntp, boot/header, boot/boot_v2_health, boot/nvram_access, fs/storage_access, core/lib/crc32, core/lib/mem, boot/serial
 ;; CAPS
 ;; OWNER saga:net
 ; A separate PaOS-owned audit record, never the owner's PaOSDataRecord slot.
@@ -77,7 +78,9 @@ ntp_receipt_nvram_store:
     sub  rsp, 48
     lea  rbx, [rel ntr_nv_stage]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 104, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                  ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 104, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .fail
@@ -92,7 +95,9 @@ ntp_receipt_nvram_store:
     sub  rsp, 48
     lea  rbx, [rel ntr_nv_verify]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 105, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                  ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 105, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .fail

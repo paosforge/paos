@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE gui/lang_prefs
 ;; LAYER 6
 ;; EXPORTS lang_prefs_load, lang_prefs_select, lang_prefs_get, lang_prefs_state, lang_prefs_key, lang_prefs_tag_id, lang_prefs_data_choice, lang_prefs_data_apply
@@ -468,7 +469,9 @@ lang_prefs_getvar:
     sub rsp, 48
     lea rax, [rbx+LGP_STAGE]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 49, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 49, 4 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jz .read
@@ -521,7 +524,9 @@ lang_prefs_setvar:
     sub rsp, 48
     lea rax, [rbx+LGP_STAGE]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 50, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 50, 2 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jnz .bad
@@ -535,7 +540,9 @@ lang_prefs_setvar:
     sub rsp, 48
     lea rax, [rbx+LGP_VERIFY]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 51, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 51, 4 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jnz .bad

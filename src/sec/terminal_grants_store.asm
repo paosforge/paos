@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/terminal_grants_store
 ;; LAYER 6
 ;; EXPORTS terminal_grants_store_preebs, terminal_grants_store_after_owner_preebs, terminal_grants_store_load, terminal_grants_store_save, terminal_grants_store_clear
-;; IMPORTS sec/owner_stage_key, sec/owner_store, sec/session, sec/principal, svc/command, boot/header, boot/nvram_access, fs/storage_access, core/smp, core/reset_wipe, core/lib/hmac_sha256
+;; IMPORTS sec/owner_stage_key, sec/owner_store, sec/session, sec/principal, svc/command, boot/header, boot/nvram_access, fs/storage_access, core/smp, core/reset_wipe, core/lib/hmac_sha256, boot/serial
 ;; OWNER saga:boot
 ;; CONTEXT: bsp_only
 ; Native persistence only: never grants authority or restores a live binding.
@@ -449,7 +450,9 @@ tgs_get:
     and rsp,-16
     sub rsp,48
     mov [rsp+32],r10
+    RUNTIME_PROGRESS 76, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 76, 4 ; EFI after; original status preserved
     mov rsp,r13
     test rax,rax
     jnz .bad
@@ -508,7 +511,9 @@ tgs_write:
     sub rsp,48
     lea rax,[rel tgs_image]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 77, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 77, 2 ; EFI after; original status preserved
     mov rsp,r13
     test rax,rax
     jnz .uncertain

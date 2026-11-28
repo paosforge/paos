@@ -1,7 +1,7 @@
 ;; MODULE hv/nic_assignment
 ;; LAYER 5
-;; EXPORTS nica_grp_release, nica_grp_backend_detach_admit, nica_grp_quiesce, nica_grp_reset, nica_grp_backend_admit, nic_assignment_attach, nic_assignment_attach_wifi, nic_assignment_release, nic_assignment_receipt, nic_assignment_owned, nic_assignment_admit, nic_assignment_irq, nic_assignment_vpci_in, nic_assignment_vpci_out, nic_assignment_state, nic_assignment_error, nic_assignment_reset_observation, nic_assignment_link_observation, nic_assignment_retention_observation, nic_assignment_isolation_admit, nic_assignment_admission_observation, nic_assignment_admission_info
-;; IMPORTS hv/vmx, hv/svm, hv/nic_selection, hv/pci_assign, hv/slat_mmio, hv/hv_ops, hv/amdvi_hda, hv/vtd, hv/amdvi, bus/pci_bdf, bus/acpi, boot/gop, core/time
+;; EXPORTS nic_assignment_reset_ready, nic_assignment_reset_quarantine, nica_grp_release, nica_grp_backend_detach_admit, nica_grp_quiesce, nica_grp_reset, nica_grp_backend_admit, nic_assignment_attach, nic_assignment_attach_wifi, nic_assignment_release, nic_assignment_receipt, nic_assignment_owned, nic_assignment_admit, nic_assignment_irq, nic_assignment_vpci_in, nic_assignment_vpci_out, nic_assignment_state, nic_assignment_error, nic_assignment_reset_observation, nic_assignment_link_observation, nic_assignment_retention_observation, nic_assignment_prepare_observation, nic_assignment_isolation_admit, nic_assignment_admission_observation, nic_assignment_admission_info
+;; IMPORTS hv/vtd_guest, hv/amdvi_guest, hv/vmx, hv/svm, hv/nic_selection, hv/pci_assign, hv/slat_mmio, hv/hv_ops, hv/amdvi_hda, hv/vtd, hv/amdvi, bus/pci_bdf, bus/acpi, boot/gop, core/time
 ;; CAPS CAP_MMIO
 ;; OWNER rc-codex-av
 ;; CONTEXT: bsp_only
@@ -29,6 +29,14 @@
 ; SEC117470 permits a selected firmware-unclaimed Ethernet endpoint's first
 ; attach this boot after marker-only SBR refusal and complete isolated restore.
 ; Its reset_ok remains zero; strict release/restart refusal is unchanged.
+; A1 C2(a) (rc-root 11-21, Linux vfio-pci for a device with no reset method):
+; an Ethernet endpoint with neither FLR nor a provable SBR gets method 3,
+; NICA_NO_RESET, only on this boot's first eligible attach with no earlier
+; claim. nica_reset then quiesces (COMMAND decode/BME off, INTx disabled,
+; interrupts off) and records phase 13 with result 0: no reset is performed
+; or claimed. Admission kind 3 discloses it (NDINFO2 admission field 3,
+; reset_proven 0, first_attach_only 1). reset_ok stays zero, so release
+; quiesces then poisons and the boot latch refuses any restart, as for kind 2.
 ; No native driver unbind or compatibility-domain restoration is attempted.
 NICA_IDLE equ 0
 NICA_ARMED equ 1
@@ -36,6 +44,8 @@ NICA_LIVE equ 2
 NICA_RELEASING equ 3
 NICA_POISON equ 4
 NICA_ARMED_UNPROVEN equ 5
+NICA_NO_RESET equ 3                    ; nica_method: quiesce only, no reset (C2a)
+NICA_PHASE_NO_RESET equ 13             ; reset record phase: quiesced, not reset
 NICA_IRQ equ 6
 NICA_BAR_GPA equ 0xE0000000
 NICA_BAR_WINDOW equ 0x1000000
@@ -92,7 +102,7 @@ nica_attach_class:
     mov r15, rcx
     mov dword [rel nic_assignment_error], 1
     cmp byte [rel nica_unproven_latch], 0 ; boot-lifetime, both leaf entries
-    jne .bad
+    jne .preflight_refuse_1
     mov byte [rel nica_first_eligible], 0
     cmp qword [rel nica_gen], 0
     jne .previous
@@ -101,83 +111,81 @@ nica_attach_class:
     mov byte [rel nica_first_eligible], 1
 .previous:
     cmp byte [rel nic_assignment_state], NICA_IDLE
-    jne .bad
+    jne .preflight_refuse_2
     cmp byte [rel pcia_state], 0
-    jne .bad
+    jne .preflight_refuse_3
     call nica_cpu_off
     test eax, eax
-    jz .bad
+    jz .preflight_refuse_4
     test r12, r12
-    jz .bad
+    jz .preflight_refuse_5
     test r12, 0xFFF
-    jnz .bad
+    jnz .preflight_refuse_6
     test r13, r13
-    jz .bad
+    jz .preflight_refuse_7
     test r14, r14
-    jz .bad
+    jz .preflight_refuse_8
     test r15, r15
-    jz .bad
+    jz .preflight_refuse_9
     mov eax, [rel hv_linux_start_consumed]
     cmp r15, rax
-    jne .bad
+    jne .preflight_refuse_10
     cmp r15, [rel nica_gen]
-    jbe .bad
+    jbe .preflight_refuse_11
     cmp qword [rel tsc_khz], 0
-    je .bad
+    je .preflight_refuse_12
     mov rax, [r13]                     ; bounded SLAT pool, caller-owned control memory
     test rax, rax
-    jz .bad
+    jz .preflight_refuse_13
     test rax, 0xFFF
-    jnz .bad
+    jnz .preflight_refuse_14
     mov ecx, [r13+8]
     test ecx, ecx
-    jz .bad
+    jz .preflight_refuse_15
     cmp ecx, 4096
-    ja .bad
+    ja .preflight_refuse_16
     cmp ecx, [r13+12]
-    jb .bad
+    jb .preflight_refuse_17
     test dword [r13+16], ~1
-    jnz .bad
+    jnz .preflight_refuse_18
     shl rcx, 12
     add rcx, rax
-    jc .bad
+    jc .preflight_refuse_19
     cmp r12, rax
     jb .pool_ok
     cmp r12, rcx
-    jb .bad
+    jb .preflight_refuse_20
 .pool_ok:
     cmp dword [r14], 'NICS'
-    jne .bad
+    jne .preflight_refuse_21
     cmp dword [r14+4], (592<<16)|1
-    jne .bad
+    jne .preflight_refuse_22
     mov edi, [r14+8]
     mov rsi, rsp
     mov edx, 592
     call nic_select_snapshot
     mov [rel nic_assignment_error], eax ; retain exact ISO/NICS reason on read-only refusal
     test eax, eax
-    jnz .bad
+    jnz .preflight_refuse_23
     mov dword [rel nic_assignment_error], 2
-    mov rsi, r14
-    mov rdi, rsp
-    mov ecx, 592/8
-    cld
-    repe cmpsq
-    jne .bad
+    mov rdi, r14                     ; expected original, never normalized in place
+    mov rsi, rsp                     ; actual successful current snapshot
+    call nica_selector_status_compare
+    jne .preflight_refuse_24
     mov dword [rel nic_assignment_error], 2
     mov eax, [rsp+16]
     shr eax, 8
     cmp eax, [rsp+592]                 ; exact entry-selected class, not a scanner
-    jne .bad
+    jne .preflight_refuse_25
     cmp byte [rsp+22], 1               ; capability observation, not reset proof
-    ja .bad
+    ja .preflight_refuse_26
     cmp byte [rsp+23], 1
-    jb .bad
+    jb .preflight_refuse_27
     cmp byte [rsp+23], 4
-    ja .bad
+    ja .preflight_refuse_28
     ; A malformed/looping/duplicate MSI list cannot be treated as absence.
     test byte [rsp+64+6], 0x10
-    jz .bad
+    jz .preflight_refuse_29
     movzx esi, byte [rsp+64+0x34]
     xor r8d, r8d
     xor r9d, r9d
@@ -185,20 +193,20 @@ nica_attach_class:
     test esi, esi
     jz .caps_done
     cmp esi, 0x40
-    jb .bad
+    jb .preflight_refuse_30
     cmp esi, 0xFC
-    ja .bad
+    ja .preflight_refuse_31
     test esi, 3
-    jnz .bad
+    jnz .preflight_refuse_32
     mov eax, esi
     shr eax, 2
     bts r8, rax
-    jc .bad
+    jc .preflight_refuse_33
     movzx eax, byte [rsp+rsi+64]
     test eax, eax
-    jz .bad
+    jz .preflight_refuse_34
     cmp eax, 0xFF
-    je .bad
+    je .preflight_refuse_35
     xor edx, edx
     cmp eax, 5
     jne .not_msi
@@ -208,51 +216,66 @@ nica_attach_class:
     jne .not_msix
     mov edx, 2
     cmp esi, 0xF4
-    ja .bad
+    ja .preflight_refuse_36
 .not_msix:
     cmp eax, 0x10
     jne .cap_flags
     mov edx, 4
     cmp esi, 0xF4
-    ja .bad
+    ja .preflight_refuse_37
 .cap_flags:
     test r9d, edx
-    jnz .bad
+    jnz .preflight_refuse_38
     or r9d, edx
     movzx esi, byte [rsp+rsi+65]
     jmp .cap_next
 .caps_done:
     test r9d, 4
-    jz .bad
+    jz .preflight_refuse_39
     mov ebx, [rsp+8]
     mov edi, ebx
     mov esi, 0x10
     call pci_find_cap
     cmp eax, 0x40
-    jb .bad
+    jb .preflight_refuse_40
     cmp eax, 0xF4
-    ja .bad
+    ja .preflight_refuse_41
     test al, 3
-    jnz .bad
+    jnz .preflight_refuse_42
     mov ebp, eax
     mov edi, ebx
     lea esi, [rbp+4]
     call pci_bdf_read
     cmp eax, -1
-    je .bad                           ; unavailable capability is not FLR support
+    je .preflight_refuse_43                           ; unavailable capability is not FLR support
     shr eax, 28
     and eax, 1
     cmp al, [rsp+22]                   ; independent live capability must match
-    jne .bad
+    jne .preflight_refuse_44
     mov dword [rel nica_method], 1
     test eax, eax
     jnz .reset_selected
     cmp dword [rsp+592], 0x020000       ; WiFi entry remains FLR-only
-    jne .bad
+    jne .preflight_refuse_45
     mov edi, ebx
     call nica_sbr_bridge               ; complete group AND sole reset-domain proof
     test eax, eax
-    jz .bad                           ; preflight is inert: no custody/device writes
+    jnz .sbr_selected                  ; preflight is inert: no custody/device writes
+    ; C2(a): no reset method at all. First eligible attach of this boot only,
+    ; never after any earlier claim (including FAILED telemetry).
+    cmp byte [rel nica_first_eligible], 1
+    jne .preflight_refuse_56
+    cmp dword [rsp+48], 0
+    jne .preflight_refuse_57
+    ; The group verdict that admitted this selection must still stand, fresh:
+    ; 0 (eligible) or the disclosed ISO_SHARED_DMA recorded at NICS+28 (C1).
+    mov edi, ebx
+    call pcia_group_gate
+    cmp eax, [rsp+28]
+    jne .preflight_refuse_58
+    mov dword [rel nica_method], NICA_NO_RESET
+    jmp .reset_selected
+.sbr_selected:
     mov dword [rel nica_method], 2
 .reset_selected:
     ; Existing common ATS reader: enabled/unavailable/ambiguous refuses.
@@ -261,20 +284,20 @@ nica_attach_class:
     mov edi, ebx
     call vtd_hda_ats_state
     cmp eax, 1
-    ja .bad
+    ja .preflight_refuse_47
     mov rax, [rel hv_linux_ram_bytes]
     test rax, rax
-    jz .bad
+    jz .preflight_refuse_48
     test rax, 0x1FFFFF
-    jnz .bad
+    jnz .preflight_refuse_49
     mov rdx, [rel hv_linux_ram]
     test rdx, rdx
-    jz .bad
+    jz .preflight_refuse_50
     test rdx, 0x1FFFFF
-    jnz .bad
+    jnz .preflight_refuse_51
     mov r8, rdx
     add r8, rax
-    jc .bad
+    jc .preflight_refuse_52
     mov r9, [r13]
     mov r10d, [r13+8]
     shl r10, 12
@@ -282,15 +305,15 @@ nica_attach_class:
     cmp r9, r8
     jae .pool_ram_ok
     cmp r10, rdx
-    ja .bad
+    ja .preflight_refuse_53
 .pool_ram_ok:
     mov r9, r12
     add r9, 4096
-    jc .bad
+    jc .preflight_refuse_54
     cmp r12, r8
     jae .root_ram_ok
     cmp r9, rdx
-    ja .bad
+    ja .preflight_refuse_55
 .root_ram_ok:
     mov [rel nica_ram], rdx
     mov [rel nica_bytes], rax
@@ -319,6 +342,10 @@ nica_attach_class:
     test eax, eax
     jz .marker_refused
     mov byte [rel nica_admission_kind], 2
+    cmp dword [rel nica_method], NICA_NO_RESET
+    jne .unproven_kind
+    mov byte [rel nica_admission_kind], 3 ; disclosed: first attach, no reset method
+.unproven_kind:
     call nica_unproven_restore
     test eax, eax
     jz .preparation_failed
@@ -419,6 +446,604 @@ nica_attach_class:
     pop rbx
     ret
 
+.preflight_refuse_1:          ; cmp byte [rel nica_unproven_latch], 0; jne refuses
+    movzx r10, byte [rel nica_unproven_latch]
+    mov r11d, 0
+    mov edi,1
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_2:          ; cmp byte [rel nic_assignment_state], NICA_IDLE; jne refuses
+    movzx r10, byte [rel nic_assignment_state]
+    mov r11d, NICA_IDLE
+    mov edi,2
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_3:          ; cmp byte [rel pcia_state], 0; jne refuses
+    movzx r10, byte [rel pcia_state]
+    mov r11d, 0
+    mov edi,3
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_4:          ; test eax, eax; jz refuses
+    mov r10d, eax
+    mov r11d,1
+    mov edi,4
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_5:          ; test r12, r12; jz refuses
+    mov r10, r12
+    mov r11d,1
+    mov edi,5
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_6:          ; test r12, 0xFFF; jnz refuses
+    mov r10, r12
+    mov r11, 0xFFF
+    and r10,r11
+    xor r11d,r11d
+    mov edi,6
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_7:          ; test r13, r13; jz refuses
+    mov r10, r13
+    mov r11d,1
+    mov edi,7
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_8:          ; test r14, r14; jz refuses
+    mov r10, r14
+    mov r11d,1
+    mov edi,8
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_9:          ; test r15, r15; jz refuses
+    mov r10, r15
+    mov r11d,1
+    mov edi,9
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_10:          ; cmp r15, rax; jne refuses
+    mov r10, r15
+    mov r11, rax
+    mov edi,10
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_11:          ; cmp r15, [rel nica_gen]; jbe refuses
+    mov r10, r15
+    mov r11, [rel nica_gen]
+    mov edi,11
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_12:          ; cmp qword [rel tsc_khz], 0; je refuses
+    mov r10, qword [rel tsc_khz]
+    mov r11, 0
+    mov edi,12
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_13:          ; test rax, rax; jz refuses
+    mov r10, rax
+    mov r11d,1
+    mov edi,13
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_14:          ; test rax, 0xFFF; jnz refuses
+    mov r10, rax
+    mov r11, 0xFFF
+    and r10,r11
+    xor r11d,r11d
+    mov edi,14
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_15:          ; test ecx, ecx; jz refuses
+    mov r10d, ecx
+    mov r11d,1
+    mov edi,15
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_16:          ; cmp ecx, 4096; ja refuses
+    mov r10d, ecx
+    mov r11d, 4096
+    mov edi,16
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_17:          ; cmp ecx, [r13+12]; jb refuses
+    mov r10d, ecx
+    mov r11d, [r13+12]
+    mov edi,17
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_18:          ; test dword [r13+16], ~1; jnz refuses
+    mov r10d, dword [r13+16]
+    mov r11d, ~1
+    and r10,r11
+    xor r11d,r11d
+    mov edi,18
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_19:          ; add rcx, rax; jc refuses
+    mov r10, rcx
+    mov r11,-1                     ; addition must fit unsigned 64 bits
+    mov edi,19
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_20:          ; cmp r12, rcx; jb refuses
+    mov r10, r12
+    mov r11, rcx
+    mov edi,20
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_21:          ; cmp dword [r14], 'NICS'; jne refuses
+    mov r10d, dword [r14]
+    mov r11d, 'NICS'
+    mov edi,21
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_22:          ; cmp dword [r14+4], (592<<16)|1; jne refuses
+    mov r10d, dword [r14+4]
+    mov r11d, (592<<16)|1
+    mov edi,22
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_23:          ; test eax, eax; jnz refuses
+    mov r10d, eax
+    mov r11d,0
+    mov edi,23
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_24:          ; call nica_selector_status_compare; jne refuses
+    mov rdx,[rsi-8]                 ; actual raw first disallowed qword
+    mov rsi,[rdi-8]                 ; expected raw original qword
+    mov edi,256+73
+    sub edi,ecx                     ; predicate 256+qword index
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_25:          ; cmp eax, [rsp+592]; jne refuses
+    mov r10d, eax
+    mov r11d, [rsp+592]
+    mov edi,25
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_26:          ; cmp byte [rsp+22], 1; ja refuses
+    movzx r10, byte [rsp+22]
+    mov r11d, 1
+    mov edi,26
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_27:          ; cmp byte [rsp+23], 1; jb refuses
+    movzx r10, byte [rsp+23]
+    mov r11d, 1
+    mov edi,27
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_28:          ; cmp byte [rsp+23], 4; ja refuses
+    movzx r10, byte [rsp+23]
+    mov r11d, 4
+    mov edi,28
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_29:          ; test byte [rsp+64+6], 0x10; jz refuses
+    movzx r10, byte [rsp+64+6]
+    mov r11, 0x10
+    and r10,r11
+    mov edi,29
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_30:          ; cmp esi, 0x40; jb refuses
+    mov r10d, esi
+    mov r11d, 0x40
+    mov edi,30
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_31:          ; cmp esi, 0xFC; ja refuses
+    mov r10d, esi
+    mov r11d, 0xFC
+    mov edi,31
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_32:          ; test esi, 3; jnz refuses
+    mov r10d, esi
+    mov r11d, 3
+    and r10,r11
+    xor r11d,r11d
+    mov edi,32
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_33:          ; bts r8, rax; jc refuses
+    mov r10d,esi                    ; repeated capability pointer
+    xor r11d,r11d                   ; must not have been visited
+    mov edi,33
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_34:          ; test eax, eax; jz refuses
+    mov r10d, eax
+    mov r11d,1
+    mov edi,34
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_35:          ; cmp eax, 0xFF; je refuses
+    mov r10d, eax
+    mov r11d, 0xFF
+    mov edi,35
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_36:          ; cmp esi, 0xF4; ja refuses
+    mov r10d, esi
+    mov r11d, 0xF4
+    mov edi,36
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_37:          ; cmp esi, 0xF4; ja refuses
+    mov r10d, esi
+    mov r11d, 0xF4
+    mov edi,37
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_38:          ; test r9d, edx; jnz refuses
+    mov r10d, r9d
+    mov r11d, edx
+    and r10,r11
+    xor r11d,r11d
+    mov edi,38
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_39:          ; test r9d, 4; jz refuses
+    mov r10d, r9d
+    mov r11, 4
+    and r10,r11
+    mov edi,39
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_40:          ; cmp eax, 0x40; jb refuses
+    mov r10d, eax
+    mov r11d, 0x40
+    mov edi,40
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_41:          ; cmp eax, 0xF4; ja refuses
+    mov r10d, eax
+    mov r11d, 0xF4
+    mov edi,41
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_42:          ; test al, 3; jnz refuses
+    movzx r10, al
+    mov r11, 3
+    and r10,r11
+    xor r11d,r11d
+    mov edi,42
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_43:          ; cmp eax, -1; je refuses
+    mov r10d, eax
+    mov r11d, -1
+    mov edi,43
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_44:          ; cmp al, [rsp+22]; jne refuses
+    movzx r10, al
+    movzx r11, byte [rsp+22]
+    mov edi,44
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_45:          ; cmp dword [rsp+592], 0x020000; jne refuses
+    mov r10d, dword [rsp+592]
+    mov r11d, 0x020000
+    mov edi,45
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_46:          ; test eax, eax; jz refuses
+    mov r10d, eax
+    mov r11d,1
+    mov edi,46
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_56:          ; first eligible attach only
+    movzx r10d, byte [rel nica_first_eligible]
+    mov r11d, 1
+    mov edi, 56
+    mov rsi, r11
+    mov rdx, r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_57:          ; no prior claim this boot
+    mov r10d, dword [rsp+48]
+    xor r11d, r11d
+    mov edi, 57
+    mov rsi, r11
+    mov rdx, r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_58:          ; fresh group verdict equals admitted selection
+    mov r10d, eax
+    mov r11d, dword [rsp+28]
+    mov edi, 58
+    mov rsi, r11
+    mov rdx, r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_47:          ; cmp eax, 1; ja refuses
+    mov r10d, eax
+    mov r11d, 1
+    mov edi,47
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_48:          ; test rax, rax; jz refuses
+    mov r10, rax
+    mov r11d,1
+    mov edi,48
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_49:          ; test rax, 0x1FFFFF; jnz refuses
+    mov r10, rax
+    mov r11, 0x1FFFFF
+    and r10,r11
+    xor r11d,r11d
+    mov edi,49
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_50:          ; test rdx, rdx; jz refuses
+    mov r10, rdx
+    mov r11d,1
+    mov edi,50
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_51:          ; test rdx, 0x1FFFFF; jnz refuses
+    mov r10, rdx
+    mov r11, 0x1FFFFF
+    and r10,r11
+    xor r11d,r11d
+    mov edi,51
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_52:          ; add r8, rax; jc refuses
+    mov r10, r8
+    mov r11,-1                     ; addition must fit unsigned 64 bits
+    mov edi,52
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_53:          ; cmp r10, rdx; ja refuses
+    mov r10, r10
+    mov r11, rdx
+    mov edi,53
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_54:          ; add r9, 4096; jc refuses
+    mov r10, r9
+    mov r11,-1                     ; addition must fit unsigned 64 bits
+    mov edi,54
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_55:          ; cmp r9, rdx; ja refuses
+    mov r10, r9
+    mov r11, rdx
+    mov edi,55
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+
+; Passive pre-reset refusal, immutable per exact consumed START. No admission,
+; reset, domain, or release predicate reads this record. Expected/actual retain
+; the operands of the named comparison (masked value for TEST). IDs are in the
+; failure-label comments; 256..329 name the first disallowed NICS qword.
+; EDI predicate, RSI expected, RDX actual, R15 consumed START.
+nica_prepare_record:
+    test r15,r15
+    jz .out
+    cmp r15,[rel nica_prepare_record_data+8]
+    je .out
+    mov [rel nica_prepare_record_data+16],edi
+    mov eax,[rel nic_assignment_error]
+    mov [rel nica_prepare_record_data+20],eax
+    mov [rel nica_prepare_record_data+24],rsi
+    mov [rel nica_prepare_record_data+32],rdx
+    mov qword [rel nica_prepare_record_data],1
+    mov [rel nica_prepare_record_data+8],r15
+.out:
+    ret
+
+; RDI exact START -> passive record40 or zero, never an authority grant.
+nic_assignment_prepare_observation:
+    xor eax,eax
+    test rdi,rdi
+    jz .out
+    cmp qword [rel nica_prepare_record_data],1
+    jne .out
+    cmp rdi,[rel nica_prepare_record_data+8]
+    jne .out
+    lea rax,[rel nica_prepare_record_data]
+.out:
+    ret
+
+; Same reviewed read-only RW1C comparison as the outer nd_prepare check.
+nica_selector_status_compare:
+    xor r8d,r8d                       ; discovered Device Status byte, or 0
+    xor r10d,r10d                     ; visited capability slots
+    xor r11d,r11d                     ; start strict
+    test byte [rdi+64+6],0x10          ; RO capabilities-list-present
+    jz .validated
+    movzx ecx,byte [rdi+64+0x34]
+    test ecx,ecx
+    jz .invalid
+.cap:
+    cmp ecx,0x40
+    jb .invalid
+    cmp ecx,0xf4
+    ja .invalid
+    test cl,3
+    jnz .invalid
+    mov eax,ecx
+    sub eax,0x40
+    shr eax,2
+    bts r10,rax
+    jc .invalid                       ; finite/cycle refusal
+    movzx eax,byte [rdi+64+rcx]
+    test eax,eax
+    jz .invalid
+    cmp eax,0xff
+    je .invalid
+    cmp eax,0x10
+    jne .next
+    test r8d,r8d
+    jnz .invalid                      ; ambiguous duplicate PCIe capabilities
+    lea r8d,[rcx+64+0x0a]
+.next:
+    movzx ecx,byte [rdi+64+rcx+1]
+    test ecx,ecx
+    jnz .cap
+.validated:
+    mov r11,0xf900000000000000         ; NICS qword8, PCI Status only
+    jmp .mask
+.invalid:
+    xor r8d,r8d
+    xor r11d,r11d                     ; strict on every bit
+.mask:
+    mov r9d,0xffffffff                ; no Device Status mask by default
+    xor r10d,r10d
+    test r8d,r8d
+    jz .compare
+    mov r9d,r8d
+    shr r9d,3
+    mov ecx,r8d
+    and ecx,7
+    shl ecx,3
+    mov r10d,0x000f
+    shl r10,cl
+.compare:
+    xor r8d,r8d                       ; current qword index
+    mov ecx,74
+.loop:
+    mov rax,[rdi]
+    xor rax,[rsi]
+    xor edx,edx
+    cmp r8d,8
+    jne .device
+    or rdx,r11
+.device:
+    cmp r8d,r9d
+    jne .selected
+    or rdx,r10
+.selected:
+    not rdx
+    and rax,rdx
+    lea rdi,[rdi+8]
+    lea rsi,[rsi+8]
+    inc r8d
+    dec ecx
+    test rax,rax
+    jnz .return                       ; ZF=0; preserve raw first unequal word
+    test ecx,ecx
+    jnz .loop
+.return:
+    ret                               ; final ZF preserved
+
+
 ; First-attach v1, SEC109453 A1-A8. All authority below is private state;
 ; NAA1 is a passive renderer only. The common reset/release/unwinds stay strict.
 nica_admission_capture:
@@ -497,15 +1122,23 @@ nica_unproven_classify:
     ; Reject ANY earlier claim, not only a currently bound native owner.
     cmp dword [rel nica_nics+48], 0
     jne .no
-    cmp dword [rel nica_method], 2
+    ; Method 2 must stop at SBR marker phase 9; method 3 at its quiesce-only
+    ; phase 13. No other method or phase is an unproven first attach.
+    mov eax, [rel nica_method]
+    mov ecx, 9
+    cmp eax, 2
+    je .method_phase
+    mov ecx, NICA_PHASE_NO_RESET
+    cmp eax, NICA_NO_RESET
     jne .no
+.method_phase:
     cmp byte [rel nica_reset_ok], 0
     jne .no
-    cmp dword [rel nica_reset_record+8], 2
+    cmp [rel nica_reset_record+8], eax
     jne .no
     cmp dword [rel nica_reset_record+12], 0
     jne .no
-    cmp dword [rel nica_reset_record+60], 9
+    cmp [rel nica_reset_record+60], ecx
     jne .no
     mov eax, [rel nica_reset_record+16]
     cmp eax, [rel nica_bdf]
@@ -610,7 +1243,16 @@ nic_assignment_isolation_admit:
     jne .no
     cmp byte [rel nica_unproven_latch], 1
     jne .no
-    cmp byte [rel nica_admission_kind], 2
+    ; Kind 2 is method 2 at phase 9; kind 3 is method 3 at phase 13.
+    movzx eax, byte [rel nica_admission_kind]
+    mov ecx, 9
+    cmp eax, 2
+    je .kind_phase
+    mov ecx, 13                        ; NICA_PHASE_NO_RESET (cut alone by vtd_guest)
+    cmp eax, 3
+    jne .no
+.kind_phase:
+    cmp eax, [rel nica_method]
     jne .no
     cmp byte [rel nica_reset_ok], 0
     jne .no
@@ -628,7 +1270,7 @@ nic_assignment_isolation_admit:
     jne .no
     cmp dword [rel nica_admission_result], 0
     jne .no
-    cmp dword [rel nica_admission_phase], 9
+    cmp [rel nica_admission_phase], ecx
     jne .no
     mov eax, [rel nica_admission_attempt]
     cmp eax, [rel nica_reset_attempt]
@@ -685,6 +1327,90 @@ nic_assignment_admission_observation:
     xor eax, eax
     mov [rdi+52], eax
     mov [rdi+56], rax
+    ret
+
+; Reset-only singleton preflight. No frozen observation grants authority:
+; check current ownership, backend identity, and enforcing hardware now.
+nic_assignment_reset_ready:
+    push rbx
+    call pcia_grp_any_held
+    test eax,eax
+    jnz .no
+    cmp byte [rel pcia_state],0
+    jne .no
+    cmp byte [rel vtd_owner_guest],0
+    jne .no
+    cmp byte [rel vtd_network_mode],0
+    jne .no
+    cmp byte [rel nic_assignment_state],NICA_IDLE
+    jne .owned
+    ; No current NIC owner: a former mapping must actually be retired/unused.
+    cmp byte [rel vtdg_state],0
+    je .amd_empty
+    cmp byte [rel vtdg_state],2 ; native VTDG_RETIRED
+    jne .no
+.amd_empty:
+    cmp byte [rel amdvi_guest_state],0
+    je .yes
+    cmp byte [rel amdvi_guest_state],2 ; native AMDVI_GUEST_RETIRED
+    jne .no
+.yes:
+    xor eax,eax
+    jmp .out
+.owned:
+    mov edi,[rel nica_bdf]
+    mov rsi,[rel nica_gen]
+    test rsi,rsi
+    jz .no
+    cmp byte [rel amdvi_owned],1
+    je .amd
+    cmp byte [rel vtd_enabled],1
+    jne .no
+    call vtd_guest_reset_ready
+    jmp .out
+.amd:
+    call amdvi_guest_reset_ready
+    jmp .out
+.no:
+    mov eax,1
+.out:
+    pop rbx
+    ret
+
+; Reset-only quarantine: BME/MEM/IO off with readback, then a native completed
+; IOMMU block. Never detach, restore a compatibility mapping, free or retry.
+; A failed block retains POISON and all backing memory; the caller must not wipe
+; or disable translation on that failure. EAX0 verified block/no owner, else1.
+nic_assignment_reset_quarantine:
+    push rbx
+    call nic_assignment_reset_ready
+    test eax,eax
+    jnz .out
+    cmp byte [rel nic_assignment_state],NICA_IDLE
+    je .out
+    mov byte [rel nic_assignment_state],NICA_POISON
+    mov byte [rel nica_reset_ok],0
+    call nica_disable
+    mov ebx,eax
+    mov edi,[rel nica_bdf]
+    mov rsi,[rel nica_gen]
+    cmp byte [rel amdvi_owned],1
+    je .amd
+    call vtd_guest_reset_block
+    jmp .checked
+.amd:
+    call amdvi_guest_reset_block
+.checked:
+    test eax,eax
+    jnz .out
+    cmp ebx,1
+    jne .no
+    xor eax,eax
+    jmp .out
+.no:
+    mov eax,1
+.out:
+    pop rbx
     ret
 
 ; Command is always written with status half zero; no RW1C acknowledgments.
@@ -1365,13 +2091,37 @@ nica_reset:
     mov eax, [rel nica_reset_attempt]
     mov [rel nica_reset_record+56], eax
     mov byte [rel nica_reset_ok], 0
-    ; Legacy reset has exactly two methods. Reject future/unknown IDs before
-    ; common COMMAND/IRQ writes; they must use their own qualified dispatcher.
+    ; Legacy reset has exactly two methods, plus C2(a)'s quiesce-only method 3,
+    ; which never resets. Reject future/unknown IDs before common COMMAND/IRQ
+    ; writes; they must use their own qualified dispatcher.
     cmp dword [rel nica_method], 1
     je .method_known
     cmp dword [rel nica_method], 2
     je .method_known
+    cmp dword [rel nica_method], NICA_NO_RESET
+    je .no_reset
     mov dword [rel nica_reset_record+60], 12 ; unsupported method, no device effect
+    jmp .no
+.no_reset:
+    ; Quiesce only, then stop: result 0, reset_ok 0, phase 13 once quiet.
+    mov dword [rel nica_reset_record+60], 1
+    call nica_disable
+    test eax, eax
+    jz .no
+    mov dword [rel nica_reset_record+60], 2
+    call nica_interrupts_off
+    test eax, eax
+    jz .no
+    mov edi, [rel nica_bdf]
+    mov esi, 4
+    call pci_bdf_read
+    mov [rel nica_reset_record+48], eax
+    mov [rel nica_reset_record+52], eax
+    cmp eax, -1
+    je .no
+    test eax, 7                         ; decode/BME must read back off
+    jnz .no
+    mov dword [rel nica_reset_record+60], NICA_PHASE_NO_RESET
     jmp .no
 .method_known:
     mov dword [rel nica_reset_record+60], 1
@@ -2169,8 +2919,27 @@ nica_domain_ok:
     jne .bad_domain
     cmp qword [rsp+40], 1              ; Intel IR policy / AMD IntCtl=abort,QW2=1
     jne .bad_domain
+    ; The original backend has already checked its exact live tree. AMD's
+    ; bounded firmware IVMD window replaces one ordinary 2MiB leaf with a
+    ; private PT when that window lies inside this RAM extent. Retain the
+    ; literal large-leaf receipt; derive its exact expected count from the
+    ; same current firmware/device predicate, never from an arbitrary deficit.
+    xor edx, edx
+    cmp byte [rel amdvi_owned], 1
+    jne .leaf_geometry
+    mov edi, [rel nica_bdf]
+    call amdvi_nic_scope
+    test eax, eax
+    jz .bad_domain
+.leaf_geometry:
     mov rax, [rel nica_bytes]
     shr rax, 21
+    test rdx, rdx
+    jz .leaf_count
+    cmp rdx, [rel nica_bytes]
+    jae .leaf_count
+    dec rax
+.leaf_count:
     cmp [rsp+48], rax
     jne .bad_domain
     cmp qword [rsp+56], 0
@@ -5574,6 +6343,7 @@ WDATA_BSS_DEFER WDATA_BSS_hv_nic_assignment_retention
 
 %macro WDATA_BSS_hv_nic_assignment_admission 0
 alignb 8
+nica_prepare_record_data: resb 40
 nica_admission_start: resq 1
 nica_admission_bdf: resd 1
 nica_admission_attempt: resd 1

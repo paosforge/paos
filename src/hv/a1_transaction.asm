@@ -64,6 +64,13 @@ nd_a1_transaction_make:
     cmp eax,[rel a1_service_policy+48]
     jne .bad
 %endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    mov rdi,[rel nd_profile]
+    mov esi,[rel nd_bdf]
+    call a1_service_match           ; signed sole route, fresh never-native facts
+    test eax,eax
+    jz .bad
+%endif
     lea rdi,[rel nd_nonce]
     call nd_nonce_valid
     test eax,eax
@@ -145,6 +152,14 @@ nd_a1_transaction_make:
     lea rdi,[rbx+208]
     lea rsi,[rel a1_service_policy]
     mov edx,96
+    call sha256_hash
+    test eax,eax
+    jnz .bad
+%endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    lea rdi,[rbx+208]
+    lea rsi,[rel a1_service_policy]
+    mov edx,128                     ; complete A1S2, never an A1S1 prefix
     call sha256_hash
     test eax,eax
     jnz .bad

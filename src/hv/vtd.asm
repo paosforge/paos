@@ -8900,7 +8900,7 @@ vtd_vpci_bar_sizing_value:
 vtd_ept_take_page:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_001522c7
     movzx eax, byte [rel vtd_ept_pool_used]
     cmp  eax, VTD_EPT_POOL_PAGES
     jae  .none
@@ -8924,7 +8924,7 @@ vtd_ept_take_page:
 vtd_ept_map_bar_page:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_001522df
     push rbx
     push r12
     push r13
@@ -9203,7 +9203,7 @@ vtd_map_fixed_bar:
 vtd_map_secondary_bars_ept:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_001523f6
     push rax
     push rbx
     push rcx
@@ -15551,3 +15551,14 @@ vtd_assign_reset_refusal: db 0          ;   its handoff reset's (both cleared as
 vtd_reset_refusal:      db 0            ;   and the last reset's, from any caller
 %endmacro
 WDATA_DEFER WDATA_hv_vtd_1
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_001522c7:
+    mov esi, 0x001522C7
+    jmp vcb_fail_stop_detail
+vcb_pred_001522df:
+    mov esi, 0x001522DF
+    jmp vcb_fail_stop_detail
+vcb_pred_001523f6:
+    mov esi, 0x001523F6
+    jmp vcb_fail_stop_detail

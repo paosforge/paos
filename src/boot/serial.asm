@@ -1,6 +1,6 @@
 ;; MODULE boot/serial
 ;; LAYER 0
-;; EXPORTS serial_hp_transmit_probe, boot_pci_cfg_read32, pci_cfg_io_lock, serial_available, serial_mode, serial_uart_lock, serial_init, serial_fault_flush, serial_ax99100_probe, serial_rx_byte, serial_char, serial_string, serial_string_fault, serial_newline, serial_newline_fault, serial_hex64, serial_hex64_fault, serial_deferred_bind, serial_deferred_flush, serial_deferred_finish, serial_deferred_status, serial_tx_state, serial_tx_reason, serial_tx_generation, serial_tx_finish_goal, serial_equivalence_kat, serial_boot_tick, serial_drain_poll, serial_telemetry_try, serial_lock_kat, serial_lock_kat_then_smp, serial_tx_enqueued, serial_tx_drained, serial_tx_count, serial_tx_dropped, serial_tx_drain_tsc, serial_lean_buf
+;; EXPORTS serial_diagnostic_drain, serial_diagnostic_tryline, serial_diagnostic_marker, serial_diagnostic_hook, serial_hp_transmit_probe, boot_pci_cfg_read32, pci_cfg_io_lock, serial_available, serial_mode, serial_uart_lock, serial_init, serial_fault_flush, serial_ax99100_probe, serial_rx_byte, serial_char, serial_string, serial_string_fault, serial_newline, serial_newline_fault, serial_hex64, serial_hex64_fault, serial_deferred_bind, serial_deferred_flush, serial_deferred_finish, serial_deferred_status, serial_tx_state, serial_tx_reason, serial_tx_generation, serial_tx_finish_goal, serial_equivalence_kat, serial_boot_tick, serial_drain_poll, serial_telemetry_try, serial_lock_kat, serial_lock_kat_then_smp, serial_tx_enqueued, serial_tx_drained, serial_tx_count, serial_tx_dropped, serial_tx_drain_tsc, serial_lean_buf
 ;; IMPORTS boot/smbios
 ;; CAPS
 ;; OWNER saga:boot
@@ -46,6 +46,84 @@ SERIAL_TX_R_INVALID equ 7
 SERIAL_TX_R_SLICE   equ 8
 ; The cooperative drain uses tsc_khz only after P2 binding. Unknown calibration
 ; falls back to the fixed16-byte cap and reports CLOCK, never a timing claim.
+
+; Passive full-context observer gateway. No callback until first UDP poll.
+; One UART try; skip any pending FIFO prefix. No full-prefix flush.
+; Existing bounded per-byte UART timeout, fixed caller line below160 bytes.
+serial_diagnostic_tryline:
+    push rbx
+    push r12
+    mov r12, rdi
+    call serial_lock_fault_try
+    test eax, eax
+    jz .miss
+    cmp qword [rel serial_tx_count], 0
+    jne .busy
+    cmp qword [rel serial_telemetry_len], 0
+    jne .busy
+    mov bl, [rel serial_deferred]
+    mov byte [rel serial_deferred], 0
+    mov rdi, r12
+    call serial_string_unlocked
+    mov [rel serial_deferred], bl
+    call serial_lock_try_release
+    mov eax, 1
+    jmp .out
+.busy:
+    call serial_lock_try_release
+.miss:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+ ; IRQ-owned telemetry progress: one lock try, at most16 THR attempts,
+; prefix priority, no UART wait; independent of the stuck host poll.
+serial_diagnostic_drain:
+    call serial_lock_fault_try
+    test eax, eax
+    jz .done
+    call serial_telemetry_drain_unlocked
+    call serial_lock_try_release
+.done:
+    ret
+
+serial_diagnostic_marker:
+    pushfq
+    push rax
+    push rcx
+    push rdx
+    push rbx
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, [rel serial_diagnostic_hook]
+    test rax, rax
+    jz .done
+    call rax
+.done:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
+    ret
 
 serial_init:
     push rdi
@@ -1773,6 +1851,7 @@ section .text                       ; (no-op: keep following content in .text)
 ; Writable state below is deferred to the page-isolated WDATA region (core/abi/wdata.inc):
 ; stores to it never land in a page that holds translated code (TCG SMC slow path).
 %macro WDATA_serial 0
+serial_diagnostic_hook: dq 0
 align 8
 pci_cfg_io_lock: dd 0
 align 8

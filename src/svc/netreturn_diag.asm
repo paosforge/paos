@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/netreturn_diag
 ;; LAYER 5
 ;; EXPORTS netreturn_init_capture, netreturn_boot_publish, netreturn_poll_enter, netreturn_poll_exit
-;; IMPORTS boot/boot_v2_health, boot/nvram_access, dev/net/rtl8126, svc/command_udp, core/build_id
+;; IMPORTS boot/boot_v2_health, boot/nvram_access, dev/net/rtl8126, svc/command_udp, core/build_id, boot/serial
 ;; CAPS
 ;; OWNER rc-resource-claude
 ;; CONTEXT: bsp_only
@@ -336,7 +337,9 @@ netreturn_publish:
     sub rsp, 48                        ; aligned MS-ABI shadow + fifth argument
     lea rbx, [rel nr_record]
     mov [rsp + 32], rbx
+    RUNTIME_PROGRESS 101, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 101, 2 ; EFI after; original status preserved
     add rsp, 48
     test rax, rax
     jz .out

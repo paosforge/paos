@@ -44,6 +44,34 @@ AIR_VERDICT_FAILED_EPT     equ 1
 AIR_VERDICT_REAPED         equ 2
 AIR_VERDICT_REFUSED        equ 3
 AIR_VERDICT_ERROR          equ 4
+; An external interrupt exit (basic reason 1) before any graded exit: no
+; verdict about the blob. Never OK, FAILED_EPT or REAPED; every consumer
+; renders it as refused, and the boot proof fails closed on it.
+AIR_VERDICT_INTERRUPTED    equ 5
+; Whole attempts per admission while an attempt ends INTERRUPTED. Each
+; attempt rebuilds the VMCS, EPT and guest RAM and restores host RFLAGS, so a
+; pending interrupt is taken by the host between attempts when its IF allows.
+AIR_EXTINT_ATTEMPTS        equ 3
+; Observation reason for an admission whose every attempt ended INTERRUPTED.
+; The verdict stays INTERRUPTED; 1..7 remain the native gate facts.
+AIR_REFUSAL_INTERRUPTED    equ 8
+%if AIR_REFUSAL_INTERRUPTED != 8
+%error "airlock_observe_refusal clamps reasons at the literal 8"
+%endif
+%if AIR_EXTINT_ATTEMPTS != 3
+%error "the host-interrupt replies say attempts=3"
+%endif
+; Primary controls: HLT exiting(7), CR8-load exiting(19), unconditional I/O
+; exiting(24), secondary controls(31). TPR shadow(21), I/O bitmaps(25) and MSR
+; bitmaps(28) stay clear, so every IN/OUT, CR8 load and RDMSR/WRMSR exits.
+AIR_PROC_CTLS              equ 0x81080080
+AIR_PROC_FORBIDDEN         equ (1 << 21) | (1 << 25) | (1 << 28)
+; Exit controls: acknowledge-interrupt-on-exit(15) stays clear, so a host
+; interrupt that ends an attempt stays pending for the host (no lost vector).
+AIR_EXIT_ACK_INTR          equ 1 << 15
+; CR0 bits the guest may not own: CD and NW, which a VM exit does not reload
+; (SDM 27.5.1), so a guest that set them would leave the exit path uncached.
+AIR_CR0_HOST_OWNED         equ (1 << 30) | (1 << 29)
 
 AIR_REGION_BYTES           equ 0x17000
 AIR_VMCS_OFF               equ 0x1000
@@ -144,6 +172,11 @@ airlock_init:
     lea  rsi, [rel air_manifest_untrusted]
     call airlock_run_probe
     mov  [rel airlock_boot_verdict], eax  ; ROOT118959 detail
+    ; Name the proof run's boundary gaps before its outcome lines (whatever the
+    ; outcome); the failure detail line stays the last proof output.
+    push rax
+    call airlock_boot_gaps
+    pop  rax
     cmp  eax, AIR_VERDICT_FAILED_EPT
     jne  .proof_failed
     mov  rdi, [rel airlock_host_page]
@@ -252,6 +285,7 @@ airlock_run_observed:
     mov  byte [rel airlock_last_refusal], 0  ; ROOT118959 detail
     mov  byte [rel airlock_last_stage], 0  ; ROOT118959 detail
     mov  dword [rel airlock_last_vmwrites], 0  ; ROOT118959 detail
+    mov  byte [rel airlock_gaps_valid], 0 ; no checked entry yet this admission
     mov  r13d, ecx
     or   r13d, 1                          ; tier not admitted (incl absent manifest)
     mov  rbx, rdi
@@ -277,12 +311,25 @@ airlock_run_observed:
     cmp  byte [rel hv_linux_running], 0
     jne  .unlock_refused
     inc  r13d                             ;6 backend refusal, detailed cause UNKNOWN
+    mov  r12d, AIR_EXTINT_ATTEMPTS        ; the manifest is not read again
+.attempt:
     mov  rdi, rbx
     call airlock_vmx_run
+    cmp  eax, AIR_VERDICT_INTERRUPTED
+    jne  .ran
+    dec  r12d
+    jnz  .attempt
+.ran:
     mov  ebx, eax
     call airlock_lock_release
     mov  eax, ebx
-    jmp  .out
+    cmp  eax, AIR_VERDICT_INTERRUPTED
+    jne  .out
+    ; Every attempt ended on a host interrupt exit: one observation under its
+    ; own reason (td-read261 Q5); the returned verdict is unchanged.
+    and  r13d, 0x80                       ; keep the boot-probe bit only
+    or   r13d, AIR_REFUSAL_INTERRUPTED
+    jmp  .observe
 .unlock_refused:
     call airlock_lock_release
 .refused:
@@ -291,6 +338,7 @@ airlock_run_observed:
     ; One final admission; nested backend checks never publish separately.
     cmp  eax, AIR_VERDICT_REFUSED
     jne  .return
+.observe:
     mov  edi, r13d                        ; owned decision-local reason/probe bit
     mov  [rel airlock_last_refusal], dil  ; ROOT118959 detail
     call airlock_observe_refusal
@@ -319,8 +367,9 @@ airlock_note_refusal:
     pop  rax
     ret
 
-; Final native refusal custody. EDI=reason1..7 | bit7 boot probe.
-; Reasons are ONLY native gate facts, never a decoded backend/manifest guess.
+; Final native refusal custody. EDI=reason1..8 | bit7 boot probe.
+; Reasons 1..7 are ONLY native gate facts, never a decoded backend/manifest
+; guess; 8 is the backend's own fact that every attempt was interrupted.
 ; No principal, blob, key, address, token or later mutable state is retained.
 ; Concurrent callers may increment totals/enqueue; they NEVER write the spine.
 ; Try-lock is finite even from an interrupt: busy/full detail is counted lost.
@@ -341,7 +390,7 @@ airlock_observe_refusal:
     and  edi, 0x7F
     cmp  edi, 1
     jb   .unknown
-    cmp  edi, 7
+    cmp  edi, 8                           ; AIR_REFUSAL_INTERRUPTED; literal: the observation slices copy this routine without equates
     jbe  .reason
 .unknown:
     mov  edi, 6
@@ -479,6 +528,7 @@ airlock_vmx_run:
     mov  qword [rsp + HVB_REQUEST], 0
     mov  qword [rsp + HVB_LEASE], 0
     mov  qword [rsp + HVB_FRONTIER], 0
+    mov  byte [rel airlock_gaps_valid], 0
     call airlock_admit_blob
     test eax, eax
     jz   .restore_none                 ; no host/VMX/guest/canary effects
@@ -654,10 +704,21 @@ airlock_vmx_run:
     cmp  dword [rel hv_vmwrite_fails], 0
     jne  .vmcs_fail
     mov  byte [rel airlock_last_stage], 6  ; ROOT118959 detail VMCS written
+    ; The checked VMX entry every VMX caller uses (vmx.asm hv_guest_launch):
+    ; owner check (PIN&9, CET), Intel custody acquire, then enter through the
+    ; full Intel selector. Any refusal is .boundary_refused (rc-root 03:38:43).
     mov  rdi, rsp
-    call hv_boundary_enter
+    call hv_vmx_boundary_enter
     test rax, rax
     jnz  .boundary_refused
+    ; The full selector's gaps never refuse; keep them to name in the reply.
+    mov  rax, [rsp + HVB_POLICY + 32]     ; unresolved facts
+    mov  [rel airlock_gap_facts], rax
+    mov  rax, [rsp + HVB_POLICY + 40]     ; unavailable controls
+    mov  [rel airlock_gap_controls], rax
+    mov  rax, [rsp + HVB_POLICY + 48]     ; unavailable/unproved actions
+    mov  [rel airlock_gap_actions], rax
+    mov  byte [rel airlock_gaps_valid], 1
     mov  byte [rel airlock_last_stage], 7  ; ROOT118959 detail entry issued
     HV_BOUNDARY_FINAL
     vmlaunch
@@ -684,6 +745,8 @@ airlock_vmx_run:
     jnz  .finish
     and  eax, 0xFFFF
     mov  [rel airlock_last_exit], eax
+    cmp  eax, 1
+    je   .exit_extint
     cmp  eax, 48
     je   .exit_ept
     cmp  eax, 12
@@ -718,6 +781,11 @@ airlock_vmx_run:
     cmp  dword [rdx + AIR_BLOB_KIND], AIR_BLOB_HANG
     jne  .finish
     mov  dword [rel airlock_last_verdict], AIR_VERDICT_REAPED
+    jmp  .finish
+.exit_extint:
+    ; Pin bit 0 (the boundary owner's requirement) makes a host interrupt
+    ; exit the guest before it is graded. Say so; airlock_run_observed retries.
+    mov  dword [rel airlock_last_verdict], AIR_VERDICT_INTERRUPTED
     jmp  .finish
 
 .boundary_refused:
@@ -775,24 +843,30 @@ airlock_vmx_run:
     ret
 
 airlock_write_controls:
-    ; NMI-exiting + mandatory VMX preemption timer.
+    ; External-interrupt + NMI exiting + mandatory VMX preemption timer, as
+    ; every VMX boundary caller: hv_vmx_boundary_owner_check requires PIN&9.
     mov  edi, 0x481
-    mov  esi, 0x48
+    mov  esi, 0x49
     call hv_adjust_ctls
-    test eax, 0x40
-    jz   .bad
+    mov  ecx, eax
+    and  ecx, 0x49
+    cmp  ecx, 0x49
+    jne  .bad
     mov  edi, VMXF_PIN_CTLS
     mov  esi, eax
     call hv_w
     mov  edi, VMXF_PREEMPT_TIMER
     mov  esi, [rel airlock_wd_value]
     call hv_w
-    ; HLT exiting + activate secondary controls.
+    ; HLT, CR8-load and unconditional I/O exiting + secondary controls; no TPR
+    ; shadow and no I/O or MSR bitmaps, so none of those can pass through.
     mov  edi, 0x482
-    mov  esi, 0x80000080
+    mov  esi, AIR_PROC_CTLS
     call hv_adjust_ctls
-    test eax, 0x80000000
-    jz   .bad
+    mov  ecx, eax
+    and  ecx, AIR_PROC_CTLS | AIR_PROC_FORBIDDEN
+    cmp  ecx, AIR_PROC_CTLS
+    jne  .bad
     mov  edi, VMXF_PROC_CTLS
     mov  esi, eax
     call hv_w
@@ -811,6 +885,8 @@ airlock_write_controls:
     mov  edi, 0x483
     mov  esi, 0x200
     call hv_adjust_ctls
+    test eax, AIR_EXIT_ACK_INTR
+    jnz  .bad
     mov  edi, VMXF_EXIT_CTLS
     mov  esi, eax
     call hv_w
@@ -848,6 +924,23 @@ airlock_write_controls:
     mov  rsi, -1
     call hv_w
     mov  edi, VMXF_G_DEBUGCTL
+    xor  esi, esi
+    call hv_w
+    ; Guest/host masks (td-read261 R2-B1). CR4 as the Linux launcher and the
+    ; app VM: VMXE and the denied KL, PKE and CET are host-owned, read shadow 0,
+    ; so a guest CR4.CET write is a CR-access exit (28), graded ERROR, and never
+    ; reaches the exit-side hv_vmx_boundary_owner_check, whose refusal there is
+    ; cpu_boundary_fail_stop. CR0: CD and NW, shadowed with the launch CR0.
+    mov  edi, 0x6000                      ; CR0 guest/host mask
+    mov  esi, AIR_CR0_HOST_OWNED
+    call hv_w
+    mov  edi, 0x6004                      ; CR0 read shadow
+    mov  rsi, [rel hv_launch_hcr0]
+    call hv_w
+    mov  edi, 0x6002                      ; CR4 guest/host mask
+    mov  esi, HV_CR4_HOST_OWNED
+    call hv_w
+    mov  edi, 0x6006                      ; CR4 read shadow
     xor  esi, esi
     call hv_w
     ret
@@ -964,7 +1057,7 @@ cmd_verb_airhostile:
     lea  rsi, [rel air_manifest_untrusted]
     call airlock_run
     cmp  eax, AIR_VERDICT_FAILED_EPT
-    jne  .refused
+    jne  .not_graded
     call airlock_canary_matches
     test eax, eax
     jz   .clobbered
@@ -976,11 +1069,19 @@ cmd_verb_airhostile:
     call airlock_out_str
     mov  qword [r12 + RSP_CODE], CMDE_BADSEL
     jmp  .done
+.not_graded:
+    cmp  eax, AIR_VERDICT_INTERRUPTED
+    jne  .refused
+    lea  rdi, [rel str_airhostile_interrupted]
+    call airlock_out_str
+    mov  qword [r12 + RSP_CODE], CMDE_BADSEL
+    jmp  .done
 .refused:
     lea  rdi, [rel str_airhostile_refused]
     call airlock_out_str
     mov  qword [r12 + RSP_CODE], CMDE_BADSEL
 .done:
+    call airlock_out_gaps
     mov  byte [rel airlock_out_ready], 1
     pop  r12
     ret
@@ -1019,7 +1120,7 @@ cmd_verb_airbenign:
     lea  rsi, [rel air_manifest_untrusted]
     call airlock_run
     cmp  eax, AIR_VERDICT_OK
-    jne  .refused
+    jne  .not_graded
     lea  rdi, [rel airlock_benign_echo]
     lea  rsi, [rel airlock_benign_token]
     call strcmp
@@ -1030,8 +1131,16 @@ cmd_verb_airbenign:
     lea  rdi, [rel airlock_benign_echo]
     call airlock_out_str
     jmp  .done
+.not_graded:
+    cmp  eax, AIR_VERDICT_INTERRUPTED
+    jne  .refused
+    lea  rdi, [rel str_airbenign_interrupted]
+    call airlock_out_str
+    mov  qword [r12 + RSP_CODE], CMDE_BADSEL
+    jmp  .done
 .input_refused:
     ; Missing/empty token refuses before airlock_run; still one admission.
+    mov  byte [rel airlock_gaps_valid], 0 ; no run: no entry to name
     mov  edi, 7
     call airlock_observe_refusal
 .refused:
@@ -1039,6 +1148,7 @@ cmd_verb_airbenign:
     call airlock_out_str
     mov  qword [r12 + RSP_CODE], CMDE_BADSEL
 .done:
+    call airlock_out_gaps
     mov  byte [rel airlock_out_ready], 1
     pop  r12
     ret
@@ -1052,15 +1162,23 @@ cmd_verb_airhang:
     lea  rsi, [rel air_manifest_untrusted]
     call airlock_run
     cmp  eax, AIR_VERDICT_REAPED
-    jne  .refused
+    jne  .not_graded
     lea  rdi, [rel str_airhang_reaped]
     call airlock_out_str
+    jmp  .done
+.not_graded:
+    cmp  eax, AIR_VERDICT_INTERRUPTED
+    jne  .refused
+    lea  rdi, [rel str_airhang_interrupted]
+    call airlock_out_str
+    mov  qword [r12 + RSP_CODE], CMDE_BADSEL
     jmp  .done
 .refused:
     lea  rdi, [rel str_airhang_refused]
     call airlock_out_str
     mov  qword [r12 + RSP_CODE], CMDE_BADSEL
 .done:
+    call airlock_out_gaps
     mov  byte [rel airlock_out_ready], 1
     pop  r12
     ret
@@ -1130,6 +1248,57 @@ airlock_hex_put:
     ret
 ;; ROOT118959 detail end
 
+; Boundary gaps of the latest admission (rc-root 03:38:43, 03:48:07): the
+; checked entry's CBO96 diagnostic masks, unresolved facts.unavailable
+; controls.unavailable actions, 16 hex digits each, or 'none' when no checked
+; entry was granted. They never change a verdict. RDI <- text.
+airlock_gaps_text:
+    lea  rdi, [rel str_air_gaps_none]
+    cmp  byte [rel airlock_gaps_valid], 1
+    jne  .out
+    lea  rdi, [rel air_gap_facts_hex]
+    mov  rsi, [rel airlock_gap_facts]
+    call airlock_hex64_put
+    lea  rdi, [rel air_gap_controls_hex]
+    mov  rsi, [rel airlock_gap_controls]
+    call airlock_hex64_put
+    lea  rdi, [rel air_gap_actions_hex]
+    mov  rsi, [rel airlock_gap_actions]
+    call airlock_hex64_put
+    lea  rdi, [rel air_gap_text]
+.out:
+    ret
+
+; Appends the gaps to the verb reply.
+airlock_out_gaps:
+    call airlock_gaps_text
+    jmp  airlock_out_str
+
+; One serial line for the boot proof run, whatever its outcome.
+airlock_boot_gaps:
+    lea  rdi, [rel str_air_gaps_boot]
+    call serial_string
+    call airlock_gaps_text
+    call serial_string
+    lea  rdi, [rel str_air_gaps_boot_end]
+    jmp  serial_string
+
+; RDI=field, RSI=value: 16 hex digits, most significant first.
+airlock_hex64_put:
+    lea  rdi, [rdi + 15]
+    lea  rdx, [rel air_gap_hex]
+    mov  ecx, 16
+.digit:
+    mov  eax, esi
+    and  eax, 15
+    mov  al, [rdx + rax]
+    mov  [rdi], al
+    dec  rdi
+    shr  rsi, 4
+    dec  ecx
+    jnz  .digit
+    ret
+
 ; EAX=1 only when the current host page still equals the seed shadow.
 airlock_canary_matches:
     mov  rdi, [rel airlock_host_page]
@@ -1175,6 +1344,10 @@ air_blob_desc_hang:
 align 8
 airlock_refused_count:    dq 0             ; lifetime native refusals; never reset by init/KAT
 airlock_detail_drops:     dq 0             ; queue busy/full, independent saturating total
+airlock_gap_facts:        dq 0             ; latest checked entry's CBO96+32
+airlock_gap_controls:     dq 0             ; CBO96+40
+airlock_gap_actions:      dq 0             ; CBO96+48
+airlock_gaps_valid:       db 0             ; 1 = the latest admission's entry was granted
 airlock_obs_lock:         db 0
 align 4
 airlock_obs_head:         dd 0
@@ -1228,6 +1401,19 @@ str_airbenign_ok:         db " AIRBENIGN VERDICT=OK echo=", 0
 str_airbenign_refused:    db " AIRBENIGN VERDICT=REFUSED reason=airlock-failed", 0
 str_airhang_reaped:       db " AIRHANG VERDICT=REAPED reason=preemption-watchdog host=alive", 0
 str_airhang_refused:      db " AIRHANG VERDICT=REFUSED reason=no-vmx-ept", 0
+; Every attempt ended on a host external-interrupt exit (td-read261 Q5): not
+; a VMX/EPT absence, and no verdict about the blob.
+str_airhostile_interrupted: db " AIRHOSTILE VERDICT=REFUSED reason=host-interrupt attempts=3 fail_closed=1", 0
+str_airbenign_interrupted:  db " AIRBENIGN VERDICT=REFUSED reason=host-interrupt attempts=3", 0
+str_airhang_interrupted:    db " AIRHANG VERDICT=REFUSED reason=host-interrupt attempts=3", 0
+str_air_gaps_none:        db " gaps=none", 0
+air_gap_text:             db " gaps="
+air_gap_facts_hex:        db "0000000000000000."
+air_gap_controls_hex:     db "0000000000000000."
+air_gap_actions_hex:      db "0000000000000000", 0
+air_gap_hex:              db "0123456789abcdef"
+str_air_gaps_boot:        db "[PAOS64] P2 airlock: boundary", 0
+str_air_gaps_boot_end:    db " [airlock.gaps]", 13, 10, 0
 
 str_air_ready: db "[PAOS64] P2 airlock: EPT/paging-domain fence armed [airlock.ready]", 13, 10, 0
 str_air_tier:  db "[PAOS64] P2 airlock: capability manifest -> tier select [airlock.tier]", 13, 10, 0

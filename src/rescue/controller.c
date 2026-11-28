@@ -1086,6 +1086,9 @@ static void emit_update_refusal(const char *reason, const uint8_t *payload,
     printf(" current_size=%llu effect=none\n", (unsigned long long)current_size);
 }
 
+/* Set only by a verified op6/op7 request: 1 Windows, 0 Linux, -1 none. */
+static int accepted_os_windows = -1;
+
 /* Signature preflight only. It does not consume PCAR, update a slot or reboot.
  * The return effect separately rechecks the route and consumes PCAR; a future
  * update effect must do likewise before touching an inactive slot. */
@@ -1093,7 +1096,7 @@ static int fixed_request_check(const char *root, const char *efivars,
                                const uint8_t key_id[32],
                                const uint8_t target_id[32],
                                const uint8_t manifest_sha[32],
-                               int rollback_request,  /* 0 return, 1 rollback, 2 clear, 3 reprovision */
+                               int rollback_request,  /* 0 return, 1 rollback, 2 clear, 3 reprovision, 4 OS return */
                                uint64_t *sequence_out, uint64_t *floor_out,
                                struct prc_update_request *update_out) {
     refusal_request_valid = 0;
@@ -1138,6 +1141,11 @@ static int fixed_request_check(const char *root, const char *efivars,
                 refusal_request_valid = 1;
             }
             accepted = update_out->sequence;
+        } else if (rollback_request == 4) {
+            valid = !prc_verify_os_return_request(
+                challenge, request, request_size, key_id, target_id,
+                le64(challenge + 80), floor, (uint64_t)now.tv_sec,
+                manifest_sha, owner, owner_size, &accepted, &accepted_os_windows);
         } else if (rollback_request == 2) {
             valid = !prc_verify_clear_request(
                 challenge, request, request_size, key_id, target_id,
@@ -1163,6 +1171,8 @@ static int fixed_request_check(const char *root, const char *efivars,
     } else if (!update_out) {
         printf("%s sequence=%llu signature=valid "
                "mutation=disabled authority=none [boot.v2.rescue.request-verified]\n",
+               rollback_request == 4 ? (accepted_os_windows ? "PAOS_RESCUE_OS_RETURN_REQUEST_V1 choice=windows" :
+                                                              "PAOS_RESCUE_OS_RETURN_REQUEST_V1 choice=linux") :
                rollback_request == 2 ? "PAOS_RESCUE_CLEAR_REQUEST_V1" :
                rollback_request ? "PAOS_RESCUE_ROLLBACK_REQUEST_V1" :
                                   "PAOS_RESCUE_REQUEST_V1",
@@ -2065,7 +2075,7 @@ int main(int argc, char **argv) {
     }
     int is_effect = argc >= 2 && (local_choice || !strcmp(argv[1], "--return-active") ||
         !strcmp(argv[1], "--apply-update") || !strcmp(argv[1], "--reprovision") || !strcmp(argv[1], "--rollback-previous") ||
-        !strcmp(argv[1], "--clear-hw-suspect"));
+        !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os"));
     /* Session diagnostics reuse discovery UDP, never the binary PRC1 stream.
      * Fixed vocabulary only: no caller data, EFI read, trust decision or effect. */
     if (argc > 1 && !strcmp(argv[1], "--session-progress")) {
@@ -2128,12 +2138,14 @@ int main(int argc, char **argv) {
                       !strcmp(argv[1], "--rollback-previous") ||
                       !strcmp(argv[1], "--verify-clear-request") ||
                       !strcmp(argv[1], "--clear-hw-suspect") ||
+                      !strcmp(argv[1], "--verify-os-return-request") ||
+                      !strcmp(argv[1], "--return-os") ||
                       !strcmp(argv[1], "--return-active"))) {
         if ((!strcmp(argv[1], "--refresh-preflight") ||
              !strcmp(argv[1], "--refresh-write-preflight") ||
              !strcmp(argv[1], "--return-active") ||
              !strcmp(argv[1], "--apply-update") || !strcmp(argv[1], "--reprovision") ||
-             !strcmp(argv[1], "--clear-hw-suspect") ||
+             !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os") ||
              !strcmp(argv[1], "--rollback-previous")) &&
             (strcmp(argv[2], "/mnt/esp") ||
              strcmp(argv[3], "/sys/firmware/efi/efivars") ||
@@ -2268,6 +2280,59 @@ int main(int argc, char **argv) {
                        "[boot.v2.rescue.hw-suspect-cleared]\n",
                        (unsigned long long)accepted, (unsigned long long)cleared_generation);
                 return 0;
+            }
+            int os_effect = !strcmp(argv[1], "--return-os");
+            if (os_effect || !strcmp(argv[1], "--verify-os-return-request")) {
+                /* rc-root 11-21: owner-signed PRQ1 op6/op7 return to the installed
+                 * Windows/Linux option. Resolver and BootNext writer are the local
+                 * choice's (resolve_os_boot, arm_return_bootnext); no ESP, journal
+                 * or key write. The OS option is resolved twice before PCAR is
+                 * consumed, so a missing or ambiguous option never spends it, and
+                 * once more after, unchanged, before the single BootNext write. */
+                struct os_boot_selection chosen, again;
+                if (fixed_request_check(argv[2], argv[3], key_id, target_id, manifest_sha, 4,
+                                        os_effect ? &accepted : NULL,
+                                        os_effect ? &floor : NULL, NULL) ||
+                    (accepted_os_windows != 0 && accepted_os_windows != 1)) {
+                    fprintf(stderr, "PAOS_RESCUE_OS_RETURN_REFUSED signed op6/op7 request invalid\n");
+                    return 2;
+                }
+                if (!os_effect) return 0;
+                const char *choice = accepted_os_windows ? "windows" : "linux";
+                if (!boot_next_absent(argv[3]) ||
+                    resolve_os_boot(argv[3], accepted_os_windows, &chosen) ||
+                    resolve_os_boot(argv[3], accepted_os_windows, &again) ||
+                    memcmp(&chosen, &again, sizeof(chosen))) {
+                    fprintf(stderr, "PAOS_RESCUE_OS_RETURN_REFUSED choice=%s OS firmware option "
+                            "unavailable or BootNext present; PCAR not consumed\n", choice);
+                    return 2;
+                }
+                beacon_progress(1, "os-return-authorized");
+                if (consume_replay(argv[3], key_id, floor, accepted)) {
+                    fprintf(stderr, "PAOS_RESCUE_OS_RETURN_REFUSED PCAR consume/readback failed\n");
+                    return 2;
+                }
+                if (resolve_os_boot(argv[3], accepted_os_windows, &again) ||
+                    memcmp(&chosen, &again, sizeof(chosen)) ||
+                    arm_return_bootnext(argv[3], chosen.number)) {
+                    fprintf(stderr, "PAOS_RESCUE_OS_RETURN_REFUSED choice=%s BootNext Boot%04X "
+                            "arm/readback failed after PCAR consume; no reboot\n",
+                            choice, chosen.number);
+                    return 2;
+                }
+                beacon_progress(1, accepted_os_windows ? "os-return-armed-windows" :
+                                                         "os-return-armed-linux");
+                printf("PAOS_RESCUE_OS_RETURN_V1 sequence=%llu choice=%s BootNext=Boot%04X "
+                       "verified PCAR consumed; Linux reboot [boot.v2.rescue.os-return-armed]\n",
+                       (unsigned long long)accepted, choice, chosen.number);
+                fflush(stdout);
+                sync();
+                prc_network_quiesce_before_reboot();
+                if (reboot(RB_AUTOBOOT)) {
+                    fprintf(stderr, "PAOS_RESCUE_OS_RETURN_REFUSED Linux reboot failed after PCAR consume\n");
+                    return 2;
+                }
+                return 2; /* reboot should never return; never retry */
             }
             int effect = !strcmp(argv[1], "--return-active");
             int recovery = !strcmp(argv[1], "--reprovision") ||

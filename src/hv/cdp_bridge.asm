@@ -105,7 +105,7 @@ cdp_bridge_foreign_start:
 cdp_bridge_revoke_ept:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_0001006c
     cmp byte [rel cdp_bound], 1
     jne .out
     mov rax, [rel hv_linux_region]
@@ -1362,3 +1362,8 @@ resb 61                 ; keeps cdp_kat_wire at its WDATA offset mod 64
 cdp_kat_wire: resb 6 * DC_FRAME
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_cdp_bridge_0_bss2
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_0001006c:
+    mov esi, 0x0001006C
+    jmp vcb_fail_stop_detail

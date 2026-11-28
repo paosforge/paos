@@ -42,6 +42,15 @@ org 0
 %endif
 %endif
 
+%ifdef PBM_LAB_HP_MENU_HOLD
+%if PBM_LAB_HP_MENU_HOLD != 1
+%error "HP lab menu hold must be 1"
+%endif
+%ifndef PBM_PLATFORM_HP_Q8
+%error "HP lab menu hold requires the runtime HP platform binding"
+%endif
+%endif
+
 ; Production carries A1. The immutable OVMF gate enables the same behavior on
 ; its feature-parity test build, while older focused menu tests retain their
 ; historical 250 ms reveal-before-select semantics.
@@ -4332,6 +4341,9 @@ load_select_state:
     jmp  .missing
 .selected:
     mov  [rel selected_state_ptr], r12
+%ifdef PBM_LAB_HP_MENU_HOLD
+    call hp_lab_menu_hold_capture_entry
+%endif
     xor  eax, eax
     jmp  .out
 .missing:
@@ -5752,6 +5764,13 @@ present_menu_if_needed:
     test eax, eax
     jnz  .selected
 .wait_setup:
+%ifdef PBM_LAB_HP_MENU_HOLD
+    ; Only this nonce's exact durable Manager-start generation may hold.
+    ; A subsequent boot increments the generation, so the marker is spent.
+    call hp_lab_menu_hold_armed
+    test eax, eax
+    jnz  .lab_hold
+%endif
     ; A per-wait budget (root 2026-10-08 20:09:57 (2)(c)): each visible menu
     ; starts a fresh PBM_WATCHDOG_SECONDS, so a human at a menu, or a chain of
     ; external retries, never spends the entry budget. Input cannot extend one
@@ -5784,6 +5803,15 @@ present_menu_if_needed:
     jz   .timed_out
     call menu_countdown_tick
     jmp  .wait
+%ifdef PBM_LAB_HP_MENU_HOLD
+.lab_hold:
+    ; No firmware variable, disk write, menu dispatch or payload launch here.
+    ; Refresh the existing watchdog; the harness retains a finite cut deadline.
+    mov  ecx, PBM_WATCHDOG_SECONDS
+    call manager_watchdog_set
+    call menu_visible_stall
+    jmp  .lab_hold
+%endif
 .timed_out:
     lea  rdi, [rel str_menu_timeout]
     call serial_string
@@ -5802,6 +5830,49 @@ present_menu_if_needed:
     pop  r12
     pop  rbx
     ret
+
+%ifdef PBM_LAB_HP_MENU_HOLD
+; R12=current durable attempt state. First trusted load is latched before policy
+; can commit. Pure predicate; missing/stale/zero nonce
+; never changes the ordinary bounded menu. Identity was checked at EFI entry.
+hp_lab_menu_hold_armed: ; pure one-shot predicate
+    xor  eax, eax
+    test r12, r12
+    jz   .out
+    mov  rdx, 0x3130444C4F484454       ; "TDHOLD01"
+    cmp  [r12 + 448], rdx
+    jne  .out
+    mov  rdx, [r12 + 456]
+    or   rdx, [r12 + 464]
+    jz   .out
+    cmp  byte [rel hp_lab_entry_captured], 1
+    jne  .out
+    mov  rdx, [rel hp_lab_entry_generation]
+    add  rdx, 1                    ; marker carries seed generation + 1
+    jc   .out
+    cmp  rdx, [r12 + 472]
+    jne  .out
+    ; Earlier policy commits on THIS boot cannot disarm the hold. The next
+    ; boot latches its newer journal, so this marker cannot hold twice.
+    cmp  [r12 + PBM_STATE_GENERATION_OFF], rdx
+    jb   .out
+    cmp  byte [r12 + PBM_STATE_START_ARMED_OFF], 1
+    jne  .out
+    cmp  byte [r12 + PBM_STATE_BIP_OFF], 0
+    jne  .out
+    mov  eax, 1
+.out:
+    ret
+hp_lab_menu_hold_capture_entry: ; R12=first validated journal; latch once per EFI entry
+    cmp  byte [rel hp_lab_entry_captured], 0
+    jne  .out
+    mov  rax, [r12 + PBM_STATE_GENERATION_OFF]
+    mov  [rel hp_lab_entry_generation], rax
+    mov  byte [rel hp_lab_entry_captured], 1
+.out:
+    ret
+hp_lab_menu_hold_identity: db "HP-LAB-MENU-HOLD-v1",0
+%endif
 
 ; EBX=remaining fixed 50 ms polls. Display ceil(polls/20) only on a second
 ; boundary, without changing EBX, policy, watchdog or input service. Redraw just
@@ -7764,6 +7835,10 @@ manager_watchdog_set:
     pop  rbp
     ret
 
+%ifdef PBM_FEATURE_EXTERNAL
+%include "bootmgr/manager_windows.inc"
+%endif
+
 ; launch_entry(EDI=entry) -> returns only when load/start fails.
 launch_entry:
 %ifdef PBM_FEATURE_FULL_POLICY
@@ -7826,6 +7901,11 @@ launch_entry:
     call integrity_vault_select_entry
     test rax, rax
     jz   .missing
+    ; The signed manifest still authorizes the external Windows entry. Its
+    ; old path/hash cannot identify Windows after a serviced loader update.
+    ; Firmware owns the live Windows Boot Manager option and its own trust.
+    cmp  r15d, PBM_ENTRY_WINDOWS
+    je   manager_windows_firmware_launch
     lea  r13, [rax + 52]             ; owner-signed bounded UCS-2 path
     movzx r14d, word [rax + 48]
     inc  r14d
@@ -8935,6 +9015,10 @@ write_size:         dq 0
 verify_size:        dq 0
 verify_tail_size:   dq 0
 selected_state_ptr: dq 0
+%ifdef PBM_LAB_HP_MENU_HOLD
+hp_lab_entry_generation: dq 0
+hp_lab_entry_captured: db 0
+%endif
 attempt_state_ptr:  dq 0
 selected_entry:     db PBM_ENTRY_RESCUE
 fallback_entry:     db PBM_ENTRY_NONE

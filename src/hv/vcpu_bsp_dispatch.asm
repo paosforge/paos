@@ -21,25 +21,25 @@ vcd_ops_check:
     cmp qword [rel vsr_enabled], 1
     je vsm_ops_check
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a0018
     lea  r11, [rel hv_ops_vmx]
     cmp  [rel hv_ops_active], r11
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a001b
     lea  rax, [rel hv_vmx_can_inject_extint]
     cmp  [r11 + HVOPS_CAN_INJECT], rax
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a001e
     lea  rax, [rel hv_vmx_inject_extint]
     cmp  [r11 + HVOPS_INJECT], rax
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a0021
     lea  rax, [rel hv_vmx_guest_cr3]
     cmp  [r11 + HVOPS_GUEST_CR3], rax
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a0024
     lea  rax, [rel hv_vmx_guest_read]
     cmp  [r11 + HVOPS_GUEST_READ], rax
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a0027
     lea  rax, [rel hv_w]
     cmp  [r11 + HVOPS_GUEST_WRITE], rax
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a002a
     ret
 
 vcd_dispatch:
@@ -58,7 +58,7 @@ vcd_dispatch:
     mov  [rel hv_exit_reason], eax
     inc  dword [rel hv_linux_exits]
     cmp  eax, 1
-    je   vcb_fail_stop                 ; AP consumes host external IRQs locally
+    je  vcb_pred_000a003d                 ; AP consumes host external IRQs locally
     cmp  eax, 7
     je   .intrwin
     cmp  eax, 10
@@ -79,6 +79,8 @@ vcd_dispatch:
     je   .eptviol
     cmp  eax, 55
     je   .xsetbv
+    cmp  eax, 54
+    je   .wbinvd
     ; Reason0/unknown/physical-timer exits stop, never invent progress.
 .bad:
     mov  byte [rel hv_linux_load_err], 7
@@ -90,6 +92,13 @@ vcd_dispatch:
     inc  qword [rel hv_guestcpu_faults]
     xor  eax, eax
     jmp  .out
+.wbinvd:
+    ; Only the sealed RAM-only SVM runner normalizes this intercepted exit.
+    ; Both contexts are already closed; ordinary advance clears the shadow.
+    ; Intel and legacy guests keep their existing unsupported-exit behavior.
+    cmp  qword [rel vsr_enabled], 1
+    jne  .bad
+    jmp  .skip
 .cpuid:
     mov  edi, [rel hv_linux_gpr]
     mov  esi, [rel hv_linux_gpr + 16]
@@ -159,7 +168,7 @@ vcd_dispatch:
     cmp  eax, 2
     je   .gp
     cmp  eax, 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a00a2
     jmp  .skip
 .xsetbv:
     mov  edi, [rel hv_linux_gpr + 16]
@@ -584,15 +593,15 @@ vcd_read:
     cmp qword [rel vsr_enabled], 1
     je vsm_read
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000a024b
+    jz  vcb_pred_000a024c
     ret
 vcd_write:
     cmp qword [rel vsr_enabled], 1
     je vsm_write
     call hv_w
     cmp  dword [rel hv_vmwrite_fails], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000a0253
     ret
 
 vcd_skip:
@@ -603,9 +612,9 @@ vcd_skip:
 ; every emulated completed instruction, including EPT-decoded console stores.
 vcd_advance:
     cmp  rdi, 1
-    jb   vcb_fail_stop
+    jb  vcb_pred_000a025e
     cmp  rdi, 15
-    ja   vcb_fail_stop
+    ja  vcb_pred_000a0260
     push rbx
     mov  rbx, rdi
     mov  edi, VMXF_G_RIP
@@ -690,3 +699,47 @@ vcd_console_mmio:
     pop  r12
     pop  rbx
     ret
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_000a0018:
+    mov esi, 0x000A0018
+    jmp vcb_fail_stop_detail
+vcb_pred_000a001b:
+    mov esi, 0x000A001B
+    jmp vcb_fail_stop_detail
+vcb_pred_000a001e:
+    mov esi, 0x000A001E
+    jmp vcb_fail_stop_detail
+vcb_pred_000a0021:
+    mov esi, 0x000A0021
+    jmp vcb_fail_stop_detail
+vcb_pred_000a0024:
+    mov esi, 0x000A0024
+    jmp vcb_fail_stop_detail
+vcb_pred_000a0027:
+    mov esi, 0x000A0027
+    jmp vcb_fail_stop_detail
+vcb_pred_000a002a:
+    mov esi, 0x000A002A
+    jmp vcb_fail_stop_detail
+vcb_pred_000a003d:
+    mov esi, 0x000A003D
+    jmp vcb_fail_stop_detail
+vcb_pred_000a00a2:
+    mov esi, 0x000A00A2
+    jmp vcb_fail_stop_detail
+vcb_pred_000a024b:
+    mov esi, 0x000A024B
+    jmp vcb_fail_stop_detail
+vcb_pred_000a024c:
+    mov esi, 0x000A024C
+    jmp vcb_fail_stop_detail
+vcb_pred_000a0253:
+    mov esi, 0x000A0253
+    jmp vcb_fail_stop_detail
+vcb_pred_000a025e:
+    mov esi, 0x000A025E
+    jmp vcb_fail_stop_detail
+vcb_pred_000a0260:
+    mov esi, 0x000A0260
+    jmp vcb_fail_stop_detail

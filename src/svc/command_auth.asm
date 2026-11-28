@@ -1,9 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/command_auth
-%include "core/abi/login_trace.inc"
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
 ;; EXPORTS command_catalog_block_count, command_catalog_block_text, net_audit_verb_name, net_audit_reason_name, net_audit_refusal_meta, command_auth_ssh_active, command_auth_owner_request, command_auth_owner_envelope, command_auth_owner_consumed_for, command_auth_injection_gate, command_session_sync_active, command_auth_parse_hex64, command_auth_init, command_publicity_udp_init, command_auth_legacy_read_kat_cap, command_auth_remote_begin, command_auth_remote_end, command_auth_ticket_owner, command_auth_unwrap_line, command_auth_gate, command_auth_consume_public, command_auth_required_cap, command_auth_register_intercept, command_auth_route_gate, command_auth_refuse, command_auth_note_aihook_proof, command_auth_note_serial_proof, command_auth_stage_refusal, command_auth_stage_ai_probe, command_auth_out_buf, command_auth_out_ready, command_auth_refusal_ready, command_auth_ticket_size, command_auth_message, command_auth_last_sequence, pbm_sb_secureboot, secureboot_try_current_admit, command_session_allow_op, command_session_sync_op, command_dispatch, command_auth_node_id_ensure, command_auth_node_hex, command_auth_node_id_derive
-;; IMPORTS sec/terminal_command, sec/platform_key_health, svc/lab_return, boot/smbios, boot/rescue0_snp, core/lib/mem, core/lib/sha256, core/lib/str, core/lib/fmt, core/time, core/lock, core/capability, boot/header, boot/paging, boot/boot_v2_handoff, bootmgr/rsa2048_verify, data/crypto_envelope, sec/job_receipt, sec/node_identity, sec/principal, svc/command, svc/command_udp, svc/command_guestcpu, svc/command_web, svc/command_fs, svc/command_backup, svc/push_auth, web/structured_kat, svc/command_privacy, security/sensitive_classifier, fs/storage_access, boot/nvram_access, sec/session, svc/command_card, sec/owner_store, sec/replay_floor
+;; IMPORTS sec/terminal_command, sec/platform_key_health, svc/lab_return, boot/smbios, boot/rescue0_snp, core/lib/mem, core/lib/sha256, core/lib/str, core/lib/fmt, core/time, core/lock, core/capability, boot/header, boot/paging, boot/boot_v2_handoff, bootmgr/rsa2048_verify, data/crypto_envelope, sec/job_receipt, sec/node_identity, sec/principal, svc/command, svc/command_udp, svc/command_guestcpu, svc/command_web, svc/command_fs, svc/command_backup, svc/push_auth, web/structured_kat, svc/command_privacy, security/sensitive_classifier, fs/storage_access, boot/nvram_access, sec/session, svc/command_card, sec/owner_store, sec/replay_floor, boot/serial
 ;; CAPS CAP_BLOCK_WRITE
 ;; OWNER saga:secure_boot
 ;; LOCK: command_auth_lock PROTECTS command_auth_last_sequence, command_auth_accept_count, command_auth_deny_count, command_auth_replay_state, command_auth_replay_record, command_auth_reserved_through, command_auth_resv_state, command_auth_resv_error, command_auth_seal
@@ -260,7 +260,9 @@ command_auth_replay_load:
     sub  rsp, 40
     lea  rbx, [rel command_auth_replay_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 82, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 82, 4 ; EFI after; original status preserved
     add  rsp, 40
     test rax, rax
     jz   .validate
@@ -417,7 +419,9 @@ command_auth_replay_persist:
     sub  rsp, 48
     lea  rbx, [rel command_auth_replay_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 83, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 83, 2 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .failed
@@ -432,7 +436,9 @@ command_auth_replay_persist:
     sub  rsp, 48
     lea  rbx, [rel command_auth_replay_verify]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 84, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact readback
+    RUNTIME_PROGRESS 84, 4 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .failed
@@ -1189,7 +1195,6 @@ command_auth_unwrap_line:
     cmp  r15, AUTH_CMD_MAX
     ja   .malformed
 
-    LOGIN_TRACE_BEGIN r14,r15          ; bounded parsed inner verb, not yet verified
     mov  rdi, r13
     mov  rsi, r14
     mov  rdx, r15
@@ -1206,7 +1211,6 @@ command_auth_unwrap_line:
     ; returns zero, including after a prior successful request.
     mov  [r13 + AUTH_T_SIGNER_ID], rdx
     call command_auth_scrub_verifier
-    LOGIN_TRACE 2                  ; verification returned, outcome remains private
     test ebx, ebx
     jnz  .wrong_key
     mov  rax, [r13 + AUTH_T_SIGNER_ID]
@@ -1219,7 +1223,6 @@ command_auth_unwrap_line:
     ; Wipe canonical plaintext and SHA block/schedule on every RSA verdict.
     mov  ebx, eax
     call command_auth_scrub_verifier
-    LOGIN_TRACE 2                  ; verification returned, outcome remains private
     test ebx, ebx
     jnz  .wrong_key
     lea  rax, [rel command_auth_owner_key_id]
@@ -3599,7 +3602,9 @@ sb_getvar_byte:
     cmp  rcx, rax
     je   .forced_miss
 %endif
+    RUNTIME_PROGRESS 85, 3 ; EFI before; scalar site only
     call [r10 + 0x48]                    ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 85, 4 ; EFI after; original status preserved
     add  rsp, 40
     mov [rel sb_snap_status],rax
     test rax, rax
@@ -3631,7 +3636,9 @@ sb_getvar_present:
     sub  rsp, 40
     lea  rax, [rel sb_snap_databuf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 86, 3 ; EFI before; scalar site only
     call [r10 + 0x48]
+    RUNTIME_PROGRESS 86, 4 ; EFI after; original status preserved
     add  rsp, 40
     test rax, rax
     jz   .present

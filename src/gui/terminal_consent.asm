@@ -316,7 +316,7 @@ tc_scan:
     ret
 
 tc_close:
-    mov byte [rel tc_page_credit_pending],0
+    mov byte [rel tc_page_present_pending],0
     mov byte [rel tc_armed],0
     mov byte [rel tc_intent],0
     mov qword [rel tc_id],0
@@ -1136,7 +1136,7 @@ tc_build:
     ret
 
 tc_render:
-    mov byte [rel tc_page_credit_pending],0
+    mov byte [rel tc_page_present_pending],0
     push rbx
     push r12
     mov byte [rel tc_armed],0
@@ -1185,7 +1185,7 @@ tc_render:
     mov [rel tc_page_before_serial],rax
     mov rax,[rel session_authority_epoch]
     mov [rel tc_page_authority],rax
-    mov byte [rel tc_page_credit_pending],1
+    mov byte [rel tc_page_present_pending],1
     jmp .out
 .synchronous_boot:
     call fb_present_flush
@@ -1220,7 +1220,7 @@ tc_render:
 ; scanout. Revalidate the current composition context and consent geometry;
 ; an old serial, partial/abandoned job, new owner, or hidden page earns nothing.
 tc_page_presented:
-    cmp byte [rel tc_page_credit_pending],1
+    cmp byte [rel tc_page_present_pending],1
     jne .out
     cmp byte [rel tc_mode],0
     je .out
@@ -1251,7 +1251,7 @@ tc_page_presented:
     mov eax,1
     shl eax,cl
     or [rel tc_seen],al
-    mov byte [rel tc_page_credit_pending],0
+    mov byte [rel tc_page_present_pending],0
 .out:
     ret
 
@@ -1323,7 +1323,7 @@ tc_action_offsets: db 8,16,24,32,40,48,56,64,72,80,200,208,104,112,120,128
 align 8
 tc_page_before_serial: dq 0
 tc_page_authority: dq 0
-tc_page_credit_pending: db 0
+tc_page_present_pending: db 0
 align 8
 tc_callbacks: times 7 dq 0
 tc_prev_click: dq 0

@@ -720,7 +720,7 @@ cmd_verb_boot:
     call bm_bootnext_gate              ; BootNext is SENSITIVE (EFI_GLOBAL): SPECIAL only, audited
     test rax, rax
     jnz  .win_nvram_refused
-    call bm_reset_admit                ; ROOT109558: after the gate, before any arm
+    call bm_reset_bootwin_admit        ; bounded post-ACK STOP/reset, before any arm
     test eax, eax
     jnz  .guest_live
     call chainload_windows_arm_bootnext
@@ -875,6 +875,24 @@ bm_reset_admit:
     lea  rdi, [rel str_bm_o_stop_unverified]
     call bm_out_str
     mov  eax, 1
+    ret
+
+; BOOT WIN admits the bounded native return sequence without stopping the NIC
+; before its acknowledgement. Unsupported custody refuses before BootNext.
+bm_reset_bootwin_admit:
+    cmp byte [rel bm_reset_admitted],1
+    je .ok
+    call driver_return_bootwin_admit
+    test eax,eax
+    jnz .refused
+    mov byte [rel bm_reset_admitted],1
+.ok:
+    xor eax,eax
+    ret
+.refused:
+    lea rdi,[rel str_bm_o_reset_block_unavailable]
+    call bm_out_str
+    mov eax,1
     ret
 
 ; ESI = override value -> AL = the LIVE override byte read back. SEC109572 S2:
@@ -1116,6 +1134,7 @@ str_bm_o_paos:     db " boot=PAOS already running (no reset)", 0
 str_bm_o_towin_bootnext: db " boot=WIN bootnext=verified-windows one_shot=1 reset=queued", 0
 str_bm_o_towin_refused: db " boot=WIN refused_rc=", 0
 str_bm_o_guest_live: db " reset=refused guest=live warm_cf9=not-queued reason=", 0
+str_bm_o_reset_block_unavailable: db " reset=refused reason=reset_block_unavailable warm_cf9=not-queued",0
 str_bm_o_stop_refused: db "stop_refused blocker=", 0
 str_bm_o_stop_unverified: db "stop_unverified", 0
 str_bm_o_target_uncertain: db " one_shot_target=may-be-set cleanup=uncertain", 0

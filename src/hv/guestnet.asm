@@ -3,7 +3,7 @@
 %include "hv/guest_destination.inc"
 
 ;; LAYER 5
-;; EXPORTS guestnet_out_buf, guestnet_out_ready, guestnet_register_verbs, guestnet_status_line, guestnet_state_zero, guestnet_detach, guestnet_device_reset, guestnet_mmio_write, guestnet_try_inject_irq, guestnet_pump, guestnet_console_byte, guestnet_nat_rx_frame, guestnet_physical_dataplane_step, guestnet_domain_bind, guestnet_mmio_writes, guestnet_guest_tx_packets, guestnet_tx_used_advance, guestnet_tx_backpressure
+;; EXPORTS guestnet_irq_level, guestnet_out_buf, guestnet_out_ready, guestnet_register_verbs, guestnet_status_line, guestnet_state_zero, guestnet_detach, guestnet_device_reset, guestnet_mmio_write, guestnet_try_inject_irq, guestnet_pump, guestnet_console_byte, guestnet_nat_rx_frame, guestnet_physical_dataplane_step, guestnet_domain_bind, guestnet_mmio_writes, guestnet_guest_tx_packets, guestnet_tx_used_advance, guestnet_tx_backpressure
 ;; IMPORTS hv/guest_power, svc/command, svc/command_udp, svc/command_auth, sec/session, hv/vmx, hv/hv_ops, hv/vm_profile, dev/net/virtio_domain, net/netdev, net/arp_cache, net/dhcp, net/dns, core/lib/cksum, boot/serial, core/sched, core/time
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
@@ -1299,6 +1299,27 @@ guestnet_detach:
     jmp  guestnet_irq_revoke
 
 ; PIC IRQ6, same IF/shadow/entry gate ladder as the proven console/tick paths.
+; Read actual level without consuming IRQ status or injected suppression.
+; Native serialized PIC aggregation calls this only inside its own custody
+; window; this query supplies no custody, DMA or guest-memory authority.
+; EAX 0/1 level, 2 malformed native source state. No guest access or writes.
+guestnet_irq_level:
+    movzx eax,byte [rel guestnet_irq_pending]
+    cmp eax,1
+    ja .bad
+    mov edx,[rel guestnet_isr]
+    test edx,~3
+    jnz .bad
+    test edx,edx
+    setnz dl
+    movzx edx,dl
+    cmp eax,edx
+    jne .bad
+    ret
+.bad:
+    mov eax,2
+    ret
+
 guestnet_try_inject_irq:
     HV_POWER_WORK guestnet_try_inject_irq, 0, hv_guest_power_io_admit
     cmp  byte [rel guestnet_irq_pending], 1

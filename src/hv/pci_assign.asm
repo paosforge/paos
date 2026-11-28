@@ -739,7 +739,8 @@ pcia_iso_cb:
 ;   AMD-Vi: the conf1 walk (pcia_iso_cb) plus, for type-1 PCIe Root Ports only, a fresh
 ;         ECAM ACS read (U3a); then DA_S_ACS is kept only at the top of the chain (no
 ;         snapshot bridge window covers the port's bus). Afterwards no IVHD alias and no
-;         IVMD unity range may name the requester (amdvi_hda_scope), else ISO_RMRR.
+;         IVMD scope must pass amdvi_nic_scope: ordinary admission or the bounded
+;         RTL8125 unity plan; otherwise ISO_RMRR.
 ;   Neither owner: the conf1 walk with no IOMMU fact (ISO_NO_IOMMU).
 pcia_group_gate:
     push rbx
@@ -804,7 +805,7 @@ pcia_group_gate:
     cmp  byte [rel amdvi_owned], 1
     jne  .out
     mov  edi, ebx
-    call amdvi_hda_scope
+    call amdvi_nic_scope
     cmp  eax, 1
     mov  eax, ISO_ELIGIBLE
     je   .out
@@ -1053,7 +1054,7 @@ pcia_a1_group_capture:
     jmp .publish
 .amd_scope:
     mov edi, r12d
-    call amdvi_hda_scope               ; actual alias source/range and IVMD
+    call amdvi_nic_scope               ; actual alias source/range and IVMD
     cmp eax, 1
     jne .rmrr
 .publish:

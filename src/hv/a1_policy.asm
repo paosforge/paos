@@ -5,9 +5,10 @@
 ;; OWNER rc-vm-claude
 ;
 ; A1 trusted network mode: signed policy/profile binding, not an attach grant.
-; The eventual original owner START must explicitly select this policy and
-; pass fresh topology/requester/reset predicates. Legacy selection never calls
-; this API. The v1 profile flags/reserved bytes keep their existing meaning.
+; The original A1 owner START explicitly selects this policy and must pass
+; fresh topology/requester/reset predicates. Legacy nic_selection also checks
+; it when disclosing shared-peer ISO8 admission; that does not select A1 mode.
+; The v1 profile flags/reserved bytes keep their existing meaning.
 ;
 ; Both copies of the profile come from the same compiler-produced include in
 ; the signed payload. Pin every byte, including both artifact lengths/hashes,

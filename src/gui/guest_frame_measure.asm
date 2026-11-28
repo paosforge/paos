@@ -1,6 +1,6 @@
 ;; MODULE gui/guest_frame_measure
 ;; LAYER 6
-;; EXPORTS guest_frame_measure_init, guest_frame_measure_tick
+;; EXPORTS guest_frame_measure_init, guest_frame_measure_tick, guest_frame_measure_pending
 ;; IMPORTS gui/guest_desktop, gui/chat_app, core/smp, core/time, core/lib/sha256, svc/command, sec/session
 ;; CAPS
 ;; OWNER rc-codex-av
@@ -238,6 +238,17 @@ fm_command:
     pop rbx
     ret
 
+; A finite measurement needs full service sweeps, not timer-paced wakeups.
+; Query only: no phase work, owner change, or deadline renewal here. The next
+; sweep still services input, commands, recovery and the guest before returning.
+guest_frame_measure_pending:
+    movzx eax, byte [rel fm_state]
+    sub eax, FM_WAIT
+    cmp eax, FM_OUTPUT - FM_WAIT
+    setbe al
+    movzx eax, al
+    ret
+
 ; Returns EAX=1 if this turn belongs to measurement (skip ordinary desktop
 ; housekeeping). WAIT owns CAPTURE before its first source byte; at BEGIN it
 ; freezes S before the ordinary owner can publish an async job.
@@ -275,8 +286,8 @@ guest_frame_measure_tick:
     cmp byte [rel gd_stage_state], GD_ST_CAPTURE
     jne .wait_begin
     ; Take custody before the first source byte, not only after its last row.
-    ; A composition repaint can then reuse the same bounded fresh-capture retry
-    ; as later measurement phases, rather than scrub both private frames first.
+    ; Global desktop damage does not invalidate this private temporal sample.
+    ; Keep the original publication epoch so a stale D can never reach screen.
     mov qword [rel gd_stage_job], 0      ; CAPTURE has not submitted a COPY job
     mov byte [rel fm_retry], 1
     jmp .retry
@@ -299,9 +310,9 @@ guest_frame_measure_tick:
 .owned:
     mov byte [rel fm_at], FM_GATE_REVOKED
     mov edi, [rel gd_stage_slot]
-    call gd_stage_still_ours
+    call fm_sample_still_ours
     test eax, eax
-    jz .revoked
+    jz .fail
     mov byte [rel fm_at], FM_GATE_LENGTH
     mov rax, [rel fm_len]
     cmp rax, [rel gd_stage_len]
@@ -478,71 +489,24 @@ guest_frame_measure_tick:
     mov qword [rel fm_cursor], 0
     mov byte [rel fm_state], FM_POISON
     jmp .active
-; A composition change invalidates the sample, not the original command.
-; Keep the captured guest/window binding, nonce, authority and 60s deadline.
-; No ordinary desktop preparation can replace that binding during a retry.
-.revoked:
-    cmp byte [rel gd_stage_check], GD_CHK_COMPOSITION
-    jne .fail
-    cmp qword [rel fb_surface_epoch], -1
-    je .fail                            ; saturated epoch cannot establish ownership
-    mov byte [rel gd_stage_check], GD_CHK_PLAN
-    call gd_stage_plan_ok               ; composition was before this final check
-    test eax, eax
-    jz .fail
-    mov rax, [rel fb_surface_epoch]
-    mov [rel gd_stage_pub_epoch], rax
-    lea rdi, [rel fm_records]
-    xor eax, eax
-    mov ecx, (fm_record_size * 6) / 8
-    rep stosq                           ; all six trials must use the fresh sample
-    lea rdi, [rel fm_source_digest]
-    mov ecx, 4
-    rep stosq
-    mov qword [rel fm_trial], 0
-    mov qword [rel fm_cursor], 0
-    mov byte [rel fm_retry], 1
-    mov byte [rel fm_state], FM_WAIT
-    mov rdi, [rel gd_stage_job]
-    test rdi, rdi
-    jz .recapture
-    lea rsi, [rel gd_stage_blk]
-    call smp_par_cancel
-    mov byte [rel gd_stage_state], GD_ST_QUARANTINED
-    jmp .active                         ; no writes while a worker still owns D
+; Initial private capture keeps the command's original binding and deadline.
+; There is no COPY owner yet, so each turn may advance one validated row.
 .retry:
     mov byte [rel fm_at], FM_GATE_REVOKED
     mov edi, [rel gd_stage_slot]
-    call gd_stage_still_ours             ; same binding, including every context check
+    call fm_sample_still_ours
     test eax, eax
-    jz .revoked
-    cmp byte [rel gd_stage_state], GD_ST_QUARANTINED
-    jne .capture_retry
-    mov rdi, [rel gd_stage_job]
-    lea rsi, [rel gd_stage_blk]
-    call smp_par_status
-    cmp edx, 1
-    jne .active                         ; bounded poll, never wait on an AP
-    mov rdi, [rel gd_stage_job]
-    lea rsi, [rel gd_stage_blk]
-    call smp_par_release
-    test eax, eax
-    jz .active
-    mov qword [rel gd_stage_job], 0
-.recapture:
-    mov qword [rel gd_stage_cursor], 0
-    mov byte [rel gd_stage_state], GD_ST_CAPTURE
-    jmp .active                         ; no read on the retirement/cancel turn
+    jz .fail
 .capture_retry:
     cmp byte [rel gd_stage_state], GD_ST_CAPTURE
     jne .capture_ready
-    call gd_stage_housekeep             ; one existing bounded capture step
+    call gd_stage_capture_row           ; one bounded row after private binding check
     jmp .active
 .capture_ready:
     cmp byte [rel gd_stage_state], GD_ST_BEGIN
     jne .fail
     mov byte [rel fm_retry], 0
-    jmp .active                         ; next measurement turn freezes the fresh S
+    jmp .active                         ; next measurement turn freezes the private S
 .active:
     mov eax, 1
     jmp .out
@@ -556,6 +520,22 @@ guest_frame_measure_tick:
     pop r12
     pop rbp
     pop rbx
+    ret
+
+; A desktop composition repaint does not revoke the private FRAMECOPY sample.
+; Retain every guest/window/session/span/surface check and the final plan check.
+; Never rebase gd_stage_pub_epoch: ordinary publication must reject stale D.
+fm_sample_still_ours:
+    call gd_stage_still_ours
+    test eax, eax
+    jnz .out
+    cmp byte [rel gd_stage_check], GD_CHK_COMPOSITION
+    jne .out
+    cmp qword [rel fb_surface_epoch], -1
+    je .out
+    mov byte [rel gd_stage_check], GD_CHK_PLAN
+    jmp gd_stage_plan_ok
+.out:
     ret
 
 fm_abort:

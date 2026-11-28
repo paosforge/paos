@@ -142,7 +142,12 @@ MCA_A_HANDLING_UNKNOWN equ 512           ; no recovery/containment action proved
 ; record sequence bind the retained observation; no key, nonce or raw address.
 ; No channel-failure inference, health authority or cold/power-loss guarantee.
 DIAG_K_LAB_RETURN equ 8
-DIAG_K_MAX       equ DIAG_K_LAB_RETURN     ; reject every genuinely unregistered kind
+; Reset decision. ARG bytes=original prepare/branch/admit reason/blocker;
+; A=domain state,
+; B=final outcome (6 blocked forced platform reset, never clean retirement),
+; C=domain generation. Tag driver-return. Flushed before the reset wipe.
+DIAG_K_DRIVER_RETURN equ 9
+DIAG_K_MAX       equ DIAG_K_DRIVER_RETURN     ; reject every genuinely unregistered kind
 ; core/log's boot-wait flush writes each wait row as DIAG_K_EXIT whose arg is
 ; the owning P-stage, or this explicit "unattributed" sentinel for the raw
 ; remainder (BOOT_WAIT_PHASE_UNKNOWN). The retained-ring validator accepts it on

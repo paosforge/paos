@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/platform_key_health
 ;; LAYER 3
 ;; EXPORTS platform_key_health_snapshot, platform_key_health_classify, platform_key_health_text, platform_key_health_state
-;; IMPORTS boot/header
+;; IMPORTS boot/header, boot/serial
 ;; CAPS
 ;; OWNER saga:sec
 ;; CONTEXT: bsp_only
@@ -29,7 +30,9 @@ platform_key_health_snapshot:
     sub rsp,48                         ; caller aligned + EFI shadow/fifth arg
     lea rbx,[rel pk_health_buf]
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 65, 3 ; EFI before; scalar site only
     call [rax+0x48]                     ; GetVariable only, never SetVariable
+    RUNTIME_PROGRESS 65, 4 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .done

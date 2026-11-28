@@ -1,0 +1,31 @@
+{
+ "files": {
+  "DDINIT.ZST": {
+   "sha256": "f3f5ee96fc5366c895b055a7f1f2d67879d585c6086d26c56d690405f43a92a2",
+   "size": 1049280560
+  },
+  "DDKERN": {
+   "sha256": "6ccb8c49aa7d7335e0764feb0b637bc61127e4e7c52674ad5ae1d81a6224534c",
+   "size": 13181952
+  },
+  "closure.json": {
+   "sha256": "724953ccffbac31d57cc1804ab7f4e69ec29d70e1ade921390827f47129bd20d",
+   "size": 4740034
+  },
+  "profile.bin": {
+   "sha256": "1bf378dd85156e7b95b1dc39db320813515abfb1d77841332083559c5247eb48",
+   "size": 280
+  },
+  "profile.inc": {
+   "sha256": "ca7237034b3edac4f88c42dd689c04f7f9c960e3d975a861881ddcc6643a28b1",
+   "size": 1556
+  }
+ },
+ "kernel_build": {
+  "config_sha256": "bd82f49d47c0924477da2e1a767bdbf69e9cf8bfec8660580d4a8d6450bdfc65",
+  "patch_sha256": "713ba027daa5c42b3a08461000a79c933fae9849a6d8c97163277a42d4e9583b",
+  "symvers_sha256": "109479f470cbf438c3361c4abf0c090ac943d404d0a74c8a8f579e9397b78040",
+  "tarball_sha256": "5bd9acdc82ec5efc3790ae840e5aaa40dfde7efff261cf6dde902dc570acf98c"
+ },
+ "schema": "paos.driver-domain.full-pair.v1"
+}

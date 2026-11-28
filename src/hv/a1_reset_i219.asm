@@ -7,10 +7,10 @@
 ;; CONTEXT: bsp_only
 ; RDI=original resident R2 request320, RSI=private result256, EDX=256.
 ; EAX:0 phase observed,2 no device effect,3 attempted/uncertain contained.
-; S1 implements op1 probe and op2 host quiesce ONLY, method20001. Ops3..5
-; refuse before device access: an old clear CTRL.RST/LAN_INIT or guest report
-; never establishes a new guest reset, ready service, reset-out or reclaim.
-; No FLR/AF-FLR/SBR/PM/MAC/PHY reset, driver globals, DMA descriptor access,
+; ABI1 implements op1 probe/op2 quiesce. ABI2 admits only op3 reset-in/op5
+; reset-out with a separately versioned raw MAC witness. No guest-ready or
+; reclaim claim follows from a reset witness. Dispatcher admission is separate.
+; No FLR/AF-FLR/SBR/PM/PHY reset, driver globals, DMA descriptor access,
 ; injection, mapping, allocator, claim release, or public entry is introduced.
 ;
 ; VM's sole dispatcher owns authenticated mode/profile, complete topology and
@@ -64,6 +64,7 @@ a1_reset_i219_phase:
     cld
     rep movsq
     mov r12, rsp
+    mov dword [rsp+428], 0           ; own SWFLAG request, never borrowed
     mov rdi, r13
     xor eax, eax
     mov ecx, 32
@@ -75,7 +76,10 @@ a1_reset_i219_phase:
     cmp dword [r12], 'A1RQ'
     jne .done
     cmp dword [r12+4], (320<<16)|1
+    je .version_ok
+    cmp dword [r12+4], (320<<16)|2
     jne .done
+.version_ok:
     mov eax, [r12+8]
     mov [r13+8], eax
     mov eax, [r12+12]
@@ -93,10 +97,35 @@ a1_reset_i219_phase:
     mov dword [r13+28], 2
     cmp dword [r12+8], 0x20001
     jne .done
+    cmp word [r12+4], 2
+    je .mac_operand
     cmp dword [r12+12], 1
     je .supported
     cmp dword [r12+12], 2
     jne .done                        ; exhaustive before common writes/reads
+    jmp .supported
+.mac_operand:
+    cmp dword [r12+12], 3
+    je .mac_in
+    cmp dword [r12+12], 5
+    jne .done
+    cmp dword [r12+20], 2            ; restart/return/failed-attach unwind
+    jb .done
+    jmp .mac_custody
+.mac_in:
+    cmp dword [r12+20], 2            ; attach or restart only
+    ja .done
+.mac_custody:
+    mov dword [r13+4], (256<<16)|2
+    mov dword [r13+224], 'MAC2'
+    cmp dword [r12+16], 1            ; original trusted-network transaction
+    jne .done
+    cmp dword [r12+124], 1           ; actual Intel context, not AMD relabeling
+    jne .done
+    cmp dword [r12+32], 0x02000021
+    jne .done
+    cmp dword [r12+36], 0x08161028
+    jne .done
 .supported:
     mov dword [r13+28], 1
     cmp qword [r12+312], 0
@@ -146,8 +175,8 @@ a1_reset_i219_phase:
     jb .budget
     cmp qword [r12+72], 10000000
     ja .budget
-    cmp dword [r12+12], 2
-    jne .map
+    cmp dword [r12+12], 1
+    je .map
     pushfq
     pop rax
     test eax, 0x200                 ; serialized BSP/IF0 effect phase
@@ -198,13 +227,18 @@ a1_reset_i219_phase:
     mov eax, [r15+36]
     test eax, 1
     jz .bad_map
-    cmp dword [r12+12], 2
-    jne .map_extent
+    cmp dword [r12+12], 1
+    je .map_extent
     and eax, 3
     cmp eax, 3
     jne .bad_map
 .map_extent:
-    cmp qword [r15+24], 0x382c
+    mov ecx, 0x382c
+    cmp word [r12+4], 2
+    jne .extent_ready
+    mov ecx, 0x392c                 ; reset quiesces both hardware TX queues
+.extent_ready:
+    cmp [r15+24], rcx
     jb .bad_map
     mov rbp, [r15+16]
     test rbp, rbp
@@ -292,8 +326,13 @@ a1_reset_i219_phase:
     test rax, rax
     jz .bad_map
     mov rax, [rax]
+    mov rdx, 0x7ff0000000000000
+    test rax, rdx
+    jnz .bad_map
+    test eax, 0x001fe000             ; reserved in a 2MiB PDE
+    jnz .bad_map
     mov edx, eax
-    and edx, 0x109b                 ; P/RW/large,PCD/PWT,PAT0 in actual PDE
+    and edx, 0x109f                 ; supervisor P/RW/large,PCD/PWT,PAT0
     cmp edx, 0x9b
     jne .bad_map
     mov rdx, 0x000fffffffe00000
@@ -301,7 +340,12 @@ a1_reset_i219_phase:
     cmp rax, rbx
     jne .bad_map
     add rbx, 0x200000
-    lea rax, [rbp+0x382b]
+    mov eax, 0x382b
+    cmp word [r12+4], 2
+    jne .page_end
+    mov eax, 0x392b
+.page_end:
+    add rax, rbp
     cmp rbx, rax
     jbe .page
     call a1i_identity               ; bracket actual mapping before MMIO
@@ -342,6 +386,14 @@ a1_reset_i219_phase:
     call a1i_mmio_sample
     jc .done
     mov [rsp+408], eax
+    cmp word [r12+4], 2
+    jne .snapshots_ready
+    mov esi, 0x3928
+    mov ebx, 14                    ; ABI2 Command-before stays in its field72
+    call a1i_mmio_sample
+    jc .done
+    mov [rsp+436], eax
+.snapshots_ready:
     mov dword [r13+20], 1
     cmp dword [r12+12], 1
     je .probe_done
@@ -350,7 +402,12 @@ a1_reset_i219_phase:
     call a1i_budget
     jc .budget
     mov rax, [r12+72]
-    imul rax, 200
+    mov ecx, 200
+    cmp word [r12+4], 2
+    jne .phase_budget
+    mov ecx, 1500                   ; complete bounded reset plus callback margin
+.phase_budget:
+    imul rax, rcx
     cmp rdx, rax
     jb .budget
     mov dword [r13+28], 11
@@ -376,6 +433,14 @@ a1_reset_i219_phase:
     and edx, ~(1<<25)
     call a1i_write
     jc .done
+    cmp word [r12+4], 2
+    jne .queues_disabled
+    mov esi, 0x3928
+    mov edx, [rsp+436]
+    and edx, ~(1<<25)
+    call a1i_write
+    jc .done
+.queues_disabled:
     mov dword [rsp+416], 100
 .queue_wait:
     mov esi, 0x2828
@@ -388,6 +453,15 @@ a1_reset_i219_phase:
     call a1i_mmio_sample
     jc .done
     or eax, [rsp+424]
+    mov [rsp+424], eax
+    cmp word [r12+4], 2
+    jne .queues_sampled
+    mov esi, 0x3928
+    mov ebx, 14
+    call a1i_mmio_sample
+    jc .done
+    or eax, [rsp+424]
+.queues_sampled:
     test eax, 1<<25
     jz .queues_off
     call a1i_delay
@@ -475,9 +549,190 @@ a1_reset_i219_phase:
     mov [r13+76], eax
     cmp eax, [rsp+420]
     jne .done
+    cmp word [r12+4], 2
+    je .mac_reset
     mov dword [r13+16], 0
     mov dword [r13+20], 2
     mov dword [r13+24], 5            ; attempted+hostquiesce, NEVER reset/ready
+    mov dword [r13+28], 0
+    jmp .done
+.mac_reset:
+    mov dword [r13+20], 2           ; quiesced, still no reset completion
+    mov [rsp+384], eax              ; live identity recheck now expects BME off
+    mov dword [r13+28], 15
+    mov dword [rsp+416], 100
+.flag_free:
+    mov esi, 0xf00
+    mov ebx, 5
+    call a1i_mmio_sample
+    jc .done
+    test eax, 32
+    jz .flag_request
+    mov edi, 1000
+    call a1i_delay_exact
+    jc .done
+    dec dword [rsp+416]
+    jnz .flag_free
+    jmp .done
+.flag_request:
+    mov edx, eax
+    or edx, 32
+    mov esi, 0xf00
+    call a1i_write
+    jc .done
+    mov dword [rsp+428], 1
+    mov dword [rsp+416], 1000
+.flag_grant:
+    mov esi, 0xf00
+    mov ebx, 5
+    call a1i_mmio_sample
+    jc .done
+    test eax, 32
+    jnz .flag_held
+    mov edi, 1000
+    call a1i_delay_exact
+    jc .done
+    dec dword [rsp+416]
+    jnz .flag_grant
+    jmp .done
+.flag_held:
+    mov [r13+36], eax               ; immutable raw grant, separate from release
+    or dword [r13+228], 16
+    mov edi, 10000
+    call a1i_delay_exact
+    jc .done
+    call a1i_identity
+    jc .done
+    mov dword [r13+28], 17
+    mov esi, 8
+    mov ebx, 6
+    call a1i_mmio_sample           ; independent old baseline retained
+    jc .done
+    mov edx, eax
+    and edx, ~(1<<9)
+    mov esi, 8
+    call a1i_write                 ; documented LAN_INIT_DONE write-zero-clear
+    jc .done
+    mov esi, 8
+    mov ebx, 12
+    call a1i_mmio_sample
+    jc .done
+    mov [r13+232], eax
+    or dword [r13+228], 1
+    test eax, 1<<9
+    jnz .done
+    mov esi, 0
+    mov ebx, 11
+    call a1i_mmio_sample
+    jc .done
+    test eax, (1<<26)|(1<<31)
+    jnz .done
+    mov [rsp+392], eax
+    ; Pay for the silence and observer before the irreversible reset write.
+    call a1i_budget
+    jc .budget
+    mov rax, [r12+72]
+    imul rax, 200
+    cmp rdx, rax
+    jb .budget
+    call a1i_strap
+    jc .done
+    mov esi, 0
+    mov edx, [rsp+392]
+    and edx, ~(1<<31)               ; MAC ONLY, never grant PHY reset authority
+    or edx, (1<<26)|4
+    call a1i_write                  ; MAC_RESET_WRITE -- no flush/read follows
+    jc .done
+    call tsc_now                    ; clock only; no MMIO in the silence window
+    mov [r13+240], rax
+    or dword [r13+228], 2
+    mov edi, 20000
+    call tsc_delay_us               ; unconditional once reset issued
+    call a1i_budget
+    jc .budget
+    call a1i_strap
+    jc .done
+    mov edi, 10000
+    call a1i_delay_exact
+    jc .done
+    mov dword [r13+28], 18
+    mov dword [rsp+416], 1500
+.lan_wait:
+    mov esi, 8
+    mov ebx, 12
+    call a1i_mmio_sample
+    jc .done
+    test eax, 1<<9
+    jnz .lan_fresh
+    call a1i_delay
+    jc .done
+    dec dword [rsp+416]
+    jnz .lan_wait
+    jmp .done
+.lan_fresh:
+    ; CTRL.RST restores GIO_MASTER_DISABLE=0, so STATUS.19 reads set here.
+    ; BME off, rechecked by a1i_identity below, is the DMA barrier.
+    mov esi, 0
+    mov ebx, 11
+    call a1i_mmio_sample
+    jc .done
+    test eax, (1<<26)|(1<<31)
+    jnz .done
+    mov esi, 0xd8
+    mov edx, -1
+    call a1i_write
+    jc .done
+    mov esi, 0xd0
+    mov ebx, 13
+    call a1i_mmio_sample
+    jc .done
+    mov [r13+84], eax
+    test eax, eax
+    jnz .done
+    mov esi, 0x2828
+    mov ebx, 7
+    call a1i_mmio_sample
+    jc .done
+    test eax, 1<<25
+    jnz .done
+    mov esi, 0x3828
+    mov ebx, 8
+    call a1i_mmio_sample
+    jc .done
+    test eax, 1<<25
+    jnz .done
+    mov esi, 0x3928
+    mov ebx, 14
+    call a1i_mmio_sample
+    jc .done
+    test eax, 1<<25
+    jnz .done
+    mov esi, 0x100
+    mov ebx, 9
+    call a1i_mmio_sample
+    jc .done
+    test eax, 2
+    jnz .done
+    mov esi, 0x400
+    mov ebx, 10
+    call a1i_mmio_sample
+    jc .done
+    test eax, 2
+    jnz .done
+    call a1i_identity
+    jc .done
+    call a1i_flag_release
+    jc .done
+    mov dword [rsp+428], 0
+    call a1i_budget                 ; release may use the reserve, success may not
+    jc .budget
+    mov dword [r13+16], 0
+    mov dword [r13+20], 4
+    cmp dword [r12+12], 3
+    je .reset_observed
+    mov dword [r13+20], 6
+.reset_observed:
+    mov dword [r13+24], 7            ; attempt/quiesce/reset, NEVER service-ready
     mov dword [r13+28], 0
     jmp .done
 .probe_done:
@@ -502,6 +757,16 @@ a1_reset_i219_phase:
 .reset_busy:
     mov dword [r13+28], 10
 .done:
+    cmp dword [rsp+428], 0
+    je .return
+    ; Withdraw only our own flag request: three accesses at most, on the return reserve.
+    ; A failure leaves device/domain/RAM custody held, never re-enables DMA.
+    mov eax, [r13+28]
+    mov [rsp+432], eax
+    call a1i_flag_release
+    mov eax, [rsp+432]
+    mov [r13+28], eax
+.return:
     mov eax, [r13+16]
     add rsp, 488
     pop r15
@@ -594,6 +859,13 @@ a1i_write:
     jc .budget
     mov dword [r13+16], 3
     mov dword [r13+24], 1            ; actual attempt follows, budget already held
+    test dword [r13+228], 2         ; ABI2 reset issued, first subsequent MMIO
+    jz .store
+    test dword [r13+228], 4
+    jnz .store
+    mov [r13+248], rax              ; actual bounded pre-store clock sample
+    or dword [r13+228], 4
+.store:
     mov [rbp+rsi], edx
     clc
     ret
@@ -632,6 +904,137 @@ a1i_delay:
     mov dword [r13+28], 8
     stc
     lea rsp, [rsp+8]
+    ret
+
+; EDI exact microseconds. Reserve the whole delay before starting it; no
+; deadline is renewed and no MMIO occurs within the primitive.
+a1i_delay_exact:
+    push rdi
+    call a1i_budget
+    jc .bad
+    mov r8, rdx
+    mov rax, [r12+72]
+    imul rax, [rsp]
+    add rax, 999
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    cmp r8, rax
+    jb .bad
+    mov rdi, [rsp]
+    call tsc_delay_us
+    clc
+    pop rdi
+    ret
+.bad:
+    mov dword [r13+28], 8
+    stc
+    pop rdi
+    ret
+
+; Intel's STRAP/config ordering point, preserving exact current vendor.
+a1i_strap:
+    sub rsp, 8
+    xor esi, esi
+    call a1i_cfg
+    jc .budget
+    cmp eax, [r12+28]
+    jne .identity
+    movzx edx, ax
+    mov esi, 0xc
+    call a1i_write
+    lea rsp, [rsp+8]
+    ret
+.budget:
+    mov dword [r13+28], 8
+    jmp .bad
+.identity:
+    mov dword [r13+28], 3
+.bad:
+    stc
+    lea rsp, [rsp+8]
+    ret
+
+; Only after our own request. No budget check and no loop: config check, then
+; read, write, readback. The caller's return reserve pays, so an expired phase
+; never skips the withdrawal for time alone. Config 0, BAR0 and Command.MEM are
+; re-read first (td-read271 F2/F3): after a reset this is the config ordering
+; point before the release read, and a moved target gets no store at all.
+a1i_flag_release:
+    sub rsp, 8
+    call a1i_release_target
+    jc .moved
+    mov dword [r13+28], 19
+    call a1i_release_read
+    jc .bad
+    test dword [r13+228], 16
+    jz .withdraw                    ; no grant seen: a latched request reads clear
+    test eax, 32
+    jz .observed                    ; granted, then cleared by MAC reset
+.withdraw:
+    mov edx, eax
+    and edx, ~32
+    mov [rbp+0xf00], edx
+    call a1i_release_read
+    jc .bad
+.observed:
+    mov [r13+236], eax
+    or dword [r13+228], 8
+    test eax, 32
+    jnz .bad
+    clc
+    lea rsp, [rsp+8]
+    ret
+.moved:
+    mov dword [r13+28], 3
+.bad:
+    stc
+    lea rsp, [rsp+8]
+    ret
+
+; Config 0, BAR0 and Command as admitted, with Command.MEM set; carry if not.
+; No budget check (the release reserve pays) and no slot is written.
+a1i_release_target:
+    sub rsp, 8
+    mov edi, r14d
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, [r12+28]
+    jne .moved
+    mov edi, r14d
+    mov esi, 0x10
+    call pci_bdf_read
+    cmp eax, [r12+388]
+    jne .moved
+    mov edi, r14d
+    mov esi, 4
+    call pci_bdf_read
+    cmp eax, -1
+    je .moved
+    test eax, 2
+    jz .moved
+    clc
+    lea rsp, [rsp+8]
+    ret
+.moved:
+    stc
+    lea rsp, [rsp+8]
+    ret
+
+; EAX=EXTCNF_CTRL, recorded in its fixed slot; carry on an all-ones device.
+a1i_release_read:
+    mov eax, [rbp+0xf00]
+    mov esi, 0x10000000|0xf00
+    mov ebx, 5
+    sub rsp, 8
+    call a1i_sample
+    lea rsp, [rsp+8]
+    cmp eax, -1
+    je .unavailable
+    clc
+    ret
+.unavailable:
+    stc
     ret
 
 ; Recheck every live config fact used in map/identity admission. Preserve

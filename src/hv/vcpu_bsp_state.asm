@@ -1,6 +1,6 @@
 ;; MODULE hv/vcpu_bsp_state
 ;; LAYER 5
-;; EXPORTS vcb_dr, vcb_debug, vcb_cr, vcb_cr0_cache, vcb_msr, vcb_xsetbv, vcb_lapic_msr, vcb_lapic_pick, vcb_cpuid, vcb_guest_msrs, vcb_efer_mask, vcb_entry_ctls, vcb_xcr0_allowed
+;; EXPORTS vcb_dr, vcb_debug, vcb_cr, vcb_msr, vcb_xsetbv, vcb_lapic_msr, vcb_lapic_pick, vcb_cpuid, vcb_guest_msrs, vcb_efer_mask, vcb_entry_ctls, vcb_xcr0_allowed
 ;; IMPORTS hv/vcpu_svm_run, hv/vcpu_svm_dispatch, hv/vcpu_bsp, hv/vcpu_ap, hv/vcpu_ap_run, hv/vcpu_ap_mode, hv/vcpu_ap_efer, hv/vmx, hv/guest_lapic, hv/vcpu_cpuid
 ;; CAPS
 ;; OWNER saga:hv
@@ -9,10 +9,8 @@
 ; closed executors, IF0, and the selected vCPU's VMCS current on the BSP.
 ; START must freeze the three vCPU0 policy words, CPUID (48-bit linear
 ; addresses, no LA57), MSR list IDs/addresses and PAT/EFER swap controls.
-; There is no READY publisher here. Only the CR0 fixed-bit MSRs are read;
-; no host MSR or XCR0 write occurs.
+; There is no READY publisher here. No host MSR or XCR0 instruction occurs.
 %include "hv/vcpu_ap_xstate.inc"
-%include "hv/vmx_cache.inc"
 
 ; MOV-DR exit qualification from the current selected VMCS. EAX1 done,
 ;2 #GP,3 #UD,4 GD #DB (no RIP advance). No physical debug instruction here.
@@ -28,11 +26,11 @@ vcb_dr:
     push r14
     push r15
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c001f
     cmp  dword [rel vcb_handoff_active], 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c0021
     test rdi, ~0xF17
-    jnz  vcb_fail_stop
+    jnz  vcb_pred_000c0023
     mov  r12d, edi
     mov  ebx, edi
     and  ebx, 7
@@ -42,16 +40,16 @@ vcb_dr:
     ja   .cpl
     mov  edi, 0x6804
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c002d
+    jz  vcb_pred_000c002e
     test eax, 8                       ; DR4/5 #UD precedes CPL and GD
     jnz  .ud
     add  ebx, 2                       ; legacy aliases of DR6/7
 .cpl:
     mov  edi, 0x4818
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0035
+    jz  vcb_pred_000c0036
     test eax, 0x60
     jnz  .gp
     lea  r14, [rel vcb_debug]
@@ -61,14 +59,14 @@ vcb_dr:
 .selected:
     mov  edi, 0x681A
     vmread r15, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0040
+    jz  vcb_pred_000c0041
     test r15, 1 << 13
     jnz  .gd
     mov  edi, 0x4816
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0046
+    jz  vcb_pred_000c0047
     mov  r13d, eax                    ; actual CS.L selects operand width
     mov  eax, r12d
     shr  eax, 8
@@ -85,8 +83,8 @@ vcb_dr:
 .source_rsp:
     mov  edi, 0x681C
     vmread rsi, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0058
+    jz  vcb_pred_000c0059
 .source:
     test r13d, 1 << 13
     jnz  .width
@@ -108,8 +106,8 @@ vcb_dr:
     or   esi, 0x400                   ; bit10 reads one
     mov  edi, 0x681A
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c006f
+    jz  vcb_pred_000c0070
     jmp  .done
 .address_write:
     mov  [r14 + rbx*8], rsi
@@ -127,8 +125,8 @@ vcb_dr:
 .dr7_read:
     mov  edi, 0x681A
     vmread rdx, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0082
+    jz  vcb_pred_000c0083
 .dest:
     test r13d, 1 << 13
     jnz  .dest_width
@@ -143,16 +141,16 @@ vcb_dr:
     mov  edi, 0x681C
     mov  rsi, rdx
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0092
+    jz  vcb_pred_000c0093
     jmp  .done
 .gd:
     mov  rsi, r15
     and  rsi, ~(1 << 13)
     mov  edi, 0x681A
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c009a
+    jz  vcb_pred_000c009b
     or   qword [r14 + 32], 1 << 13     ; private DR6.BD, never host DR6
     mov  eax, 4
     jmp  .out
@@ -172,10 +170,10 @@ vcb_dr:
     pop  rbx
     ret
 
-; S7 CR exits: START masks only CR0.CD/NW, CR3 load/store exiting off,
+; S7 CR exits: START keeps CR0 mask zero, CR3 load/store exiting off,
 ; and CR4 mask exactly these unadvertised features, with read shadow zero.
-; Other CR0 changes normally run in hardware; a combined cache/mode write
-; is emulated below. Only CD/NW may change in the frozen read-shadow record.
+; Ordinary CR0/PAE changes run in hardware; VMX_MISC[5] saves LMA/entry bit9.
+; No mutable CR shadow or additional frozen-control exception is introduced.
 ; START must hide LA57, VMX, KL, PKE and CET in the frozen guest CPUID.
 VCB_CR4_DENIED equ (1 << 12) | (1 << 13) | (1 << 19) | (1 << 22) | (1 << 23)
 
@@ -189,43 +187,35 @@ vcb_cr:
     push r12
     push r13
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c00c0
     cmp  dword [rel vcb_handoff_active], 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c00c2
     test rdi, ~0xF3F                  ; only MOV type/GPR/CR bits are admitted
-    jnz  vcb_fail_stop
+    jnz  vcb_pred_000c00c4
     mov  r12d, edi
     mov  ebx, edi
     and  ebx, 0xF
-    test ebx, ebx
-    jz   .cr0
     cmp  ebx, 8
     je   .cr8_mode
     cmp  ebx, 4
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c00cd
     test r12d, 0x30                  ; CR4 read never traps with this mask
-    jnz  vcb_fail_stop
+    jnz  vcb_pred_000c00cf
     jmp  .cpl
-.cr0:
-    mov  rdi, r12
-    call vcb_cr0_cache
-    test eax, eax
-    jz   vcb_fail_stop
-    jmp  .out
 .cr8_mode:
     test r12d, 0x20                  ; no CLTS/LMSW for CR8
-    jnz  vcb_fail_stop
+    jnz  vcb_pred_000c00d9
     mov  edi, 0x4816
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c00dc
+    jz  vcb_pred_000c00dd
     test eax, 1 << 13                ; CR8 exists only in 64-bit mode
     jz   .ud
 .cpl:
     mov  edi, 0x4818
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c00e3
+    jz  vcb_pred_000c00e4
     test eax, 0x60
     jnz  .gp
     mov  eax, r12d
@@ -243,8 +233,8 @@ vcb_cr:
 .source_rsp:
     mov  edi, 0x681C
     vmread rsi, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c00f6
+    jz  vcb_pred_000c00f7
 .source:
     cmp  ebx, 4
     je   .cr4
@@ -256,7 +246,7 @@ vcb_cr:
     xor  ecx, ecx                    ; TPR has no timestamp input
     call vcb_lapic_msr
     cmp  eax, 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c0103
     jmp  .done
 .cr8_read:
     mov  edi, 0x808
@@ -264,7 +254,7 @@ vcb_cr:
     xor  ecx, ecx
     call vcb_lapic_msr
     cmp  eax, 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c010b
     shr  edx, 4
     and  edx, 0xF
     cmp  r13d, 0xFF
@@ -276,26 +266,26 @@ vcb_cr:
     mov  edi, 0x681C
     mov  rsi, rdx
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0117
+    jz  vcb_pred_000c0118
     jmp  .done
 .cr4:
     mov  r12, rsi
     mov  edi, 0x6002
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c011e
+    jz  vcb_pred_000c011f
     cmp  rax, VCB_CR4_DENIED
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c0121
     mov  edi, 0x6006
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0124
+    jz  vcb_pred_000c0125
     test rax, rax
-    jnz  vcb_fail_stop
+    jnz  vcb_pred_000c0127
     test r12, VCB_CR4_DENIED
     jnz  .gp                         ; an unadvertised feature was requested
-    jmp  vcb_fail_stop               ; no denied bit -> impossible with this mask
+    jmp  vcb_pred_000c012a               ; no denied bit -> impossible with this mask
 .done:
     mov  eax, 1
     jmp  .out
@@ -305,171 +295,6 @@ vcb_cr:
 .ud:
     mov  eax, 3
 .out:
-    pop  r13
-    pop  r12
-    pop  rbx
-    ret
-
-; MOV CR0 exit, either selected vCPU or legacy VMCS. RDI qualification.
-; 1 committed /2 guest #GP /0 internal refusal (caller must never resume).
-; Architectural CR0 checks happen before any VMCS write. Physical CR0 is
-; never written here; VM entry ignores CD/NW and LAND clears them explicitly.
-; CR0 fixed bits are sampled on this CPU; unrestricted guest relaxes PE/PG.
-vcb_cr0_cache:
-    push rbx
-    push r12
-    push r13
-    push r14
-    push r15
-    test rdi, ~0xF00                   ; exactly MOV-to-CR0, one of16 source GPRs
-    jnz  .bad
-    mov  ebx, edi
-    shr  ebx, 8
-    mov  edi, 0x6000
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    cmp  rax, HV_CR0_CACHE_BITS
-    jne  .bad
-    mov  edi, 0x4818                   ; SS access rights: current privilege
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    test eax, 0x60
-    jnz  .gp
-    lea  rax, [rel hv_linux_cr_gpr_map]
-    movzx eax, byte [rax + rbx]
-    cmp  eax, 0xFF
-    je   .rsp
-    lea  rdx, [rel hv_linux_gpr]
-    mov  r12, [rdx + rax]
-    jmp  .value
-.rsp:
-    mov  edi, 0x681C
-    vmread r12, rdi
-    jc   .bad
-    jz   .bad
-.value:
-    mov  rax, r12
-    shr  rax, 32
-    jnz  .gp                           ; CR0[63:32] are reserved
-    and  r12d, 0xE005003F              ; lower reserved bits ignored, ET always1
-    or   r12d, 1 << 4
-    test r12d, 1 << 30
-    jnz  .paging
-    test r12d, 1 << 29
-    jnz  .gp                           ; NW1/CD0 is illegal
-.paging:
-    bt   r12d, 31
-    jnc  .fixed
-    test r12b, 1
-    jz   .gp                           ; PG requires PE
-.fixed:
-    mov  ecx, 0x486                   ; IA32_VMX_CR0_FIXED0
-    rdmsr
-    shl  rdx, 32
-    or   rax, rdx
-    mov  edx, 0x80000001
-    not  rdx
-    and  rax, rdx                    ; unrestricted guest allows PE/PG clear
-    mov  rdx, r12
-    not  rdx
-    test rax, rdx
-    jnz  .gp
-    mov  ecx, 0x487                   ; IA32_VMX_CR0_FIXED1
-    rdmsr
-    shl  rdx, 32
-    or   rax, rdx
-    not  rax
-    test r12, rax
-    jnz  .gp
-    mov  edi, 0x6804
-    vmread r13, rdi
-    jc   .bad
-    jz   .bad
-    mov  edi, 0x2806
-    vmread r14, rdi
-    jc   .bad
-    jz   .bad
-    mov  edi, 0x4012
-    vmread r15, rdi
-    jc   .bad
-    jz   .bad
-    bt   r12d, 31
-    jc   .pg_on
-    test r13d, 1 << 17                ; PCIDE requires paging
-    jnz  .gp
-    mov  edi, 0x4816
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    test eax, 1 << 13                 ; cannot leave paging from a64-bit CS
-    jnz  .gp
-    jmp  .legacy_mode
-.pg_on:
-    test r14d, 1 << 8                 ; LME
-    jz   .legacy_mode
-    test r13d, 1 << 5                 ; IA32e activation requires PAE
-    jz   .gp
-    test r14d, 1 << 10
-    jnz  .long_mode                    ; already active:64-bit CS is fine
-    mov  edi, 0x4816
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    test eax, 1 << 13
-    jnz  .gp
-    mov  edi, 0x4822                  ; 16-bit TSS cannot activate IA32e
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    test eax, 8
-    jz   .gp
-.long_mode:
-    or   r14d, 1 << 10
-    or   r15d, 1 << 9
-    jmp  .commit
-.legacy_mode:
-    and  r14, ~(1 << 10)
-    and  r15, ~(1 << 9)
-.commit:
-    mov  edi, 0x6800
-    mov  rsi, r12
-    and  rsi, ~HV_CR0_CACHE_BITS
-    vmwrite rdi, rsi
-    jc   .bad
-    jz   .bad
-    mov  edi, 0x6004
-    vmread rax, rdi
-    jc   .bad
-    jz   .bad
-    and  rax, ~HV_CR0_CACHE_BITS
-    mov  rsi, r12
-    and  esi, HV_CR0_CACHE_BITS
-    or   rsi, rax                      ; every non-cache shadow bit unchanged
-    vmwrite rdi, rsi
-    jc   .bad
-    jz   .bad
-    mov  edi, 0x2806
-    mov  rsi, r14
-    vmwrite rdi, rsi
-    jc   .bad
-    jz   .bad
-    mov  edi, 0x4012
-    mov  rsi, r15
-    vmwrite rdi, rsi
-    jc   .bad
-    jz   .bad
-    mov  eax, 1
-    jmp  .out
-.gp:
-    mov  eax, 2
-    jmp  .out
-.bad:
-    xor  eax, eax
-.out:
-    pop  r15
-    pop  r14
     pop  r13
     pop  r12
     pop  rbx
@@ -491,15 +316,17 @@ vcb_msr:
     mov  r13, rsi
     mov  [rsp + 72], rdx
     cmp  edx, 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c01ee
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c01f0
     cmp  dword [rel vcb_handoff_active], 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c01f2
     cmp  edi, 0xC0000080
     je   .efer
     cmp  edi, 0x277
     je   .pat
+    cmp  edi, 0x1A0
+    je   .misc_enable
     xor  ebx, ebx
 .find:
     lea  rax, [rel vcb_msr_ids]
@@ -537,13 +364,13 @@ vcb_msr:
     mov  rdi, r15
     mov  rsi, r13
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c021c
+    jz  vcb_pred_000c021d
 .read_vmcs:
     mov  rdi, r15
     vmread rdx, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0221
+    jz  vcb_pred_000c0222
     jmp  .done
 .found:
     lea  r14, [rel vcb_guest_msrs]
@@ -555,7 +382,7 @@ vcb_msr:
     add  r14, rbx
     mov  eax, r12d
     cmp  [r14], rax                    ; ID32 and reserved32 must be exact
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c022e
     cmp  qword [rsp + 72], 0
     je   .read_list
     cmp  r12d, 0xC0000084              ; FMASK has only low32 flag bits
@@ -583,6 +410,26 @@ vcb_msr:
 .read_list:
     mov  rdx, [r14 + 8]
     jmp  .done
+.misc_enable:
+    ; Intel S7's private MISC_ENABLE: fast strings enabled, XD_DISABLE clear.
+    ; Linux verify_cpu reads this before its normal exception handlers exist.
+    ; No host MSR access or writable shared state. Both vCPUs see the same model.
+    mov  edi, 0x4818                    ; actual current guest SS access/CPL
+    vmread rax, rdi
+    jc   vcb_fail_stop
+    jz   vcb_fail_stop
+    test eax, 0x60
+    jnz  .gp
+    cmp  qword [rsp + 72], 0
+    je   .read_misc_enable
+    mov  rax, r13
+    btr  rax, 34                        ; accept/ignore requested XD_DISABLE
+    cmp  rax, 1                         ; every other bit must match our fixed model
+    jne  .gp
+.read_misc_enable:
+    mov  edx, 1                        ; fast strings; NX cannot be disabled
+    jmp  .done
+
 .pat:
     cmp  qword [rsp + 72], 0
     je   .read_pat
@@ -600,13 +447,13 @@ vcb_msr:
     mov  edi, 0x2804
     mov  rsi, r13
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c025b
+    jz  vcb_pred_000c025c
 .read_pat:
     mov  edi, 0x2804
     vmread rdx, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0260
+    jz  vcb_pred_000c0261
     jmp  .done
 .efer:
     ; Re-read actual state, including hardware-saved LMA, before every write.
@@ -620,8 +467,8 @@ vcb_msr:
     lea  rax, [rel vcb_mode_fields]
     mov  edi, [rax + r15*4]
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c026f
+    jz  vcb_pred_000c0270
     mov  [rsp + r15*8 + 24], rax
     inc  r15d
     cmp  r15d, 5
@@ -632,7 +479,7 @@ vcb_msr:
     je   .check_mode
     mov  rax, [rel vca_go_desc + 48]
     test rax, rax
-    jz   vcb_fail_stop
+    jz  vcb_pred_000c027b
     mov  ecx, [rax + 9*8]
     mov  r14, [rel vca_go_desc + 40]
 .check_mode:
@@ -642,7 +489,7 @@ vcb_msr:
     mov  r8, r14
     call vcpu_ap_mode_check
     cmp  eax, 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c0285
     cmp  qword [rsp + 72], 0
     je   .read_efer
     mov  rdi, rsp
@@ -653,12 +500,12 @@ vcb_msr:
     test eax, eax
     jz   .gp
     cmp  eax, 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c0290
     mov  edi, 0x2806
     mov  rsi, [rsp + 64]
     vmwrite rdi, rsi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0294
+    jz  vcb_pred_000c0295
     mov  [rsp + 40], rsi
 .read_efer:
     mov  rdx, [rsp + 40]
@@ -684,21 +531,21 @@ vcb_xsetbv:
     cmp qword [rel vsr_enabled], 1
     je vsm_xsetbv
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c02af
     cmp  dword [rel vcb_handoff_active], 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c02b1
     mov  r10d, edi
     mov  r11, rsi
     mov  edi, 0x6804                    ; actual guest CR4
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c02b6
+    jz  vcb_pred_000c02b7
     test eax, 1 << 18
     jz   .ud
     mov  edi, 0x4818                    ; guest SS access rights: current CPL
     vmread rax, rdi
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c02bc
+    jz  vcb_pred_000c02bd
     test eax, 0x60
     jnz  .gp
     mov  edi, r10d
@@ -709,9 +556,9 @@ vcb_xsetbv:
     mov  rdx, [rel vca_xstate + VAX_ALLOWED]
 .mask:
     test rdx, 1
-    jz   vcb_fail_stop
+    jz  vcb_pred_000c02c8
     bt   rdx, 9
-    jc   vcb_fail_stop                 ; PKRU is never admitted
+    jc  vcb_pred_000c02ca                 ; PKRU is never admitted
     push rsi
     call hv_linux_xcr0_check
     pop  rsi
@@ -737,10 +584,10 @@ vcb_lapic_msr:
     sub  rsp, 8
     mov  edi, [rel vcb_handoff_active]
     cmp  edi, 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c02e4
     call glapic_instance
     test rax, rax
-    jz   vcb_fail_stop
+    jz  vcb_pred_000c02e7
     mov  r8, rax
     add  rsp, 8
     pop  rcx
@@ -754,10 +601,10 @@ vcb_lapic_pick:
     sub  rsp, 8
     mov  edi, [rel vcb_handoff_active]
     cmp  edi, 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c02f5
     call glapic_instance
     test rax, rax
-    jz   vcb_fail_stop
+    jz  vcb_pred_000c02f8
     mov  r8, rax
     add  rsp, 8
     pop  rsi
@@ -767,14 +614,14 @@ vcb_cpuid:
     cmp qword [rel vsr_enabled], 1
     je vsm_cpuid
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    jne  vcb_pred_000c0302
     mov  r8d, [rel vcb_handoff_active]
     cmp  r8d, 1
-    ja   vcb_fail_stop
+    ja  vcb_pred_000c0305
     mov  eax, 0x6804                       ; actual selected guest CR4
     vmread rcx, rax
-    jc   vcb_fail_stop
-    jz   vcb_fail_stop
+    jc  vcb_pred_000c0308
+    jz  vcb_pred_000c0309
     mov  rdx, [rel hv_linux_guest_xcr0]     ; selected by private handoff
     lea  r9, [rel vcb_cpuid_table]
     jmp  vcpuid_query
@@ -800,3 +647,245 @@ vcb_msr_ids: dd 0xC0000081,0xC0000082,0xC0000083,0xC0000084,0xC0000102,0xC000010
 vcb_mode_fields: dd 0x6800,0x6804,0x2806,0x4816,0x4012
 
 vcb_vmcs_msrs: dd 0x174,0x482A,0x175,0x6824,0x176,0x6826,0xC0000100,0x680E,0xC0000101,0x6810
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_000c001f:
+    mov esi, 0x000C001F
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0021:
+    mov esi, 0x000C0021
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0023:
+    mov esi, 0x000C0023
+    jmp vcb_fail_stop_detail
+vcb_pred_000c002d:
+    mov esi, 0x000C002D
+    jmp vcb_fail_stop_detail
+vcb_pred_000c002e:
+    mov esi, 0x000C002E
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0035:
+    mov esi, 0x000C0035
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0036:
+    mov esi, 0x000C0036
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0040:
+    mov esi, 0x000C0040
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0041:
+    mov esi, 0x000C0041
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0046:
+    mov esi, 0x000C0046
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0047:
+    mov esi, 0x000C0047
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0058:
+    mov esi, 0x000C0058
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0059:
+    mov esi, 0x000C0059
+    jmp vcb_fail_stop_detail
+vcb_pred_000c006f:
+    mov esi, 0x000C006F
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0070:
+    mov esi, 0x000C0070
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0082:
+    mov esi, 0x000C0082
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0083:
+    mov esi, 0x000C0083
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0092:
+    mov esi, 0x000C0092
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0093:
+    mov esi, 0x000C0093
+    jmp vcb_fail_stop_detail
+vcb_pred_000c009a:
+    mov esi, 0x000C009A
+    jmp vcb_fail_stop_detail
+vcb_pred_000c009b:
+    mov esi, 0x000C009B
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00c0:
+    mov esi, 0x000C00C0
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00c2:
+    mov esi, 0x000C00C2
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00c4:
+    mov esi, 0x000C00C4
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00cd:
+    mov esi, 0x000C00CD
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00cf:
+    mov esi, 0x000C00CF
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00d5:
+    mov esi, 0x000C00D5
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00d9:
+    mov esi, 0x000C00D9
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00dc:
+    mov esi, 0x000C00DC
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00dd:
+    mov esi, 0x000C00DD
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00e3:
+    mov esi, 0x000C00E3
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00e4:
+    mov esi, 0x000C00E4
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00f6:
+    mov esi, 0x000C00F6
+    jmp vcb_fail_stop_detail
+vcb_pred_000c00f7:
+    mov esi, 0x000C00F7
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0103:
+    mov esi, 0x000C0103
+    jmp vcb_fail_stop_detail
+vcb_pred_000c010b:
+    mov esi, 0x000C010B
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0117:
+    mov esi, 0x000C0117
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0118:
+    mov esi, 0x000C0118
+    jmp vcb_fail_stop_detail
+vcb_pred_000c011e:
+    mov esi, 0x000C011E
+    jmp vcb_fail_stop_detail
+vcb_pred_000c011f:
+    mov esi, 0x000C011F
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0121:
+    mov esi, 0x000C0121
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0124:
+    mov esi, 0x000C0124
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0125:
+    mov esi, 0x000C0125
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0127:
+    mov esi, 0x000C0127
+    jmp vcb_fail_stop_detail
+vcb_pred_000c012a:
+    mov esi, 0x000C012A
+    jmp vcb_fail_stop_detail
+vcb_pred_000c01ee:
+    mov esi, 0x000C01EE
+    jmp vcb_fail_stop_detail
+vcb_pred_000c01f0:
+    mov esi, 0x000C01F0
+    jmp vcb_fail_stop_detail
+vcb_pred_000c01f2:
+    mov esi, 0x000C01F2
+    jmp vcb_fail_stop_detail
+vcb_pred_000c021c:
+    mov esi, 0x000C021C
+    jmp vcb_fail_stop_detail
+vcb_pred_000c021d:
+    mov esi, 0x000C021D
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0221:
+    mov esi, 0x000C0221
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0222:
+    mov esi, 0x000C0222
+    jmp vcb_fail_stop_detail
+vcb_pred_000c022e:
+    mov esi, 0x000C022E
+    jmp vcb_fail_stop_detail
+vcb_pred_000c025b:
+    mov esi, 0x000C025B
+    jmp vcb_fail_stop_detail
+vcb_pred_000c025c:
+    mov esi, 0x000C025C
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0260:
+    mov esi, 0x000C0260
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0261:
+    mov esi, 0x000C0261
+    jmp vcb_fail_stop_detail
+vcb_pred_000c026f:
+    mov esi, 0x000C026F
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0270:
+    mov esi, 0x000C0270
+    jmp vcb_fail_stop_detail
+vcb_pred_000c027b:
+    mov esi, 0x000C027B
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0285:
+    mov esi, 0x000C0285
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0290:
+    mov esi, 0x000C0290
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0294:
+    mov esi, 0x000C0294
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0295:
+    mov esi, 0x000C0295
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02af:
+    mov esi, 0x000C02AF
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02b1:
+    mov esi, 0x000C02B1
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02b6:
+    mov esi, 0x000C02B6
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02b7:
+    mov esi, 0x000C02B7
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02bc:
+    mov esi, 0x000C02BC
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02bd:
+    mov esi, 0x000C02BD
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02c8:
+    mov esi, 0x000C02C8
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02ca:
+    mov esi, 0x000C02CA
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02e4:
+    mov esi, 0x000C02E4
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02e7:
+    mov esi, 0x000C02E7
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02f5:
+    mov esi, 0x000C02F5
+    jmp vcb_fail_stop_detail
+vcb_pred_000c02f8:
+    mov esi, 0x000C02F8
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0302:
+    mov esi, 0x000C0302
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0305:
+    mov esi, 0x000C0305
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0308:
+    mov esi, 0x000C0308
+    jmp vcb_fail_stop_detail
+vcb_pred_000c0309:
+    mov esi, 0x000C0309
+    jmp vcb_fail_stop_detail

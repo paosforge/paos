@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/replay_floor
 ;; LAYER 5
 ;; EXPORTS replay_floor_preebs, replay_floor_stage_reseed, rpf_state, rpf_err, rpf_flags, rpf_b, rpf_f, rpf_seal, rpf_tsc, rpf_epoch
@@ -144,7 +145,9 @@ replay_floor_preebs:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 134, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 134, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .f_found
     mov  rdx, RPF_EFI_NOT_FOUND
@@ -442,7 +445,9 @@ rpf_write_verify:
     mov  r9d, RPF_SIZE
     lea  rax, [rel rpf_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 69, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 69, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     mov  byte [rel rpf_err], RPF_E_GET
@@ -454,7 +459,9 @@ rpf_write_verify:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 135, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 135, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     mov  byte [rel rpf_err], RPF_E_COMPARE
@@ -500,7 +507,9 @@ rpf_delete:
     xor  r8d, r8d
     xor  r9d, r9d
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 70, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 70, 2 ; EFI after; original status preserved
     test rax, rax
     jz   .ok
     mov  rdx, RPF_EFI_NOT_FOUND
@@ -540,7 +549,9 @@ rpf_read_rt:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_rt_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 136, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 136, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .check
     mov  rdx, RPF_EFI_NOT_FOUND
@@ -610,7 +621,9 @@ rpf_read_password:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_prin_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 137, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 137, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .wipe
     cmp  dword [rel rpf_io_attrs], AUTH_EFI_ATTRS
@@ -707,7 +720,9 @@ rpf_mirror:
     mov  r9d, AUTH_REPLAY_SIZE
     lea  rax, [rel rpf_rt_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 71, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 71, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     mov  qword [rel rpf_io_size], AUTH_REPLAY_SIZE
@@ -718,7 +733,9 @@ rpf_mirror:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 138, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 138, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     cmp  dword [rel rpf_io_attrs], AUTH_EFI_ATTRS
@@ -764,7 +781,9 @@ rpf_reseed_check:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_stage_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 139, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 139, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .present
     mov  rdx, RPF_EFI_NOT_FOUND
@@ -857,7 +876,9 @@ rpf_stage_delete:
     xor  r8d, r8d
     xor  r9d, r9d
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 72, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 72, 2 ; EFI after; original status preserved
     test rax, rax
     jz   .ok
     mov  rdx, RPF_EFI_NOT_FOUND
@@ -931,7 +952,9 @@ replay_floor_stage_reseed:
     mov  r9d, RPF_STG_SIZE
     lea  rax, [rel rpf_stage_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 73, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 73, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .out
     mov  qword [rel rpf_io_size], RPF_STG_SIZE
@@ -942,7 +965,9 @@ replay_floor_stage_reseed:
     lea  r9, [rel rpf_io_size]
     lea  rax, [rel rpf_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 140, 3 ; EFI before; scalar site only
     call [r12 + RPF_RT_GETVAR]
+    RUNTIME_PROGRESS 140, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .out
     cmp  dword [rel rpf_io_attrs], RPF_STG_ATTRS

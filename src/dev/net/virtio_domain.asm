@@ -652,6 +652,25 @@ virtio_domain_capstone_bootstrap:
     ret
 
 virtio_domain_capstone_stop:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    ; A sole-NIC terminal retains the physical requester and native denial.
+    ; The original backend alone quiesces producers and proves containment.
+    cmp byte [rel domain_capstone_nd],1
+    jne .ordinary_stop
+    cmp dword [rel nd_mode],1
+    jne .ordinary_stop
+    cmp dword [rel nd_released],0
+    jne .sole_retired
+    mov rdi,[rel nd_generation]
+    lea rsi,[rel nd_nonce]
+    jmp nd_stop
+.sole_retired:
+    cmp dword [rel nd_attached],0
+    je .ordinary_stop
+    xor eax,eax                      ; RAM retired, requester still reserved
+    ret
+.ordinary_stop:
+%endif
     ; Idempotent: the transport pump already runs this rollback when the worker
     ; fails asynchronously, and DOMAINNET STOP may arrive with no live capstone.
     ; Undo the command-pump bind only for the capstone that installed it; a
@@ -916,6 +935,25 @@ virtio_domain_dhcp_start:
     ret
 
 virtio_domain_transport_pump:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    cmp byte [rel domain_capstone_nd],1
+    jne .ordinary_pump
+    cmp dword [rel nd_mode],1
+    jne .ordinary_pump
+    cmp dword [rel nd_released],0
+    je .sole_pending
+    cmp dword [rel nd_attached],0
+    je .ordinary_pump
+    jmp .pump_done                   ; boot_only never restores native egress
+.sole_pending:
+    cmp dword [rel nd_terminal],0
+    jne .pump_done
+    cmp dword [rel nd_state],1
+    je .ordinary_pump
+    cmp dword [rel nd_state],2
+    jne .pump_done
+.ordinary_pump:
+%endif
     cmp  byte [rel domain_capstone_active], 1
     jne  .pump_done
 %ifdef PAOS_NIC_ASSIGNMENT

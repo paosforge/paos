@@ -1,13 +1,10 @@
 ;; MODULE core/smp
 ;; LAYER 1
-;; EXPORTS smp_cpu_report_copy, smp_timer_initial_count, smp_matmul, cpu_pf_matmul_units, smp_core_custody_acquire_native_guarded, smp_core_custody_check_native_guarded, smp_core_custody_release_native_guarded, smp_core_custody_check_gang_member, smp_core_custody_acquire_intel_absent, smp_core_custody_check_intel_absent, smp_core_custody_release_intel_absent, smp_core_custody_acquire_svm, smp_core_custody_svm_prepare, smp_core_custody_svm_check, smp_core_custody_svm_transfer, smp_core_custody_svm_land, smp_core_custody_svm_host, smp_core_custody_release_svm, smp_core_custody_acquire, smp_core_custody_check, smp_core_custody_release, smp_core_custody_gate, smpwork_async_results, smp_idle_observation_snapshot, smp_par_begin, smp_par_begin_single, smp_pc_cpu_chunks, smp_pc_finished_us, smp_par_step, smp_par_status, smp_par_cancel, smp_par_release, smpwork_async_begin, smpwork_async_begin_hold, smpwork_async_step, smpwork_async_take, smpwork_async_cancel, smpwork_async_status, smpwork_async_detail, smpwork_async_progress, smp_par_for, smp_par_for_retired, smp_pf_bench, smp_pf_bench_observation, smp_bsp_idle_hlt, smp_bsp_hlt_tsc, smp_bsp_hlt_count, smp_idle_enter, smp_idle_hint, smp_idle_io_base, smp_idle_irq_refusals, smp_idle_mwait_count, smp_idle_hlt_count, smp_idle_cpu_state, smp_idle_cpu_edx5, smp_selftest, smp_msr_apply_aps, smp_msr_read_aps, smp_msr_req_rd_val, smp_msr_req_rd_c5, smp_msr_req_rd_type, smpwork_snapshot, smp_command_register_verb, smp_frequency_snapshot_validate, smp_lapic_detect_mode, smp_lapic_read32, smp_lapic_write32, smp_lapic_read_id, smp_current_logical, smp_preempt_global_init, smp_preempt_set_bsp_initial, smp_preempt_init_local, smp_preempt_timer_restore_bsp, smp_preempt_send_kicks, smp_preempt_send_resched_one, smp_mapping_update_begin, smp_mapping_update_commit, smp_coherence_prepare_mode, smp_lock_collision_selftest, smp_fault_concurrent_selftest, smp_tlb_coherence_selftest, smp_coherence_expected, smp_coherence_actual, smp_coherence_double_run, smp_coherence_lost, smp_fault_isolated, smp_faults_last_contained, smp_tlb_epoch, smp_tlb_requested, smp_tlb_acked, smp_stale_mapping, smp_irq_entries, smp_irq_eois, smp_irq_duplicate_eoi, smp_irq_ownership_faults, smp_timer_post_dcr, smp_timer_post_lvt, smp_timer_post_icr, smp_timer_post_current, smp_timer_irq0_before, smp_timer_preempt0_before, smp_timer_restore_seq, smp_timer_restore_ok, smp_halt_wait_us, smp_topology_online, smp_bsp_tick_handover, smp_bsp_tick_lease_begin, smp_bsp_tick_lease_end, smp_bsp_tick_owner
+;; EXPORTS cpu_current_slot, smp_discovered_count, smp_cpu_report_copy, smp_timer_initial_count, smp_matmul, cpu_pf_matmul_units, smp_core_custody_acquire_native_guarded, smp_core_custody_check_native_guarded, smp_core_custody_release_native_guarded, smp_core_custody_check_gang_member, smp_core_custody_acquire_intel_absent, smp_core_custody_check_intel_absent, smp_core_custody_release_intel_absent, smp_core_custody_acquire_svm, smp_core_custody_svm_prepare, smp_core_custody_svm_check, smp_core_custody_svm_transfer, smp_core_custody_svm_land, smp_core_custody_svm_host, smp_core_custody_release_svm, smp_core_custody_acquire, smp_core_custody_check, smp_core_custody_release, smp_core_custody_gate, smpwork_async_results, smp_idle_observation_snapshot, smp_par_begin, smp_par_begin_single, smp_pc_cpu_chunks, smp_pc_finished_us, smp_par_step, smp_par_status, smp_par_cancel, smp_par_release, smpwork_async_begin, smpwork_async_begin_hold, smpwork_async_step, smpwork_async_take, smpwork_async_cancel, smpwork_async_status, smpwork_async_detail, smpwork_async_progress, smp_par_for, smp_par_for_retired, smp_pf_bench, smp_pf_bench_observation, smp_bsp_idle_hlt, smp_bsp_hlt_tsc, smp_bsp_hlt_count, smp_idle_enter, smp_idle_hint, smp_idle_io_base, smp_idle_irq_refusals, smp_idle_mwait_count, smp_idle_hlt_count, smp_idle_cpu_state, smp_idle_cpu_edx5, smp_selftest, smp_msr_apply_aps, smp_msr_read_aps, smp_msr_req_rd_val, smp_msr_req_rd_c5, smp_msr_req_rd_type, smpwork_snapshot, smp_command_register_verb, smp_frequency_snapshot_validate, smp_lapic_detect_mode, smp_lapic_read32, smp_lapic_write32, smp_lapic_read_id, smp_current_logical, smp_preempt_global_init, smp_preempt_set_bsp_initial, smp_preempt_init_local, smp_preempt_timer_restore_bsp, smp_preempt_send_kicks, smp_preempt_send_resched_one, smp_mapping_update_begin, smp_mapping_update_commit, smp_coherence_prepare_mode, smp_lock_collision_selftest, smp_fault_concurrent_selftest, smp_tlb_coherence_selftest, smp_coherence_expected, smp_coherence_actual, smp_coherence_double_run, smp_coherence_lost, smp_fault_isolated, smp_faults_last_contained, smp_tlb_epoch, smp_tlb_requested, smp_tlb_acked, smp_stale_mapping, smp_irq_entries, smp_irq_eois, smp_irq_duplicate_eoi, smp_irq_ownership_faults, smp_timer_post_dcr, smp_timer_post_lvt, smp_timer_post_icr, smp_timer_post_current, smp_timer_irq0_before, smp_timer_preempt0_before, smp_timer_restore_seq, smp_timer_restore_ok, smp_halt_wait_us, smp_topology_online, smp_bsp_tick_handover, smp_bsp_tick_lease_begin, smp_bsp_tick_lease_end, smp_bsp_tick_owner
 ;; IMPORTS core/mca_cmci, core/mca_poll, core/mca_init, boot/serial, boot/smbios, boot/gdt, boot/paging, boot/pmod_loader, core/lib/fmt, core/time, core/idt, core/heap, core/lock, core/sched, core/smp_audit, boot/indicator, sec/cpu_security_percpu, sec/cpu_microcode_percpu, sec/cpu_microcode_boot, sec/cpu_microcode_bsp_checked, sec/cpu_idle_tsa, core/normal_deadman
 ;; CAPS
 ;; OWNER saga:core
 ; Standalone source harnesses retain the same disabled default as boot/header.
-%ifndef PAOS_NORMAL_DEADMAN_MS
-%define PAOS_NORMAL_DEADMAN_MS 0
-%endif
 ;; LOCK: rq_locks[logical] PROTECTS run_queue_per_core[logical], coremap_counts[logical], smpwork_worker_epoch[logical], smpwork_worker_token[logical], smpwork_worker_runs[logical], smpwork_worker_published_us[logical]
 ;; LOCK: smp_state_lock PROTECTS cpu_state(AP startup transitions), smp_failed_count(AP startup transitions), smp_late_ap_mask(AP startup transitions), smp_late_ap_count(AP startup transitions), cpu_timer_ready(late-AP withdrawal on FAILED rows), cpu_runq_ready(late-AP withdrawal on FAILED rows), smp_topology_online(AP startup transitions), smp_online_aps, smpwork_online_mask, smpwork_challenge, smpwork_requested_epoch, smpwork_expected_workers, smpwork_expected_mask, smpwork_snapshot_challenge, smpwork_snapshot_epoch, smpwork_snapshot_workers, smpwork_async_phase, smpwork_async_generation, smpwork_async_source, smpwork_async_principal, smpwork_async_nonce, smpwork_async_epoch, smpwork_async_mask, smpwork_async_expected, smpwork_async_start, smpwork_async_last, smpwork_async_deadline, smpwork_async_expiry, smpwork_async_hold_until, smpwork_async_result, smpwork_worker_published_us
 ;; LOCK: smp_coherence_counter_lock PROTECTS smp_coherence_counter
@@ -882,6 +879,18 @@ smp_coherence_ipi_isr:
 align 16
 smp_preempt_timer_isr:
     SMP_ISR_SAVE
+%ifdef PAOS_RUNTIME_PROGRESS_DIAG
+    mov rax, [rel timer_diagnostic_hook]
+    test rax, rax
+    jz .diagnostic_done
+    push rax
+    call smp_current_logical
+    mov edi, eax
+    mov rsi, [rsp+128]
+    pop rax
+    call rax ; CONTEXT-TARGETS: runtime_progress_irq
+.diagnostic_done:
+%endif
     call smp_current_logical
     mov  ebx, eax
     cmp  eax, MAXCORE
@@ -895,10 +904,13 @@ smp_preempt_timer_isr:
     cmp  byte [rel smp_bsp_tick_owner], 1
     jne  .not_bsp_tick
     inc  qword [rel timer_ticks]           ; RC power I2: IRQ0's work, on the BSP's own tick
-%if PAOS_NORMAL_DEADMAN_MS
+%ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: the lab profile only
+    cmp  byte [rel normal_deadman_state], 1
+    jne  .d4_no_lease                 ; no lease (no D4ARM): one load and branch
     call tsc_now
     mov  rdi, rax
     call normal_deadman_irq            ; only BSP tick owner, before callbacks
+.d4_no_lease:
 %endif
     call serial_boot_tick
     call tsc_now
@@ -9047,7 +9059,7 @@ smp_ap_main:
     mov  rax, [rax + rbx*8]
     test rax, rax
     jz   .idle_pause
-    call rax
+    call rax ; CONTEXT-TARGETS: smp_scheduler_tick
 .idle_pause:
     ; RCQ-27 idle-halt (stage A): with no unified-scheduler job live there is
     ; nothing to pull, so request checked idle until the next interrupt:

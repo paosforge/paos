@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE dev/input/i2c_hid
 ;; LAYER 3
 ;; EXPORTS i2c_hid_dell_witness
@@ -336,7 +337,9 @@ i2c_hid_dell_witness:
     sub  rsp, 48
     lea  rax, [rel i2chid_rec]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 38, 1 ; EFI before; scalar site only
     call [r13 + 0x58]                              ; SetVariable(PaOSI2cBox)
+    RUNTIME_PROGRESS 38, 2 ; EFI after; original status preserved
     add  rsp, 48
     lea  rdi, [rel str_i2chid_written]
     test rax, rax

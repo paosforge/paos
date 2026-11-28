@@ -5,9 +5,6 @@
 ;; CAPS
 ;; OWNER saga:command
 ; Standalone source harnesses retain the same disabled default as boot/header.
-%ifndef PAOS_LAB_D4_IFON_STALL
-%define PAOS_LAB_D4_IFON_STALL 0
-%endif
 ; ============================================================================
 ; svc/command.asm — THE COMMAND MODEL (contract 1077, rewrite/COMMANDS.md §1-3,§9.4).
 ;
@@ -396,7 +393,11 @@ command_verb_destr:
 ;   in-dispatch guard the handlers assert on entry (single-vocabulary proof); (4)
 ;   invoke the handler THROUGH the table ptr (the indirection); (5) clear guard.
 ;   A path that mutates state without coming through here is the lint smell this
-;   model forbids. clobbers: caller-saved; preserves RBX, R12-R14.
+;   model forbids. clobbers: caller-saved; preserves RBX, R12-R14 itself.
+;   HANDLER CONTRACT: a handler, with everything it calls, preserves the SysV
+;   callee-saved registers RBX, RBP, R12-R15. command_dispatch does not save RBP
+;   or R15, so its callers keep them only through this contract
+;   (command_serial_dispatch_line keeps its BOOT WIN flag in R15D across the call).
 ; T5-15.4 one-shot (SEC 89584). Explorer names the exact request and verb from a
 ; latched HUMAN gesture, immediately before its own dispatch. The next dispatch of
 ; any kind spends it, so a stale, foreign or second request cannot use it. It holds
@@ -682,7 +683,7 @@ command_dispatch:
     call command_local_human_enter        ; T5-15.4 -> the outer frame's 64-bit token
     push rax
     push rax
-%if PAOS_LAB_D4_IFON_STALL
+%ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: consumes a D4ARM one-shot
     ; The original startup intent covers one authenticated UDP C7HEALTH.
     ; Public discovery/security reads and signer AUTHSTAT must reach handlers
     ; before that intent exists. Admission alone does not identify this probe.
@@ -716,7 +717,8 @@ command_dispatch:
     call boot_d4_command_stall_control ; actual post-auth IF-on command stall
 .d4_no_stall:
 %endif
-    ; (4) invoke handler THROUGH the registry: handler(RDI=req, RSI=resp)
+    ; (4) invoke handler THROUGH the registry: handler(RDI=req, RSI=resp); it
+    ;     preserves RBX, RBP, R12-R15 (HANDLER CONTRACT above command_dispatch)
     mov  rdi, r12
     mov  rsi, r13
     call [r14 + VERB_HANDLER]
@@ -761,7 +763,8 @@ command_dispatch:
 ;   handler was reached THROUGH command_dispatch (guard==1) and tallies the run;
 ;   if ever entered with the guard clear, it flags a bypass (the single-vocabulary
 ;   violation). This is what makes dispatch_count == handler_runs a real invariant.
-;   clobbers: none (memory + flags only)
+;   clobbers: none (memory + flags only). It saves nothing for the handler: each
+;   handler keeps the HANDLER CONTRACT (RBX, RBP, R12-R15) itself.
 cmd_handler_prologue:
     inc  qword [rel cmd_handler_runs]
     cmp  byte [rel cmd_in_dispatch], 1

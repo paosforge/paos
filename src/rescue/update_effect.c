@@ -393,8 +393,7 @@ static int commit_replacement(const char *esp_root, const char *candidate_path,
         (plan->active_entry != 1 && plan->active_entry != 2) ||
         plan->inactive_entry != (uint8_t)(3 - plan->active_entry) ||
         plan->candidate_size < 512 || plan->candidate_size > 64 * 1024 * 1024 ||
-        rd64(current_manifest + 8) == UINT64_MAX ||
-        rd64(successor_manifest + 8) != rd64(current_manifest + 8) + 1 ||
+        rd64(successor_manifest + 8) <= rd64(current_manifest + 8) ||
         plan->manifest_sequence != rd64(successor_manifest + 8) ||
         memcmp(selected_state, "PBSJ", 4) ||
         rd16(selected_state + 4) != 1 ||

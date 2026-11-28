@@ -286,7 +286,7 @@ command_serial_dispatch_line:
     mov  r15d, eax                           ; 1 only for exact BOOT + WIN
     lea  rdi, [rel cmd_serial_req]
     lea  rsi, [rel cmd_serial_rsp]
-    call command_dispatch                    ; THE single entry; preserves rbx,r12-r15
+    call command_dispatch                    ; THE single entry; rbx,r12-r14 saved by it, r15 by the handler contract
     test r15d, r15d
     jz   .ordinary_reply
     lea  rdi, [rel cmd_serial_rsp]

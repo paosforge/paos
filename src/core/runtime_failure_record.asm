@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/runtime_failure_record
 ;; LAYER 1
 ;; CONTEXT: bsp_only
 ;; EXPORTS runtime_failure_save, runtime_failure_snapshot, runtime_failure_wire_ok, runtime_failure_snapshot_bytes
-;; IMPORTS core/build_id, boot/boot_v2_handoff, boot/beacon, boot/header, boot/paging, boot/nvram_access
+;; IMPORTS core/build_id, boot/boot_v2_handoff, boot/beacon, boot/header, boot/paging, boot/nvram_access, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ; Latest bounded scalar failure; actual producer calls after containment in BSP
@@ -197,7 +198,9 @@ runtime_failure_save:
     mov r9d,RFR_BYTES
     sub rsp,48
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 34, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 34, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .unknown
@@ -297,7 +300,9 @@ runtime_failure_read:
     sub rsp,40
     lea rax,[rel runtime_failure_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 35, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 35, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 

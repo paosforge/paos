@@ -5,6 +5,15 @@
 ; Full original renderer: <=412 isolation bytes + delimiter + <=255 stock
 ; bytes, plus NUL. Hex encoding plus bounded header/native/member peers fits
 ; 2304 bytes, below the existing 11264-byte original reply transport.
+    jmp nm_observe_legacy
+
+; Additive read through the same identity, coherence and bounded buffer path.
+netmon_observe_full_widget:
+    mov esi,1
+    jmp nm_observe_begin
+nm_observe_legacy:
+    xor esi,esi
+nm_observe_begin:
 NM_OBS_VIEW_CAP equ 669
 NM_OBS_OUT_CAP equ 2304
     push rbx
@@ -16,6 +25,7 @@ NM_OBS_OUT_CAP equ 2304
     cmp byte [rel nm_obs_busy],0
     jne .none
     mov byte [rel nm_obs_busy],1
+    mov byte [rel nm_obs_members_only],sil
     mov r15d,edi
     call nm_observe_current
     test eax,eax
@@ -65,11 +75,16 @@ NM_OBS_OUT_CAP equ 2304
     call nm_observe_copy
     test eax,eax
     jz .bad
-    ; Capture only the selected row of the actual netmon.members renderer.
+    ; Copy all actual netmon.members rows and locate the selected substring.
     ; No additional offer, driver probe or alternate GUI text implementation.
     call nm_observe_members
     test eax,eax
     jz .bad
+    cmp byte [rel nm_obs_members_only],1
+    jne .members_ready
+    cmp dword [rel nm_obs_members_widget],0
+    jl .bad
+.members_ready:
     call netcheck_snapshot_text
     test rax,rax
     jz .bad
@@ -113,6 +128,10 @@ NM_OBS_OUT_CAP equ 2304
     mov byte [rel nm_obs_overflow],0
     lea rbx,[rel nm_obs_out]
     lea rsi,[rel nm_obs_head]
+    cmp byte [rel nm_obs_members_only],1
+    jne .head_ready
+    lea rsi,[rel nm_obs_members_head_full]
+.head_ready:
     call nm_observe_cat
     mov rdi,[rel nm_obs_seq]
     inc rdi
@@ -164,6 +183,18 @@ NM_OBS_OUT_CAP equ 2304
     call nm_observe_cat
     mov rdi,[rel nm_obs_refreshed_ms]
     call nm_observe_dec
+    cmp byte [rel nm_obs_members_only],1
+    jne .legacy_view
+    lea rsi,[rel nm_obs_members_head]
+    call nm_observe_cat
+    mov edi,[rel nm_obs_members_widget]
+    call nm_observe_dec
+    lea rsi,[rel nm_obs_all_members]
+    call nm_observe_cat
+    lea r12,[rel nm_obs_members]
+    call nm_observe_hex
+    jmp .terminate
+.legacy_view:
     lea rsi,[rel nm_obs_view_head]
     call nm_observe_cat
     lea r12,[rel nm_obs_view]
@@ -183,6 +214,7 @@ NM_OBS_OUT_CAP equ 2304
     call nm_observe_byte
     lea rsi,[rel nm_obs_native]
     call nm_observe_cat
+.terminate:
     xor eax,eax
     call nm_observe_byte
     cmp byte [rel nm_obs_overflow],0
@@ -233,7 +265,11 @@ nm_observe_members_widget:
 .loop:
     mov edi,ebx
     call wgt_slot_ptr
-    cmp dword [rax+WGI_TYPE],11
+    mov ecx,[rel wgt_listview_type]
+    cmp ecx,WTYPE_MAX
+    jae .next
+    inc ecx
+    cmp [rax+WGI_TYPE],ecx
     jne .next
     cmp dword [rax+WGI_BIND],10
     jne .next
@@ -341,7 +377,11 @@ nm_observe_current:
     cmp byte [rel session_locked],SESSION_LOCKED
     je .bad
     call wgt_slot_ptr
-    cmp dword [rax+WGI_TYPE],11          ; actual listview type
+    mov ecx,[rel wgt_listview_type]
+    cmp ecx,WTYPE_MAX
+    jae .bad
+    inc ecx
+    cmp [rax+WGI_TYPE],ecx              ; original registered listview type
     jne .bad
     cmp dword [rax+WGI_BIND],11          ; actual netmon.address binding
     jne .bad
@@ -354,7 +394,9 @@ nm_observe_current:
     cmp dword [rcx+r8*4],WM_VISIBLE
     jne .bad
     lea rcx,[rel wm_owner]
-    cmp qword [rcx+r8*8],WM_OWNER_CHROME
+    ; The native stock form inherits its opening owner, like About.
+    ; Lock chrome, no principal, Try/system and app windows are never Monitor.
+    cmp qword [rcx+r8*8],PRIN_OWNER
     jne .bad
     lea rcx,[rel wm_gen]
     mov r9d,[rcx+r8*4]
@@ -412,6 +454,8 @@ nm_observe_byte:
     ret
 
 nm_obs_head: db 'NETMONOBS1 v=1 seq=',0
+nm_obs_members_head_full: db 'NETMONMEM1 v=1 seq=',0
+nm_obs_all_members: db ' members_hex=',0
 nm_obs_win: db ' window=',0
 nm_obs_gen: db ' generation=',0
 nm_obs_widget: db ' widget=',0
@@ -441,6 +485,7 @@ nm_obs_window: dd 0
 nm_obs_generation: dd 0
 nm_obs_members_widget: dd -1
 nm_obs_busy: db 0
+nm_obs_members_only: db 0
 nm_obs_overflow: db 0
 nm_obs_number: times 32 db 0
 nm_obs_native: times 384 db 0

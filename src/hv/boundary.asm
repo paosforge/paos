@@ -418,6 +418,14 @@ hv_boundary_select:
     mov qword [rbx + HVB_CAPTURE + 128], 0
     mov qword [rbx + HVB_CAPTURE + 136], 0
     mov qword [rbx + HVB_AMD + 160], 7 ; full default, exact rows only relax
+    ; Choose an ABI only; the actual full selector and both native executor
+    ; samples independently validate the complete raw legacy predicate.
+    cmp dword [rbx + HVB_AMD + 8], 0x00810F81
+    jne .amd_control_version
+    cmp qword [rbx + HVB_AMD + 64], 0x0810810E
+    jnz .amd_control_version
+    mov qword [rbx + HVB_AMD + 160], 8 ; exact legacy controls, same real custody
+.amd_control_version:
     mov qword [rbx + HVB_AMD + 168], 1
     mov qword [rbx + HVB_AMD + 176], 0
     cmp dword [rbx + HVB_SVM], 1
@@ -845,7 +853,7 @@ hv_boundary_enter:
     mov edx, 1
     call hv_boundary_cost_stamp
     test rax, rax
-    jnz cpu_boundary_fail_stop
+    jnz .hp_refused
     cmp qword [rbx + HVB_RECEIPT], 0
     jne cpu_boundary_fail_stop
     cmp qword [rbx + HVB_RECEIPT + 56], 2
@@ -857,6 +865,12 @@ hv_boundary_enter:
     mov rdi, rbx
     call hv_boundary_exec_enter
     xor eax, eax
+    jmp .out
+.hp_refused:
+    ; Only a validated exact HP fault/mismatch may leave this attempted entry.
+    ; No paired token or executable receipt was issued by SEC.
+    mov rdi,rbx
+    call hv_boundary_hp_refusal
 .out:
     pop rbx
     ret
@@ -911,7 +925,7 @@ hv_boundary_exit:
     mov edx, 1
     call hv_boundary_cost_stamp
     test rax, rax
-    jnz cpu_boundary_fail_stop
+    jnz .hp_refused
     cmp qword [rbx + HVB_RECEIPT], 0
     jne cpu_boundary_fail_stop
     cmp qword [rbx + HVB_RECEIPT + 56], 3
@@ -919,7 +933,45 @@ hv_boundary_exit:
     mov qword [rbx + HVB_ACTIVE], 0
     mov qword [rbx + HVB_FRONTIER], 0
     xor eax, eax
+    jmp .out
+.hp_refused:
+    ; Host XCR0 and VMLOAD are already restored. These controls only add
+    ; permanent floors; SEC has consumed and retired the guest pair. Return
+    ; a failure so every AMD caller retires the VM without execution credit.
+    mov rdi,rbx
+    call hv_boundary_hp_refusal
+    mov qword [rbx+HVB_ACTIVE],0
+    mov qword [rbx+HVB_FRONTIER],0
+.out:
     pop rbx
+    ret
+
+; Accept only exact ABI8/SVM and a zeroed, non-executable refusal receipt
+; matching this CPU's sticky hardware diagnostic. All uncertain results stop.
+; RDI=private HVB frame, RAX=SEC status. Preserve the returned failure status.
+hv_boundary_hp_refusal:
+    cmp dword [rdi+HVB_SVM],1
+    jne cpu_boundary_fail_stop
+    cmp qword [rdi+HVB_REQUEST],8
+    jne cpu_boundary_fail_stop
+    cmp rax,18
+    je .status
+    cmp rax,19
+    jne cpu_boundary_fail_stop
+.status:
+    cmp [rdi+HVB_RECEIPT],rax
+    jne cpu_boundary_fail_stop
+%assign hvb_hp_i 1
+%rep 11
+    cmp qword [rdi+HVB_RECEIPT+hvb_hp_i*8],0
+    jne cpu_boundary_fail_stop
+%assign hvb_hp_i hvb_hp_i+1
+%endrep
+    push rax
+    call cpu_hp_msr_failure
+    cmp rax,[rsp]
+    jne cpu_boundary_fail_stop
+    pop rax
     ret
 
 ; Caller restores CRs/MSRs/XCR0 first, with IF0 still held, then releases this

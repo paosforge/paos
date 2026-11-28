@@ -215,8 +215,8 @@ vcs_bsp_raw: resb VCP_BYTES
 alignb 16
 vcs_ap_raw: resb VCP_BYTES
 alignb 16
-vcs_bsp_caps: resq 9
-vcs_ap_caps: resq 9
+vcs_bsp_caps: resq 10
+vcs_ap_caps: resq 10
 vcs_controls: resq 10
 %endmacro
 WDATA_BSS_DEFER WDATA_BSS_hv_vcpu_cpuid_sample

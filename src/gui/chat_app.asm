@@ -662,6 +662,7 @@ wm_repaint_all:
 
 ; ---------------------------------------------------------------------------
 ; chat_parse_u32(RDI=ptr) -> RAX = leading decimal value, RDI past the digits.
+; Overflow saturates at UINT32_MAX; never wrap a window id into a live slot.
 ; ---------------------------------------------------------------------------
 chat_parse_u32:
     xor  eax, eax
@@ -670,10 +671,24 @@ chat_parse_u32:
     sub  ecx, '0'
     cmp  ecx, 9
     ja   .done
+    cmp  eax, 429496729
+    ja   .overflow
+    jb   .digit
+    cmp  ecx, 5
+    ja   .overflow
+.digit:
     imul eax, eax, 10
     add  eax, ecx
     inc  rdi
     jmp  .loop
+.overflow:
+    mov  eax, 0xffffffff
+.consume:
+    inc  rdi
+    movzx ecx, byte [rdi]
+    sub  ecx, '0'
+    cmp  ecx, 9
+    jbe  .consume
 .done:
     ret
 

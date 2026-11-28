@@ -23,7 +23,7 @@
 #include <openssl/sha.h>
 #include <openssl/x509.h>
 
-enum { MAX_MOK = 65536, MAX_MANAGER = 1048576, MAX_OWNER = 4096 };
+enum { MAX_MOK = 65536, MAX_MANAGER = PRC_MANAGER_MAX_BYTES, MAX_OWNER = 4096 };
 static const uint8_t x509_guid[16] = {
     0xa1, 0x59, 0xc0, 0xa5, 0xe4, 0x94, 0xa7, 0x4a,
     0x87, 0xb5, 0xab, 0x15, 0x5c, 0x2b, 0xf0, 0x72,

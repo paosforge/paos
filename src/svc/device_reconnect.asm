@@ -429,6 +429,16 @@ device_reconnect_observed:
     mov eax,[rbx+80]
     mov [r12+16],eax
     mov [r12+20],r13d
+    cmp r13d,4
+    je .direct
+    ; Contract: only a direct HID is selectable. A hub child's class+20 is its
+    ; child address, not a root port: unsupported, with no retained identity.
+    cmp byte [rbx+24+2],0               ; topology depth
+    jne .not_direct
+    movzx eax,byte [rbx+24+1]           ; topology root
+    cmp eax,[rbx+20]
+    jne .not_direct
+.direct:
     mov dword [r12+24],1
     mov rax,[rbx]
     mov [r12+32],rax
@@ -453,6 +463,10 @@ device_reconnect_observed:
     mov rsi,rbx
     mov ecx,12
     rep movsq
+    xor eax,eax
+    jmp .out
+.not_direct:
+    mov dword [r12+8],3
     xor eax,eax
     jmp .out
 .fail:

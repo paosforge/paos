@@ -110,7 +110,7 @@ vob_ipi:
 .out:
     ret
 .stop:
-    jmp vcb_fail_stop                    ; BSP-only LAPIC handoff owns retirement
+    jmp  vcb_pred_000d0071                    ; BSP-only LAPIC handoff owns retirement
 
 ; Called only before entry executor or after exit executor/native restore.
 ; Root is already published by the caller; poison custody and clear the RSB
@@ -126,3 +126,8 @@ align 8, db 0
 vob_records: times 32 dq 0
 %endmacro
 WDATA_DEFER WDATA_hv_vcpu_observe
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_000d0071:
+    mov esi, 0x000D0071
+    jmp vcb_fail_stop_detail

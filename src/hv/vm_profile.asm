@@ -816,7 +816,7 @@ vm_profile_select:
 %endif
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_00130333
     cmp  qword [rel vm_profile_pair_state], 0
     je   vp_select_apply
     push rdi
@@ -837,7 +837,7 @@ vp_select_return:
 vp_select_apply:
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_00130348
     push rbx
     sub  rsp, VPP_BYTES
     mov  rbx, rdi
@@ -897,7 +897,7 @@ vm_profile_reset_legacy:
 %endif
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_00130384
     sub  rsp, 8
     call vp_pair_cancel_idle
     add  rsp, 8
@@ -2702,3 +2702,14 @@ str_vp_cmdline_filesystem: db " virtio_mmio.device=4K@0xD0006000:5 virtio_mmio.d
 
 str_vp_cmdline_wifi: db " virtio_mmio.device=4K@0xD0008000:5 paos.wifi=1",0
 str_vp_cmdline_power: db " virtio_mmio.device=4K@0xD0009000:5",0 ; C10b-1a: driver-domain closure only
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_00130333:
+    mov esi, 0x00130333
+    jmp vcb_fail_stop_detail
+vcb_pred_00130348:
+    mov esi, 0x00130348
+    jmp vcb_fail_stop_detail
+vcb_pred_00130384:
+    mov esi, 0x00130384
+    jmp vcb_fail_stop_detail

@@ -481,6 +481,15 @@ vcpuid_query:
     je   .topology
     cmp  edi, 0x1F
     je   .topology
+    ; ECX indexes only structured leaves. In particular, Linux's real-mode
+    ; AP verifier carries the preceding CPUID result in ECX when querying
+    ; leaf1 and the extended-leaf bounds. Those leaves must ignore it.
+    cmp  edi, 7
+    je   .lookup
+    cmp  edi, 0xD
+    je   .lookup
+    xor  esi, esi
+.lookup:
     lea  r8, [rel vcp_keys]
     xor  ecx, ecx
 .find:

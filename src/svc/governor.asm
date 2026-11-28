@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/governor
 ;; LAYER 5
 ;; EXPORTS gov_init, gov_selftest, gov_relax, gov_freqmsr_measure, gov_policy_fw_seen, gov_hwp_present, gov_cppc_present, gov_cppc_cap1, gov_perf_lowest, gov_perf_highest, gov_perf_guaranteed, gov_relax_done, gov_relax_fail_mask
@@ -214,7 +215,9 @@ gov_policy_firmware:
     mov  [rsp + 40], r11
     lea  rax, [rel gov_pol_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 93, 3 ; EFI before; scalar site only
     call [r10 + 0x48]                ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 93, 4 ; EFI after; original status preserved
     mov  rsp, [rsp + 40]
     test rax, rax
     mov  eax, 0

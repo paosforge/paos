@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/maintenance_record
 ;; LAYER 1
 ;; CONTEXT: bsp_only
 ;; EXPORTS maintenance_event_append, maintenance_event_snapshot, maintenance_event_page, maintenance_snapshot, maintenance_page, maintenance_event_wire_ok, maintenance_event_preview, maintenance_preview
-;; IMPORTS core/lib/sha256, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access
+;; IMPORTS core/lib/sha256, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ; Bounded typed diagnostic events, independent of boot/update/health authority.
@@ -207,7 +208,9 @@ maintenance_read:
     sub rsp,40
     lea rax,[rel maintenance_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 30, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 30, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 
@@ -402,7 +405,9 @@ maintenance_event_append:
     sub rsp,48
     lea rax,[rel maintenance_work]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 31, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 31, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .unknown

@@ -211,6 +211,8 @@
     je %%legacy
     cmp qword [rsp + HVB_REQUEST], 3
     je %%hp
+    cmp qword [rsp + HVB_REQUEST], 8
+    je %%hp
     cmp qword [rsp + HVB_REQUEST], 4
     je %%amd
     cmp qword [rsp + HVB_REQUEST], 2
@@ -322,6 +324,8 @@
     cmp qword [rsp + HVB_REQUEST], 1
     je %%legacy
     cmp qword [rsp + HVB_REQUEST], 3
+    je %%hp
+    cmp qword [rsp + HVB_REQUEST], 8
     je %%hp
     cmp qword [rsp + HVB_REQUEST], 4
     je %%amd

@@ -1,14 +1,14 @@
 ;; MODULE core/time
 ; Task1230e1 seam: NTP may publish only through the canonical wall-offset record.
 ;; LAYER 1
-;; EXPORTS tsc_now, tsc_calibrate, tsc_delay_us, time_selftest, tsc_khz, time_monotonic_now_us, time_wall_set_us, time_wall_now_us, time_wall_now_s, time_wall_utc_now_s, wall_offset, time_wall_seq, time_wall_valid, time_wall_source, time_wall_clear, time_wall_selftest_run, time_wall_window_now_s, time_wall_local_issue_s, time_wall_local_issue_end, time_rtc_read_count, time_rtc_write_count, timer_init, timer_selftest, timer_ticks, timer_irq0_count, timer_irq0_snapshot, preempt_selftest, time_zone_hook, time_utc_offset, time_local_to_utc
+;; EXPORTS timer_diagnostic_hook, tsc_now, tsc_calibrate, tsc_delay_us, time_selftest, tsc_khz, time_monotonic_now_us, time_wall_set_us, time_wall_now_us, time_wall_now_s, time_wall_utc_now_s, wall_offset, time_wall_seq, time_wall_valid, time_wall_source, time_wall_clear, time_wall_selftest_run, time_wall_window_now_s, time_wall_local_issue_s, time_wall_local_issue_end, time_rtc_read_count, time_rtc_write_count, timer_init, timer_selftest, timer_ticks, timer_irq0_count, timer_irq0_snapshot, preempt_selftest, time_zone_hook, time_utc_offset, time_local_to_utc
 ;; IMPORTS boot/serial, core/idt, core/heap, boot/indicator, core/normal_deadman
 ;; CAPS
 ;; OWNER saga:core
-; Standalone source harnesses retain the same disabled default as boot/header.
-%ifndef PAOS_NORMAL_DEADMAN_MS
-%define PAOS_NORMAL_DEADMAN_MS 0
-%endif
+; The compiled D4 deadman budget is retired (rc-root 11-21 13:02 (d)): IRQ0's
+; deadman call is built only under PAOS_LAB_CHANNEL and runs only while D4ARM
+; holds a lease. These lines replace the old default so the line numbers below
+; (the NTP KAT store inventory pins them) are unchanged.
 ; ============================================================================
 ; core/time.asm — TSC timestamps + microsecond delays, calibrated from validated
 ; architectural CPUID.15 data or the measured PIT fallback.
@@ -1017,14 +1017,26 @@ timer_irq:
     push r13
     push r14
     push r15
+%ifdef PAOS_RUNTIME_PROGRESS_DIAG
+    mov rax, [rel timer_diagnostic_hook]
+    test rax, rax
+    jz .diagnostic_done
+    xor edi, edi
+    mov rsi, [rsp+120] ; interrupted RIP after 15 GPR saves
+    call rax
+.diagnostic_done:
+%endif
     inc  qword [rel timer_irq0_count]     ; IRQ0 only; LAPIC also advances timer_ticks
     inc  qword [rel timer_ticks]
     mov  al, 0x20
     out  0x20, al                        ; EOI to master PIC
-%if PAOS_NORMAL_DEADMAN_MS
+%ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: the lab profile only
+    cmp  byte [rel normal_deadman_state], 1
+    jne  .d4_no_lease                 ; no lease (no D4ARM): one load and branch
     call tsc_now
     mov  rdi, rax
     call normal_deadman_irq            ; BEFORE serial / indicator callbacks
+.d4_no_lease:
 %endif
     ; Native startup FIFO progresses even before the application idle loop.
     ; One try only: an interrupted UART owner must never deadlock IRQ0.
@@ -1324,6 +1336,7 @@ preempt_selftest:
 ; Writable state below is deferred to the page-isolated WDATA region (core/abi/wdata.inc):
 ; stores to it never land in a page that holds translated code (TCG SMC slow path).
 %macro WDATA_time 0
+timer_diagnostic_hook: dq 0
 timer_irq0_count: dq 0
 timer_irq0_test_state: dq 0
 timer_irq0_test_result: dq 0

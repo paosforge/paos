@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE boot/boot_v2_health
 ;; LAYER 0
 ;; EXPORTS pbm_persist_count, pbm_persist_rows, pbm_persist_subrows, pbm_a1_gop_query_entry, boot_v2_normalize_failure_fingerprint, boot_v2_face_progress_observe, boot_v2_face_checkpoint_observe, boot_v2_display_output_status, boot_v2_health_vector_core_valid, boot_v2_publish_strong_health, boot_v2_publish_health_blackbox, boot_v2_ge_c7_qemu_selftest, boot_v2_blackbox_validate, boot_v2_blackbox_qemu_selftest, boot_v2_ge_c5_qemu_selftest, pbm_health_vector_published, pbm_blackbox_record, pbm_blackbox_last_valid, boot_v2_init_checkpoint_load, boot_v2_init_checkpoint_transition, boot_v2_init_checkpoint_resolve, pbm_init_checkpoint_record, pbm_init_last_implicated, pbm_runtime_code_mapped, pbm_strong_health_published, pbm_init_checkpoint_loaded, pbm_init_checkpoint_durable
@@ -416,7 +417,9 @@ boot_v2_init_checkpoint_load:
     sub  rsp, 40
     lea  rbx, [rel pbm_init_checkpoint_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 1, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 1, 4 ; EFI after; original status preserved
     add  rsp, 40
     test rax, rax
     jnz  .fresh
@@ -714,7 +717,9 @@ boot_v2_failure_checkpoint_archive:
     sub  rsp, 48
     lea  rbx, [rel pbm_failure_checkpoint_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 2, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 2, 2 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .out
@@ -751,7 +756,9 @@ boot_v2_failure_checkpoint_read:
     sub  rsp, 40
     lea  rax, [rel pbm_failure_checkpoint_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 3, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 3, 4 ; EFI after; original status preserved
     add  rsp, 40
     ret
 
@@ -932,7 +939,9 @@ boot_v2_init_checkpoint_persist:
     sub  rsp, 40
     lea  rbx, [rel pbm_init_checkpoint_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 4, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 4, 2 ; EFI after; original status preserved
     PBM_PERSIST_CUT 2                   ; write returned, preserve EFI status
     add  rsp, 40
     test rax, rax
@@ -947,7 +956,9 @@ boot_v2_init_checkpoint_persist:
     sub  rsp, 40
     lea  rbx, [rel pbm_init_verify_record]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 5, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact read-back
+    RUNTIME_PROGRESS 5, 4 ; EFI after; original status preserved
     PBM_PERSIST_CUT 3                   ; read returned, before exact validation
     add  rsp, 40
     test rax, rax
@@ -1491,7 +1502,9 @@ boot_v2_publish_strong_health:
     lea  rbx, [rel pbm_health_record]
     mov  [rsp + 32], rbx
     HP_CURSOR 7
+    RUNTIME_PROGRESS 6, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 6, 2 ; EFI after; original status preserved
     HP_RETURNED 4
     add  rsp, 40
     test rax, rax
@@ -1671,7 +1684,9 @@ boot_v2_publish_health_blackbox:
     lea  rbx, [rel pbm_health_vector_record]
     mov  [rsp + 32], rbx
     HP_CURSOR 16
+    RUNTIME_PROGRESS 7, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 7, 2 ; EFI after; original status preserved
     HP_RETURNED 1
     add  rsp, 48
     test rax, rax
@@ -1687,7 +1702,9 @@ boot_v2_publish_health_blackbox:
     lea  rbx, [rel pbm_health_vector_verify]
     mov  [rsp + 32], rbx
     HP_CURSOR 17
+    RUNTIME_PROGRESS 8, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 8, 4 ; EFI after; original status preserved
     HP_RETURNED 2
     add  rsp, 48
     test rax, rax
@@ -1757,7 +1774,9 @@ boot_v2_blackbox_load:
     lea  r9, [rel pbm_blackbox_io_size]
     sub  rsp, 48
     mov  [rsp + 32], r13
+    RUNTIME_PROGRESS 9, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 9, 4 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jz   .returned
@@ -2157,7 +2176,9 @@ boot_v2_blackbox_append:
     sub  rsp, 48
     mov  [rsp + 32], r12
     mov  rbx, [rel runtime_services]
+    RUNTIME_PROGRESS 10, 1 ; EFI before; scalar site only
     call [rbx + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 10, 2 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .failed
@@ -2171,7 +2192,9 @@ boot_v2_blackbox_append:
     lea  rbx, [rel pbm_blackbox_verify]
     mov  [rsp + 32], rbx
     mov  rax, [rel runtime_services]
+    RUNTIME_PROGRESS 11, 3 ; EFI before; scalar site only
     call [rax + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 11, 4 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .failed

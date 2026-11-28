@@ -118,6 +118,18 @@ nd_console_byte:
     cmp eax,6
     ja .line
 %endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    cmp dword [rel nd_mode],1
+    jne .legacy_receipt
+    ; The separate A1S2 controller owns this requester, not the legacy leaf.
+    ; Revalidate actual closed native custody after all readiness predicates;
+    ; never synthesize a legacy isolated-device receipt for this shared route.
+    call nd_current
+    test eax,eax
+    jz .line
+    jmp .custody_ready
+.legacy_receipt:
+%endif
     ; Actual NIC leaf validates enforcement/generation/BDF; record raw proof.
     lea rdi,[rel nd_live_receipt]
     call nic_assignment_receipt
@@ -131,6 +143,7 @@ nd_console_byte:
     mov eax,[rel nd_bdf]
     cmp rax,[rel nd_live_receipt+16]
     jne .line
+.custody_ready:
     call nd_clock
     test eax,eax
     jz .line

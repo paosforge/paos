@@ -6,6 +6,10 @@
 
 #include "trust_pair.h"
 
+/* The verifier copies the whole Manager to scratch before any sbverify. A caller
+ * that limits file sizes around the trust step must admit this many bytes. */
+#define PRC_MANAGER_MAX_BYTES 1048576
+
 /* Read-only. Verify a byte-stable Manager copy against an enrolled X.509 MOK,
  * then prove its unique embedded RSA owner modulus + DER key ID agrees with
  * owner-public.pem. The caller must separately bind BootCurrent and mounted

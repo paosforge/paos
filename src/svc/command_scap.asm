@@ -1,7 +1,7 @@
 ;; MODULE svc/command_scap
 ;; LAYER 5
-;; EXPORTS scap_poll, scap_pending, scap_cancel, scap_init, scap_profile_enabled, scap_on_screen, scap_on_screen2, scap_grant_open, scap_grant_close, scap_capture_admitted, scap_request_admitted, scap_grant_stage_refusal, scap_out_ready, scap_out_buf, scap_peer_handle
-;; IMPORTS boot/serial, boot/gop, core/time, core/lib/cksum, net/netdev
+;; EXPORTS scap_frame_probe_op, scap_context_probe_op, scap_poll, scap_pending, scap_cancel, scap_init, scap_profile_enabled, scap_on_screen, scap_on_screen2, scap_grant_open, scap_grant_close, scap_capture_admitted, scap_request_admitted, scap_grant_stage_refusal, scap_out_ready, scap_out_buf, scap_peer_handle
+;; IMPORTS boot/serial, boot/gop, core/time, core/heap, core/lib/cksum, net/netdev
 ;; CAPS
 ;; OWNER saga:screenshot
 ; ============================================================================
@@ -24,8 +24,11 @@
 ; captures and epochs, not cryptographic sender identity (active L2 residual).
 ;
 ; Rework-seam differences from the monolith (earned, not drift):
-;   - The rework paints straight into the GOP fb (no full back buffer), so the
-;     pixel source is fb_base and rows are re-PACKED during copy: the wire image
+;   - Pixel source fb_base can be the GUI shadow. The live compositor installs
+;     a completion probe: capture waits for a complete current scene and stops
+;     if that scene changes during legacy streaming. Challenged full capture
+;     first makes a bounded private packed copy, then streams those fixed bytes
+;     while ordinary GUI scenes continue. Rows are re-PACKED: the wire image
 ;     is width*4 bytes/row while the fb is fb_stride pixels/row. The monolith
 ;     read its packed back_buffer and could stream a flat range; a flat copy
 ;     here would leak the stride slack and shear every row.
@@ -53,6 +56,8 @@ SCAP_RF_BUSY         equ 2
 SCAP_RF_MODE_CHANGED equ 3
 SCAP_CHUNK      equ 1024                ; bytes per DATA packet (fits one MTU)
 SCAP_DELAY_US   equ 500                 ; monolith-proven inter-packet pacing
+SCAP_SNAPSHOT_MAX equ 64 * 1024 * 1024
+SCAP_SNAPSHOT_TURN equ 64 * 1024        ; packed RAM copy bound, never a GUI hold
 
 ; Task3017: production builds fail closed. A deliberate lab build must opt in
 ; with `make PAOS_SCAP_PROFILE=lab`; no packet can change this policy.
@@ -711,7 +716,8 @@ scap_queue_begin:
     mov  qword [rel scap_peer_handle], 0   ; release RX scratch route
     ret
 
-; scap_poll() — one packet/copy <=1024 bytes per normal main-loop turn.
+; scap_poll() — one packet <=1024 bytes per normal main-loop turn; challenged
+; pre-START snapshot preparation copies <=64KiB and publishes no partial bytes.
 ; Never loops over packets or polls RX. Fresh post-TX pacing prevents a catchup
 ; burst after a slow/late sweep. The driver retains its own existing TX bound.
 ; The finite pending state bypasses voluntary BSP HLT so timer IRQ frequency
@@ -776,6 +782,122 @@ scap_poll:
     mov  eax, [rel fb_pixel_format]
     cmp  eax, [rel scap_geom_format]
     jne  .mode_changed
+    ; The live compositor installs this read-only probe before command entry.
+    ; A queued request retains its original deadline while composition runs.
+    ; No START or framebuffer load may expose a half-composed shadow. Once
+    ; START has bound a completed scene, any change cancels rather than mixing
+    ; that scene with later pixels. No GUI work is frozen by a capture.
+    cmp byte [rel scap_challenged],0
+    jne .snapshot
+    call scap_frame_ready
+    jc   .frame_unready
+    cmp  byte [rel scap_phase], 1
+    jne  .frame_bound
+    mov  [rel scap_frame_serial], rax
+    mov  [rel scap_frame_surface], rdx
+    jmp  .frame_current
+.frame_bound:
+    cmp  rax, [rel scap_frame_serial]
+    jne  .frame_changed
+    cmp  rdx, [rel scap_frame_surface]
+    jne  .frame_changed
+    jmp .frame_current
+.snapshot:
+    ; A complete packed copy is private until START. Afterwards normal GUI
+    ; redraws continue: only the original security/display identity is pinned.
+    cmp byte [rel scap_phase],1
+    je .snapshot_wait
+    call scap_snapshot_context
+    jc .frame_changed
+    jmp .frame_current
+.snapshot_wait:
+    call scap_frame_ready
+    jc .snapshot_restart
+    cmp dword [rel scap_snapshot_offset],0
+    je .snapshot_bind
+    cmp rax,[rel scap_frame_serial]
+    jne .snapshot_restart
+    cmp rdx,[rel scap_frame_surface]
+    jne .snapshot_restart
+    jmp .snapshot_identity
+.snapshot_bind:
+    mov [rel scap_frame_serial],rax
+    mov [rel scap_frame_surface],rdx
+.snapshot_identity:
+    call scap_snapshot_context
+    jc .frame_changed
+    mov eax,[rel scap_total]
+    cmp eax,SCAP_SNAPSHOT_MAX
+    ja .frame_changed
+    cmp qword [rel scap_snapshot_cache],0
+    jne .snapshot_capacity
+    ; Admission/geometry/NIC checks above precede this sole allocation. Both
+    ; allocators are bump-only, so never allocate another page-sized capture.
+    mov edi,eax
+    call kmalloc_model
+    test rax,rax
+    jz .frame_changed
+    mov [rel scap_snapshot_cache],rax
+    mov eax,[rel scap_total]
+    mov [rel scap_snapshot_capacity],eax
+.snapshot_capacity:
+    mov eax,[rel scap_total]
+    cmp eax,[rel scap_snapshot_capacity]
+    ja .frame_changed                    ; later larger geometry cannot leak arenas
+    mov r12d,SCAP_SNAPSHOT_TURN
+    mov r13d,[rel scap_cap_w]
+    shl r13d,2
+.snapshot_copy:
+    mov ebx,[rel scap_snapshot_offset]
+    mov eax,ebx
+    xor edx,edx
+    div r13d                            ; EAX=row, EDX=packed byte within row
+    mov ebp,r13d
+    sub ebp,edx
+    cmp ebp,r12d
+    cmova ebp,r12d
+    mov ecx,[rel scap_geom_stride]
+    imul rax,rcx
+    shl rax,2
+    add rax,rdx
+    mov rsi,[rel fb_base]
+    add rsi,rax
+    mov rdi,[rel scap_snapshot_cache]
+    add rdi,rbx
+    mov ecx,ebp
+    mfence
+    cld
+    rep movsb
+    add [rel scap_snapshot_offset],ebp
+    sub r12d,ebp
+    mov eax,[rel scap_snapshot_offset]
+    cmp eax,[rel scap_total]
+    je .snapshot_checked
+    test r12d,r12d
+    jnz .snapshot_copy
+.snapshot_checked:
+    ; A partial/new-generation copy never publishes START or pixel bytes.
+    call scap_frame_ready
+    jc .snapshot_restart
+    cmp rax,[rel scap_frame_serial]
+    jne .snapshot_restart
+    cmp rdx,[rel scap_frame_surface]
+    jne .snapshot_restart
+    call scap_snapshot_context
+    jc .frame_changed
+    mov eax,[rel scap_snapshot_offset]
+    cmp eax,[rel scap_total]
+    je .frame_current
+    jmp .out
+.snapshot_restart:
+    mov dword [rel scap_snapshot_offset],0
+    ; Even an ordinary unready frame cannot conceal authority revocation.
+    cmp byte [rel scap_snapshot_context_bound],0
+    je .out
+    call scap_snapshot_context
+    jc .frame_changed
+    jmp .out                            ; original deadline/sequence remain unchanged
+.frame_current:
     call time_monotonic_now_us
     cmp  rax, [rel scap_next_us]
     jb   .out
@@ -796,6 +918,12 @@ scap_poll:
     add  rax, rcx
     mov  rsi, [rel fb_base]
     add  rsi, rax
+    cmp byte [rel scap_challenged],0
+    je .data_source_ready
+    mov rsi,[rel scap_snapshot_cache]
+    mov eax,[rel scap_offset]
+    add rsi,rax
+.data_source_ready:
     mov  r12d, [rel scap_cap_w]
     shl  r12d, 2
     sub  r12d, [rel scap_row_offset]
@@ -836,6 +964,11 @@ scap_poll:
     lea  edi, [r12d + 5]
     jmp  .send
 .start:
+    ; Bind the wire timestamp to the ready frame, after any composition wait.
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  [rel scap_capture_tsc], rax
     lea  rbx, [rel scap_frame + 42]
     mov  byte [rbx], SCAP_PKT_START
     mov  dword [rbx + 1], SCAP_MAGIC
@@ -877,6 +1010,18 @@ scap_poll:
     mov  edi, 5
     call scap_capture_tx
     jmp  .cancel
+.frame_unready:
+    cmp  byte [rel scap_phase], 1
+    je   .out                            ; wait, without renewing any deadline
+.frame_changed:
+    cmp  byte [rel scap_stream_v2], 0
+    je   .cancel
+    lea  rax, [rel scap_frame + 42]
+    mov  byte [rax], SCAP_PKT_REFUSE
+    mov  byte [rax + 1], SCAP_RF_BUSY
+    mov  edi, 2
+    call scap_capture_tx
+    jmp  .cancel
 .mode_changed:
     cmp  byte [rel scap_stream_v2], 0
     je   .cancel                         ; V1 has no mode-change token
@@ -897,6 +1042,67 @@ scap_poll:
     pop  rbp
     pop  rbx
 .idle:
+    ret
+
+; CF=0, RAX=completed scene serial, RDX=surface epoch. Before the live GUI
+; installs its probe, retain synchronous boot/direct framebuffer capture.
+; The callback never draws, waits, changes admission, or reads framebuffer bytes.
+scap_frame_ready:
+    mov  rax, [rel scap_frame_probe_op]
+    test rax, rax
+    jnz  .probe
+    xor  eax, eax
+    xor  edx, edx
+    clc
+    ret
+.probe:
+    jmp  rax
+
+; CF=0: the GUI's independent security/display identity is still the one
+; observed before copying. Its provider pointer is itself part of identity.
+; No job/scene generation can update this binding after a lock or owner change.
+scap_snapshot_context:
+    mov r9,[rel scap_context_probe_op]
+    mov rax,[rel scap_frame_probe_op]
+    cmp byte [rel scap_snapshot_context_bound],0
+    je .sample
+    cmp r9,[rel scap_snapshot_context_op]
+    jne .stale
+    cmp rax,[rel scap_snapshot_frame_op]
+    jne .stale
+.sample:
+    mov [rel scap_snapshot_context_op],r9
+    mov [rel scap_snapshot_frame_op],rax
+    xor eax,eax
+    xor edx,edx
+    xor ecx,ecx
+    xor r8d,r8d
+    test r9,r9
+    jz .sampled
+    call r9
+.sampled:
+    cmp byte [rel scap_snapshot_context_bound],0
+    je .bind
+    cmp rax,[rel scap_snapshot_authority]
+    jne .stale
+    cmp rdx,[rel scap_snapshot_scanout]
+    jne .stale
+    cmp rcx,[rel scap_snapshot_display]
+    jne .stale
+    cmp r8,[rel scap_snapshot_shadow]
+    jne .stale
+    clc
+    ret
+.bind:
+    mov [rel scap_snapshot_authority],rax
+    mov [rel scap_snapshot_scanout],rdx
+    mov [rel scap_snapshot_display],rcx
+    mov [rel scap_snapshot_shadow],r8
+    mov byte [rel scap_snapshot_context_bound],1
+    clc
+    ret
+.stale:
+    stc
     ret
 
 ; Terminal paths (completion, revoke/regrant, expiry, TX/lifecycle failure)
@@ -1129,6 +1335,16 @@ scap_active_epoch_ptr: dq 0
 scap_active_epoch: dq 0
 scap_geom_base: dq 0
 scap_geom_size: dq 0
+scap_frame_serial: dq 0
+scap_frame_surface: dq 0
+scap_snapshot_context_op: dq 0
+scap_snapshot_frame_op: dq 0
+scap_snapshot_authority: dq 0
+scap_snapshot_scanout: dq 0
+scap_snapshot_display: dq 0
+scap_snapshot_shadow: dq 0
+scap_snapshot_offset: dd 0
+scap_snapshot_context_bound: db 0
 scap_geom_format: dd 0
 scap_row: dd 0
 scap_row_offset: dd 0
@@ -1139,6 +1355,13 @@ align 8
 scap_next_us: dq 0
 scap_deadline_us: dq 0
 SCAP_ACTIVE_SIZE equ $ - scap_active_state
+; GUI-owned callback is boot lifetime, not retained capture/route authority.
+scap_frame_probe_op: dq 0
+scap_context_probe_op: dq 0
+; Boot-lifetime allocation only; terminal paths clear validity/context above.
+; No bytes are published until the whole requested image has been overwritten.
+scap_snapshot_cache: dq 0
+scap_snapshot_capacity: dd 0
 ; one TX frame: eth(14) + ip(20) + udp(8) + type(1)+offset(4)+chunk(1024)
 scap_frame:     times (42 + 5 + SCAP_CHUNK + 64) db 0
 

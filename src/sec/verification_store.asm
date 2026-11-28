@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/verification_store
 ;; LAYER 5
 ;; EXPORTS vfy_store_load, vfy_store_commit
-;; IMPORTS boot/header, boot/boot_v2_handoff, boot/nvram_access, fs/storage_access
+;; IMPORTS boot/header, boot/boot_v2_handoff, boot/nvram_access, fs/storage_access, boot/serial
 ;; CAPS
 ;; OWNER rc-sec-claude
 ;; CONTEXT: bsp_only  (one trusted native service transaction; no yield/AP/IRQ)
@@ -42,7 +43,9 @@ vfy_store_load:
     lea r8,[rsp+48]
     lea r9,[rsp+56]
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 78, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 78, 4 ; EFI after; original status preserved
     test rax,rax
     jnz .bad
     cmp qword [rsp+56],192
@@ -134,7 +137,9 @@ vfy_store_commit:
     mov r8d,7
     mov r9d,192
     mov [rsp+32],r13
+    RUNTIME_PROGRESS 79, 1 ; EFI before; scalar site only
     call [rbx+0x58]
+    RUNTIME_PROGRESS 79, 2 ; EFI after; original status preserved
     test rax,rax
     jnz .storage
     lea rdi,[rsp+48]

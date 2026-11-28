@@ -1,6 +1,6 @@
 ;; MODULE dev/net/rtl8126
 ;; LAYER 3
-;; EXPORTS rtl8126_recovery_poll, rtl8126_link_rearm_counts, rtl8126_witness, e5000b_hw_bringup, e5000b_recover, e5000b_dev, e5000b_mac, e5000b_devid, e5000b_hw_ok, e5000b_mac_ok, e5000b_rings_ok, e5000b_iso_ok, e5000b_link_up, e5000b_link_speed, e5000b_rx_frames, e5000b_tx_frames, e5000b_matches, rtl8126_frame_stats, rtl8126_attach_snapshot, rtl8126_carrier_ready, rtl8126_carrier_read, rtl8126_carrier_write, rtl8126_carrier_link, rtl8126_terminal_quiesce
+;; EXPORTS rtl8126_link_rearm_counts, rtl8126_link_live, rtl8126_witness, e5000b_hw_bringup, e5000b_recover, e5000b_dev, e5000b_mac, e5000b_devid, e5000b_hw_ok, e5000b_mac_ok, e5000b_rings_ok, e5000b_iso_ok, e5000b_link_up, e5000b_link_speed, e5000b_rx_frames, e5000b_tx_frames, e5000b_matches, rtl8126_frame_stats, rtl8126_attach_snapshot, rtl8126_carrier_ready, rtl8126_carrier_read, rtl8126_carrier_write, rtl8126_carrier_link, rtl8126_carrier_advertise, rtl8126_terminal_quiesce
 ;; IMPORTS boot/native_driver_gate, net/netdev, bus/pci, bus/hal, core/dma, core/time, boot/serial, dev/net/e1000e, bus/pci_claim, hv/nic_assignment, hv/pci_assign
 ;; CAPS mmio dma
 ;; OWNER saga:net
@@ -854,6 +854,22 @@ rtl8126_witness_active:
 ; Trusted exact-handle leaves. Fixed BMCR via checked HAL-gated OCP; unlike
 ; the legacy generic helpers, any issue/poll refusal is propagated, not data.
 rtl8126_carrier_ready:
+    call rtl8126_carrier_sample_ready
+    cmp eax, 1
+    jne .bad
+    cmp byte [rel e5000b_rings_ok], 1
+    jne .bad
+    cmp byte [rel e5000b_recover_busy], 0
+    jne .bad
+    mov eax, 1
+    ret
+.bad:
+    xor eax, eax
+    ret
+; PHYSTAT is independent of descriptor-ring reconstruction. Keep exact-handle,
+; policy, terminal, live MAC and HAL mapping checks for this read-only sample;
+; PHY transactions above still require idle, usable rings.
+rtl8126_carrier_sample_ready:
     cmp byte [rel rtl8126_terminal_latched], 0
     jne .bad
     NATIVE_DRIVER_REFUSE 6
@@ -863,10 +879,6 @@ rtl8126_carrier_ready:
     cmp byte [rel e5000b_hw_ok], 1
     jne .bad
     cmp byte [rel e5000b_mac_ok], 1
-    jne .bad
-    cmp byte [rel e5000b_rings_ok], 1
-    jne .bad
-    cmp byte [rel e5000b_recover_busy], 0
     jne .bad
     cmp qword [rel e5000b_region + HAL_R_BAR_BASE], 0
     je .bad
@@ -937,7 +949,7 @@ rtl8126_carrier_ocp:
 rtl8126_carrier_link:
     R26_TERMINAL_PRODUCER rtl8126_carrier_link_active
 rtl8126_carrier_link_active:
-    call rtl8126_carrier_ready
+    call rtl8126_carrier_sample_ready
     cmp eax, 1
     jne .bad
     mov esi, 0x6c
@@ -954,6 +966,93 @@ rtl8126_carrier_link_active:
 rtl8126_carrier_bad:
     mov rax, -1
     ret
+; The PHY-powered outage (rc-root 21:08:36 (2), td-row5 11-21). After BMCR
+; PDOWN this PHY retrained for 12-15 s (MSI a26fc8c2), past the drill's 10 s
+; bound. The coordinator therefore withholds every advertised ability and
+; restarts autonegotiation: the PHY stays powered, no common mode exists, so
+; the link drops. Restore writes the saved words back before the one restart.
+; RDI exact handle, RSI three saved words (ANAR, GBCR, 2.5G/5G), EDX 0 save
+; them (reads only), 1 write each with its ability bits cleared, 2 write each
+; saved word back. Each write is read back on its ability bits. RAX 0 / -1.
+rtl8126_carrier_advertise:
+    R26_TERMINAL_PRODUCER rtl8126_carrier_advertise_active
+rtl8126_carrier_advertise_active:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    mov r13d, edx
+    cmp r13d, 2
+    ja .bad
+    call rtl8126_carrier_ready
+    cmp eax, 1
+    jne .bad
+    xor ebx, ebx
+.next:
+    lea rax, [rel r26_adv_regs]
+    mov r14, [rax + rbx*8]           ; low dword OCP address, high dword ability mask
+    mov edx, r14d
+    shl edx, 15
+    xor eax, eax
+    call rtl8126_carrier_ocp
+    cmp rax, 0xffff
+    jae .bad
+    test r13d, r13d
+    jnz .write
+    mov [r12 + rbx*8], rax
+    jmp .step
+.write:
+    mov r15, [r12 + rbx*8]
+    cmp r15, 0xffff
+    ja .bad
+    cmp r13d, 1
+    jne .put
+    mov rax, r14
+    shr rax, 32
+    not eax
+    and r15d, eax                    ; withhold: ability bits cleared, the rest kept
+.put:
+    mov edx, r14d
+    shl edx, 15
+    or edx, r15d
+    or edx, 0x80000000
+    mov eax, 1
+    call rtl8126_carrier_ocp
+    test rax, rax
+    jnz .bad
+    mov edx, r14d
+    shl edx, 15
+    xor eax, eax
+    call rtl8126_carrier_ocp
+    cmp rax, 0xffff
+    jae .bad
+    xor eax, r15d
+    mov rdx, r14
+    shr rdx, 32
+    test eax, edx
+    jnz .bad
+.step:
+    inc ebx
+    cmp ebx, 3
+    jb .next
+    xor eax, eax
+    jmp .out
+.bad:
+    mov rax, -1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+align 8
+r26_adv_regs:
+    dd 0xa408, 0x0de0                ; ANAR: 10/100 abilities and pause (r26_media 0x0de1)
+    dd 0xa412, 0x0300                ; GBCR: 1000BASE-T full and half (r26_media 0x0300)
+    dd 0xa5d4, 0x0180                ; 2.5G/5G advertisement (r26_media 0x0180)
 ; END CARRIER_DRILL_LEAVES
 
 e5b_phy_read:
@@ -1152,7 +1251,18 @@ e5000b_read_mac:
 ; e5000b_arm_rings -> EAX 0 armed (TX and RX live) / -1 refused.
 e5000b_arm_rings:
     R26_TERMINAL_CLOSED
+    push r12
+    xor  r12d, r12d
+    jmp  e5000b_arm_rings_common
+; Carrier recovery owns an already restored PHY. Reuse the same MAC/ring
+; programming without another PHY reset or autonegotiation restart.
+e5000b_arm_rings_preserve_phy:
+    R26_TERMINAL_CLOSED
+    push r12
+    mov  r12d, 1
+e5000b_arm_rings_common:
     push rbx
+    sub  rsp, 8                      ; preserve call alignment with saved R12
     mov  esi, R26_IMR
     xor  edx, edx
     call e5b_wr
@@ -1210,7 +1320,10 @@ e5000b_arm_rings:
     call e5b_andn
     mov  edi, 10
     call tsc_delay_us
+    test r12d, r12d
+    jnz  .phy_preserved
     call r26_media_config
+.phy_preserved:
     ; Enable only after the rings, filters, RX bound and gate are ready.
     mov  esi, R26_CMD_DWORD
     call e5b_rd
@@ -1220,7 +1333,9 @@ e5000b_arm_rings:
     call e5b_wr
     call r26_dump_registers
     xor  eax, eax
+    add  rsp, 8
     pop  rbx
+    pop  r12
     ret
 
 ; ==== CLEANROOM ROUTINE e5000b_tx_frame (RCQ-31 clean-room rewrite): contract in CLEANROOM_RTL8126_SPEC.md section R4 ====
@@ -1396,7 +1511,20 @@ e5000b_recover:
     R26_TERMINAL_PRODUCER e5000b_recover_active
 e5000b_recover_active:
     NATIVE_DRIVER_REFUSE 6
+    push r12
+    xor  r12d, r12d
+    jmp  e5000b_recover_common
+; A physical-up carrier edge may have lost TE/RE or retained a descriptor.
+; Reset that MAC before ring reuse, preserving the negotiated PHY instead of
+; repeating boot-time PHY firmware upload/reset and two negotiations. The
+; transition's live post-reset CMD and PHY checks still decide readiness.
+e5000b_carrier_recover_active:
+    NATIVE_DRIVER_REFUSE 6
+    push r12
+    mov  r12d, 1
+e5000b_recover_common:
     push rbx
+    sub  rsp, 8                      ; preserve call alignment with saved R12
     cmp  byte [rel e5000b_recover_busy], 0
     jne  .busy
     mov  byte [rel e5000b_recover_busy], 1
@@ -1405,12 +1533,32 @@ e5000b_recover_active:
     jne  .dead
     cmp  byte [rel e5000b_mac_ok], 1
     jne  .dead
+    test r12d, r12d
+    jnz  .carrier_reset
     call e5000b_full_reset
+    jmp  .reset_checked
+.carrier_reset:
+    call e5000b_soft_reset
+.reset_checked:
     test eax, eax
     jz   .reset_done
     lock inc qword [rel e5000b_recover_timeouts]
     jmp  .dead
 .reset_done:
+    ; Full chipinit reloads the station registers from the factory address.
+    ; The PHY-preserving reset skips that write, so retain its identity refusal
+    ; explicitly as well as the ordinary live station-address check below.
+    test r12d, r12d
+    jz   .station_identity
+    mov  esi, 0x19E0
+    call e5b_rd
+    cmp  eax, [rel e5000b_mac]
+    jne  .dead
+    mov  esi, 0x19E4
+    call e5b_rd
+    cmp  ax, [rel e5000b_mac + 4]
+    jne  .dead
+.station_identity:
     ; the exact identity must survive the reset (a different device can never
     ; earn the recovery)
     call e5000b_read_mac
@@ -1418,10 +1566,18 @@ e5000b_recover_active:
     jne  .dead
     cmp  dx, [rel e5000b_mac + 4]
     jne  .dead
+    test r12d, r12d
+    jnz  .carrier_arm
     call e5000b_arm_rings
+    jmp  .arm_checked
+.carrier_arm:
+    call e5000b_arm_rings_preserve_phy
+.arm_checked:
     test eax, eax
     jnz  .arm_fail
     mov  byte [rel e5000b_rings_ok], 1
+    test r12d, r12d
+    jnz  .link_back
     ; Bounded wait for the PHY to finish re-negotiating (multi-gig autoneg takes
     ; seconds) so this reset's OWN reply can still egress. The proof of recovery
     ; is the post-reset challenged reply the GPU observes, never this bit alone:
@@ -1440,7 +1596,9 @@ e5000b_recover_active:
     lock inc qword [rel e5000b_recover_successes]
     mov  byte [rel e5000b_recover_busy], 0
     xor  eax, eax
+    add  rsp, 8
     pop  rbx
+    pop  r12
     ret
 .arm_fail:
 .dead:
@@ -1452,7 +1610,9 @@ e5000b_recover_active:
     mov  byte [rel e5000b_recover_busy], 0
 .busy:
     mov  rax, -1
+    add  rsp, 8
     pop  rbx
+    pop  r12
     ret
 
 ; Final reporting is independent of the chip/native-acceptance marker.
@@ -1829,13 +1989,8 @@ rtl8126_terminal_latched: db 0
 ; All calls are inside R26_TERMINAL_PRODUCER; never reacquire that gate.
 r26_lr_tick:
     NATIVE_DRIVER_REFUSE 6
-    cmp byte [rel r26_job_active],0
-    jne .pending
     lea rax, [rel rtl8126_link_rearm_state]
     REALTEK_LINK_REARM_BODY r26
-.pending:
-    mov rax,-1
-    ret
 r26_lr_sample:
     cmp byte [rel e5000b_rings_ok], 1
     jne .bad
@@ -1882,27 +2037,27 @@ r26_lr_own:
     ret
 r26_lr_wake:
     ; A carrier owner may already have restored BMCR and restarted autoneg. When
-    ; that negotiation is still completing at this physical up edge, restarting
-    ; it again discards its progress. PHYSTAT carrier and BMSR AN-complete are
-    ; separate observations. Preserve an awake, AN-enabled PHY, including one
-    ; whose restart is still outstanding; ordinary phase3 must still read live
-    ; AN-complete before RX/TX can proceed. Read both words through the checked
-    ; OCP transport: unavailable data fails closed. A sleeping or AN-disabled
-    ; PHY retains the checked wake path. DMA recovery below is unchanged.
+    ; that negotiation has completed at this physical up edge, restarting it
+    ; again needlessly drops carrier for a second training interval. This is
+    ; especially visible on the 5G PHY. Read both words through the checked
+    ; OCP transport while the producer gate is held; an unavailable read is
+    ; a failure, never evidence that the PHY is ready. A sleeping or unfinished
+    ; PHY retains the existing checked wake path. DMA recovery below is unchanged.
     mov edx, (0xa400 << 15)
     xor eax, eax
     call rtl8126_carrier_ocp
     cmp rax, 0xffff
     jae .bad
-    and eax, 0xdc00                ; reset, loopback, AN, PDOWN, isolate
-    cmp eax, 0x1000                ; awake and AN enabled; preserve pending restart
+    and eax, 0xde00                ; reset, loopback, AN, PDOWN, isolate, restart
+    cmp eax, 0x1000                ; awake, AN enabled, no restart outstanding
     jne .wake
     mov edx, (0xa402 << 15)
     xor eax, eax
     call rtl8126_carrier_ocp
     cmp rax, 0xffff
     jae .bad
-    ; Completion is a readiness condition, not a reason to restart training.
+    test eax, 0x20                 ; current autonegotiation complete
+    jz .wake
     xor eax, eax
     ret
 .wake:
@@ -1916,7 +2071,31 @@ r26_lr_phy_read:
 r26_lr_ready:
     REALTEK_PHY_READY_BODY r26
 r26_lr_reset:
-    jmp r26_job_begin
+    jmp e5000b_carrier_recover_active
+; Live command-NIC link for NIC_LINK and netcheck link= (td-row5 11-21, the
+; rtl8168_link_live rule of ROOT120117): memory only, no hardware read, so every
+; reply may call it. 1 iff the terminal latch is clear, the NIC is up with open
+; rings, the transition machine is up (phase 1) and its latest raw PHYSTAT
+; sample, taken by r26_lr_tick on every TX and RX poll, has the link bit. A
+; down, settling, recovering, failed or closed NIC is 0.
+rtl8126_link_live:
+    xor eax, eax
+    cmp byte [rel rtl8126_terminal_latched], 0
+    jne .out
+    cmp byte [rel e5000b_hw_ok], 1
+    jne .out
+    cmp byte [rel e5000b_rings_ok], 1
+    jne .out
+    cmp qword [rel rtl8126_link_rearm_state], 1
+    jne .out
+    mov rdx, [rel rtl8126_link_rearm_state+REALTEK_LR_PHYS]
+    cmp rdx, 0xffff
+    jae .out
+    shr edx, 1
+    and edx, 1
+    mov eax, edx
+.out:
+    ret
 r26_lr_close:
     mov byte [rel e5000b_rings_ok], 0
     mov byte [rel e5000b_link_up], 0
@@ -1947,5 +2126,3 @@ rtl8126_link_rearm_counts:
     ret
 align 8
 rtl8126_link_rearm_state: times REALTEK_LR_SIZE db 0
-
-%include "dev/net/rtl8126_idle_reset.inc"

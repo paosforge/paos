@@ -199,7 +199,7 @@ hvw_retire_key:
 hvw_before_vmxoff:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_001600ca
     cmp  byte [rel hvw_bound], 1
     jne  .out
     mov  byte [rel hvw_slat_retired], 0
@@ -221,7 +221,7 @@ hvw_before_vmxoff:
 hvw_zero_span:
     ; Includes whole-control scrubs; never alter frozen S7 tables.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_001600e0
     sub  rsp, 40
     mov  [rsp + 16], rdi
     mov  [rsp + 24], rsi
@@ -595,3 +595,11 @@ hvw_slat_retired: resb 1
 hvw_under_pressure: resb 1
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_warm_lifecycle
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_001600ca:
+    mov esi, 0x001600CA
+    jmp vcb_fail_stop_detail
+vcb_pred_001600e0:
+    mov esi, 0x001600E0
+    jmp vcb_fail_stop_detail

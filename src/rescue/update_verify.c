@@ -146,9 +146,13 @@ int prc_verify_update_successor(const uint8_t expected_owner_key_id[32],
                 signed_manifest(key, successor_manifest, expected_owner_key_id);
     EVP_PKEY_free(key);
     if (!valid) return -1;
+    /* Successor strictly newer than the current manifest, the Manager's own
+     * floor rule (enforce_manifest_state_floor: manifest above journal). The
+     * owner's counter is shared across machines, so a successor may skip
+     * sequences; it never repeats or goes back (rc-root 11-21). */
     uint64_t previous_sequence = rd64(current_manifest + 8);
-    if (previous_sequence == UINT64_MAX ||
-        rd64(successor_manifest + 8) != previous_sequence + 1 ||
+    uint64_t successor_sequence = rd64(successor_manifest + 8);
+    if (successor_sequence <= previous_sequence ||
         current_manifest[ENTRY_OFF] != 1 ||
         current_manifest[ENTRY_OFF + ENTRY_SIZE] != 2) return -1;
     uint8_t inactive = active_entry == 1 ? 2 : 1;
@@ -169,7 +173,7 @@ int prc_verify_update_successor(const uint8_t expected_owner_key_id[32],
     plan->active_entry = active_entry;
     plan->inactive_entry = inactive;
     plan->candidate_size = (uint32_t)candidate_size;
-    plan->manifest_sequence = previous_sequence + 1;
+    plan->manifest_sequence = successor_sequence;
     plan->rollback_index = rd64(after + 8);
     memcpy(plan->candidate_sha256, candidate_sha256, 32);
     return 0;

@@ -675,8 +675,8 @@ ext_w_check_jsb:
     mov  [r12 + ext_ctx.j_first], ecx
     test ecx, ecx
     jz   .gate
-    lea  edx, [ecx + EXT_TXN_MAX + 2]
-    cmp  edx, eax
+    lea  rdx, [rcx + EXT_TXN_MAX + 2]    ; 64-bit: an s_first near 2^32 must not wrap past the bound
+    cmp  rdx, rax
     ja   .gate                           ; too small for one bounded transaction
     lea  rdi, [r12 + ext_ctx.jino]
     call ext_inode_size

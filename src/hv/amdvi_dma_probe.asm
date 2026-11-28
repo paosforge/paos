@@ -465,6 +465,8 @@ WDATA_BSS_DEFER WDATA_hv_amdvi_dma_probe
 
 ; Distinct bounded4B entry and private record. The original Identify entry,
 ; its record, and its strict overflow refusal above remain unchanged.
+; Diagnostic only: 1..15 identify the first failed original stage-1 check;
+; zero means preflight passed. Stores do not change flags or grant authority.
 amdvi_dma4_probe:
     push rbx
     push r12
@@ -480,27 +482,36 @@ amdvi_dma4_probe:
     mov qword [rel amd_dma4_page],0
     mov qword [rel amd_dma4_q0],0
     mov qword [rel amd_dma4_q1],0
+    mov byte [rel amd_dma4_preflight_reason],1 ; ownership
     cmp byte [rel amdvi_owned],1
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],2 ; enabled
     cmp byte [rel amdvi_enabled],1
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],3 ; guest state unused
     cmp byte [rel amdvi_guest_state],0
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],4 ; NVMe present
     cmp byte [rel nvme_present],1
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],5 ; live observation binding
     call amdvi_observation_binding
     test eax,eax
     jz .fail
+    mov byte [rel amd_dma4_preflight_reason],6 ; MMIO binding identity
     mov rax,[rel amdvi_mmio]
     cmp rax,[rel amdvi_obs_mmio]
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],7 ; event-log binding identity
     mov rax,[rel amdvi_evtlog]
     cmp rax,[rel amdvi_obs_log]
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],8 ; observation generation
     call amdvi_observation_generation
     test rax,rax
     jz .fail
     mov [rel amd_dma4_generation],rax
+    mov byte [rel amd_dma4_preflight_reason],9 ; live control bits
     mov rbx,[rel amdvi_mmio]
     mov eax,[rbx+AMDVI_R_CTRL]
     and eax,AMDVI_CTRL_EN|AMDVI_CTRL_EVTLOG|AMDVI_CTRL_CMDBUF
@@ -509,31 +520,38 @@ amdvi_dma4_probe:
 
     ; Bind to the controller the real NVMe admin seam actually uses, not the
     ; first NVMe-class inventory item. Reject non-native or reassigned DTEs.
+    mov byte [rel amd_dma4_preflight_reason],10 ; NVMe bus bound
     mov r14d,[rel nvme_busno]
     cmp r14d,255
     ja .fail
     shl r14d,8
+    mov byte [rel amd_dma4_preflight_reason],11 ; NVMe device bound
     mov eax,[rel nvme_devno]
     cmp eax,31
     ja .fail
     shl eax,3
     or r14d,eax
+    mov byte [rel amd_dma4_preflight_reason],12 ; NVMe function bound
     mov eax,[rel nvme_fn]
     cmp eax,7
     ja .fail
     or r14d,eax
     mov [rel amd_dma4_bdf],r14d
+    mov byte [rel amd_dma4_preflight_reason],13 ; device table present
     mov rdx,[rel amdvi_devtab]
     test rdx,rdx
     jz .fail
     mov eax,r14d
     shl eax,5
     add rdx,rax
+    mov byte [rel amd_dma4_preflight_reason],14 ; NVMe native DTE root
     mov rax,[rel amdvi_native_qw0]
     cmp [rdx],rax
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],15 ; NVMe native DTE domain
     cmp qword [rdx+8],AMDVI_DOM_NATIVE
     jne .fail
+    mov byte [rel amd_dma4_preflight_reason],0
     mov dword [rel amd_dma4_stage],2
 
     mov r13,[rel amdvi_pool]
@@ -752,6 +770,10 @@ cmd_verb_amd_dmaviol4:
     call vtd_out_str
     mov edi,[rel amd_dma4_stage]
     call vtd_out_dec
+    lea rdi,[rel str_amd_dma4_preflight_reason]
+    call vtd_out_str
+    movzx edi,byte [rel amd_dma4_preflight_reason]
+    call vtd_out_dec
     lea rdi,[rel str_amd_dma4_landed]
     call vtd_out_str
     movzx edi,byte [rel amd_dma4_landed]
@@ -850,6 +872,7 @@ str_amd_dma4_head: db " DMAVIOL4 nonce=",0
 str_amd_dma4_blocked: db " VERDICT=BLOCKED source=ivrs fault_delta=1 landed=0",13,10,0
 str_amd_dma4_failed: db " VERDICT=FAILED source=ivrs fault_delta=",0
 str_amd_dma4_stage: db " stage=",0
+str_amd_dma4_preflight_reason: db " preflight_reason=",0
 str_amd_dma4_landed: db " landed=",0
 str_amd_dma4_status: db " nvme_status=",0
 str_amd_dma4_q0: db " event_q0=0x",0
@@ -878,6 +901,7 @@ amd_dma4_stage: resd 1
 amd_dma4_landed: resb 1
 amd_dma4_blocked: resb 1
 amd_dma4_valid: resb 1
+amd_dma4_preflight_reason: resb 1
 amd_dma4_nonce: resb 64
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_amdvi_dma4_probe

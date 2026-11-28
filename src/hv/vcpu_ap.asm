@@ -187,6 +187,7 @@ vcpu_ap_gang_open:
     mov  [rel vcg_go], eax
     mov  [rel vcg_down], eax
     mov  [rel vcg_ack], eax
+    mov  [rel vca_armed], eax           ; S7 rendezvous: no stale GO match
     mov  [rel vcg_abort], eax
     mov  qword [rel vcg_token], 0
     lea  rdi, [rel vcg_rec]

@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE fs/vol_owner
 ;; LAYER 4
 ;; EXPORTS vol_owner_read_prepare, vol_owner_read_catalog, vol_owner_read_resolve, vol_owner_mount_bound, vol_owner_load, vol_owner_probe, vol_owner_adopt, vol_owner_release, vol_owner_reset, vol_owner_bind_mount, vol_owner_live_check, vol_owner_live_check_files, vol_owner_local_snapshot, vol_owner_local_adopt, vol_owner_local_cancel, vol_owner_device_dirty, vol_owner_status_text, vol_owner_state, vol_owner_last_error
@@ -1375,7 +1376,9 @@ vo_firmware:
     lea  r9, [rel vo_size]
     lea  rax, [rel vo_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 41, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 41, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .out
     cmp  qword [rel vo_size], VO_RECORD_SIZE
@@ -1402,7 +1405,9 @@ vo_firmware:
     mov  r9d, VO_RECORD_SIZE
     lea  rax, [rel vo_record]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 42, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 42, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     xor  eax, eax

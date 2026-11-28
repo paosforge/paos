@@ -208,6 +208,18 @@ avm_prepare_restricted:
     jne .bad
     cmp byte [rel avm_busy],0
     jne .bad
+    ; The public refusal class has no local/session authority. Only the
+    ; isolation-omitted entry can read it, and the shared floor below MUST
+    ; refuse before any RAM, instance, start, root or VM publication.
+    test r14d,1
+    jnz .local
+    mov rdi,r12
+    lea rsi,[rel avm_admission]
+    mov edx,384
+    call app_script_refusal_descriptor
+    cmp eax,1
+    je .descriptor_ready
+.local:
     call avm_local
     test eax,eax
     jz .bad
@@ -225,6 +237,7 @@ avm_prepare_restricted:
     call app_script_descriptor
     cmp eax,1
     jne .unlock_bad
+ .descriptor_ready:
     cmp qword [rel avm_admission],1
     jne .unlock_bad
     cmp r12,[rel avm_admission+8]

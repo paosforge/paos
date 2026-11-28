@@ -1,6 +1,6 @@
 ;; MODULE hv/vtd_guest
 ;; LAYER 5
-;; EXPORTS vtd_guest_group_detach, vtd_guest_group_retired, vtd_guest_group_attach, vtd_guest_group_live, vtd_guest_attach, vtd_guest_detach, vtd_guest_receipt
+;; EXPORTS vtd_guest_reset_ready, vtd_guest_reset_block, vtd_guest_group_detach, vtd_guest_group_retired, vtd_guest_group_attach, vtd_guest_group_live, vtd_guest_attach, vtd_guest_detach, vtd_guest_receipt
 ;; IMPORTS hv/vtd, bus/pci_bdf, core/dma
 ;; CAPS CAP_MMIO
 ;; OWNER rc-codex-av
@@ -318,6 +318,62 @@ vtdg_fault_note:
 .latch:
  mov byte [rel vtdg_fault_latched],1
 .out: ret
+
+; Reset-only exact requester. No table/RAM release and no compatibility map.
+; EDI BDF, RSI generation -> EAX0 supported/verified, else1.
+vtd_guest_reset_ready:
+    cmp edi,[rel vtdg_bdf]
+    jne .no
+    cmp rsi,[rel vtdg_generation]
+    jne .no
+    test rsi,rsi
+    jz .no
+    cmp byte [rel vtdg_state],VTDG_LIVE
+    jb .no
+    cmp byte [rel vtdg_state],VTDG_POISON
+    ja .no
+    cmp qword [rel vtdg_ctx],0
+    je .no
+    sub rsp,8
+    call vtdg_enforcing
+    add rsp,8
+    xor eax,1
+    ret
+.no:
+    mov eax,1
+    ret
+
+vtd_guest_reset_block:
+    sub rsp,8
+    call vtd_guest_reset_ready
+    test eax,eax
+    jnz .out
+    mov byte [rel vtdg_state],VTDG_POISON
+    call vtdg_block
+    mov edi,VTDG_DID
+    call vtdg_flush
+    test eax,eax
+    jz .no
+    call vtdg_enforcing
+    test eax,eax
+    jz .no
+    mov edi,[rel vtdg_bdf]
+    call vtd_hda_ctx_entry
+    test rax,rax
+    jz .no
+    cmp rax,[rel vtdg_ctx]
+    jne .no
+    cmp qword [rax],0
+    jne .no
+    cmp qword [rax+8],0
+    jne .no
+    xor eax,eax
+    jmp .out
+.no:
+    mov eax,1
+.out:
+    add rsp,8
+    ret
 
 vtdg_poison:
  sub rsp,8

@@ -5,7 +5,8 @@
 ;; CAPS
 ;; OWNER saga:security
 ; Spec073 full default. See gauntlet_v2/docs/cpu_boundary_full_default.md.
-; Intel CIP232/version6 and AMD checked200/version7; otherwise unchanged tails.
+; Intel CIP232/version6 and AMD checked200/version7; exact HP legacy version8
+; retains real full-default custody diagnostics. See cpu_hp_full_v8.md.
 ; CBO96: desired56/64/72 NEVER shrink for missing mechanisms. Executable8/16/24
 ; use enumerated MSRs and legal software instructions. Status0 can retain
 ; unavailable/unproven diagnostics32/40/48: it is NOT an efficacy certificate.
@@ -62,6 +63,15 @@ cpu_boundary_full_select:
     mov qword [r13+full_o],0
 %assign full_o full_o+8
 %endrep
+    ; Additive exact HP legacy controls under the full-default custody ABI.
+    ; Version8 is deliberately distinct from exclusive-only legacy version3.
+    cmp r15d,7
+    jne .version_bound
+    cmp qword [r12+160],8
+    jne .version_bound
+    mov r15d,8
+    mov r10d,8
+.version_bound:
     cmp [r12+r9],r10
     jne .bad_capture
     cmp dword [r12+CSS_REV_VALID],1
@@ -84,8 +94,8 @@ cpu_boundary_full_select:
     mov rdi,rsp
     mov rdx,r13
     mov ecx,96
-    cmp r15d,7
-    je .amd_validate
+    cmp r15d,6
+    jne .amd_validate
     mov qword [rsp+192],5
     mov esi,232
     call cpu_boundary_policy_select_intel
@@ -102,6 +112,12 @@ cpu_boundary_full_select:
     mov dword [rsp+156],0
 .amd_capture_ready:
     mov qword [rsp+160],2
+    cmp r15d,8
+    jne .amd_abi_ready
+    ; Reuse original checked-capture validation. Guarded3 was copied as
+    ; UNKNOWN2 above, NEVER exclusive1: the v3 custody refusal is retained.
+    mov qword [rsp+160],3
+.amd_abi_ready:
     mov esi,200
     call cpu_boundary_policy_select_amd
 .validated:
@@ -115,8 +131,8 @@ cpu_boundary_full_select:
     mov rbx,[r13+56]
     mov r8,[r13+64]
     mov r9,[r13+72]
-    cmp r15d,7
-    je .amd
+    cmp r15d,6
+    jne .amd
     ; Unavailable architecture/revision means no immunity assumptions.
     xor r10d,r10d
     cmp dword [r12+CSS_ARCH_VALID],1
@@ -165,8 +181,28 @@ cpu_boundary_full_select:
     or ecx,1
 .intel_fb_proof:
     bt r10,17
+    jc .intel_fb_available
+    ; The same architectural implicit FB_CLEAR predicate as the checked
+    ; selector. A valid checked MCU capture plus enumerated repair handles
+    ; active opt-outs without mistaking an unavailable ARCH value for zero.
+    cmp dword [r12+CSS_ARCH_VALID],1
+    jne .intel_mcu_needed
+    bt r10,5
+    jc .intel_mcu_needed
+    bt dword [r12+CSS_EDX7],28
     jnc .intel_mcu_needed
-    and r14d,~512                      ; explicit FB_CLEAR plus repair
+    bt dword [r12+CSS_EDX7],10
+    jnc .intel_mcu_needed
+.intel_fb_available:
+    ; A fresh enabled state or an enumerated repair must cover every active
+    ; MMIO opt-out. Never turn an unowned disable bit into clearing proof.
+    mov rax,[r12+CIS_MCU]
+    and eax,1|8
+    mov edx,ecx
+    not edx
+    test eax,edx
+    jnz .intel_mcu_needed
+    and r14d,~512                      ; proven FB_CLEAR plus fresh control
 .intel_mcu_needed:
     ; Repair is a stable host floor: entry clearing an opt-out cannot remove
     ; the exit operation from a fresh plan. Executor independently rechecks
@@ -189,6 +225,24 @@ cpu_boundary_full_select:
     mov rax,[r12+208]
     jmp .publish
 .amd:
+    cmp r15d,8
+    jne .amd_default
+    mov rdi,r12
+    call cpu_boundary_hp_scope
+    test eax,eax
+    jnz .bad_capture
+    ; Exact legacy variant only. Permanent LS_CFG10/DE_CFG1 replace the
+    ; unavailable architectural controls; native executor resamples scope
+    ; and enforces both readbacks. Family17 TSA is unaffected. v3 diagnostics
+    ; still contain64 when architectural custody is UNKNOWN/shared.
+    mov ebx,4
+    mov r8d,9
+    mov r9d,9
+    mov r11d,4
+    mov ecx,9
+    mov rax,[r12+176]
+    jmp .publish
+.amd_default:
     ; Default full obligations; no signature/patch match is needed to run.
     cmp dword [r12+112],2
     jne .amd_floor
@@ -216,28 +270,47 @@ cpu_boundary_full_select:
     and ebx,~4
     and r14d,~16
 .amd_tsa:
+    mov rdi,r12
+    call cpu_boundary_amd_tsa_patch_scope
+    test eax,eax
+    jnz .amd_tsa_leaf
+    and qword [r13+48],~4              ; still require actual memory VERW
+.amd_tsa_leaf:
     cmp dword [r12+136],1
     jne .amd_available
+    mov eax,[r12+CSS_SIG]
+    shr eax,20
+    and eax,255
+    mov edx,[r12+CSS_SIG]
+    shr edx,8
+    and edx,15
+    cmp edx,15
+    jne .amd_tsa_family
+    add edx,eax
+.amd_tsa_family:
+    mov r10d,6                        ; TSA_L1_NO and TSA_SQ_NO
+    cmp edx,0x1a
+    jb .amd_tsa_no_mask
+    or r10d,1<<7                      ; later families also need TSA_FILL_NO
+.amd_tsa_no_mask:
     mov eax,[r12+148]                  ; raw leaf21 ECX, not normalized fiction
-    and eax,6                         ; TSA_L1_NO and TSA_SQ_NO
-    cmp eax,6
+    and eax,r10d
+    cmp eax,r10d
     jne .amd_verw_proof
     and r8d,~4
     and r9d,~4
 .amd_verw_proof:
-    bt dword [r12+148],5               ; architectural VERW_CLEAR
+    bt dword [r12+140],5               ; architectural VERW_CLEAR is EAX
     jnc .amd_srso_proof
     and qword [r13+48],~4
 .amd_srso_proof:
-    test dword [r12+148],(1<<5)|6      ; VERW_CLEAR or both TSA_NO facts
-    jz .amd_available
     test dword [r12+140],(1<<28)|(1<<29)
     jz .amd_available
-    test dword [r12+148],1<<5
+    test dword [r12+140],1<<5
     jnz .amd_resolved
     mov eax,[r12+148]
-    and eax,6
-    cmp eax,6
+    and eax,r10d
+    cmp eax,r10d
     jne .amd_available
 .amd_resolved:
     and r14d,~32

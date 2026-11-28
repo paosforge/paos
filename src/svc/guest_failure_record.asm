@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/guest_failure_record
 ;; LAYER 5
 ;; EXPORTS guest_failure_save
-;; IMPORTS hv/driver_domain_failure, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id
+;; IMPORTS hv/driver_domain_failure, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ;; CONTEXT: bsp_only
@@ -110,7 +111,9 @@ guest_failure_save:
     mov r9d,640
     sub rsp,48                    ; aligned UEFI home space + fifth argument
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 94, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 94, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .unknown
@@ -219,7 +222,9 @@ guest_failure_read:
     sub rsp,40
     lea rax,[rel guest_failure_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 95, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 95, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 

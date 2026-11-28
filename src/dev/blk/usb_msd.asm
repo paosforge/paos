@@ -410,8 +410,8 @@ msd_walk_config:
     cmp  rbx, r14
     jae  .done
     movzx eax, byte [rbx]              ; bLength
-    test eax, eax
-    jz   .done
+    cmp  eax, 2
+    jb   .done                         ; shorter than its own header: its type byte may be past the blob
     lea  rdx, [rbx + rax]
     cmp  rdx, r14
     ja   .done                         ; a descriptor may not cross the blob

@@ -3,10 +3,12 @@
 %define HV_VCPU_BSP_INC 1
 %include "hv/vcpu_ap.inc"
 %include "hv/vcpu_ap_xstate.inc"
-%include "hv/vmx_cache.inc"
 %macro VCB_ENTRY_GUARD 0
     cmp  dword [rel vcb_handoff_active], 0
-    jne  vcb_entry_stop
+    je %%vcb_pred_00080009_ok
+    mov esi, 0x00080009
+    jmp vcb_entry_stop_detail
+%%vcb_pred_00080009_ok:
     mov  byte [rel vcg_root], 0
 %endmacro
 ; Caller has saved every guest GPR; no ordinary call before the inline DOWN.
@@ -23,11 +25,20 @@
     cmp  qword [rel vca_ready], 0
     je   %%single
     cmp  qword [rel vca_ready], 1
-    jne  vcb_fail_stop
+    je %%vcb_pred_0008001a_ok
+    mov esi, 0x0008001A
+    jmp vcb_fail_stop_detail
+%%vcb_pred_0008001a_ok:
     cmp  qword [rel vcb_xstate + VAX_SAVED], 1
-    jne  vcb_fail_stop
+    je %%vcb_pred_0008001c_ok
+    mov esi, 0x0008001C
+    jmp vcb_fail_stop_detail
+%%vcb_pred_0008001c_ok:
     cmp  qword [rel vcb_context_loaded], 1
-    jne  vcb_fail_stop
+    je %%vcb_pred_0008001e_ok
+    mov esi, 0x0008001E
+    jmp vcb_fail_stop_detail
+%%vcb_pred_0008001e_ok:
     mov  rax, cr2
     mov  [rel vcb_guest_cr2], rax
     mov  rax, dr6
@@ -50,6 +61,5 @@
 %%single:
     HV_BOUNDARY_HOST_XCR0
 %%done:
-    HV_VMX_CACHE_LAND
 %endmacro
 %endif

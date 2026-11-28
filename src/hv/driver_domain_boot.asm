@@ -5,6 +5,13 @@
 ;; CAPS extension
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
+
+%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%define PAOS_A1_SIGNED_ROUTE 1
+%endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+%define PAOS_A1_SIGNED_ROUTE 1
+%endif
 ; Normal verified Manager boots start the full built-in domain once. Hardware
 ; discovery uses the existing PCI iterator and tries up to eight unclaimed
 ; exact-class functions in BDF order. No candidate or overflow is a failure,
@@ -50,7 +57,7 @@ nd_boot_start:
 .profile_class:
     mov [rel nd_boot_class],edx
     mov dword [rel nd_boot_mode],0
-%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%ifdef PAOS_A1_SIGNED_ROUTE
     mov rdi,r12
     mov esi,[rel a1_service_guest]
     call a1_service_match
@@ -116,7 +123,15 @@ nd_boot_start:
     ; NDISO1 still captures only original ISO facts, immediately after their
     ; gate. Its write-once record names the first ISO refusal, even if another
     ; NIC later passes. It is never selection or assignment authority.
+    ; A1 C1: a CAPTURED selection carrying NICS ISOreason 8 was admitted under
+    ; the signed A1P1; the same page records that disclosure, marked admitted.
     mov esi,eax
+    test eax,eax
+    jnz .iso_reason
+    cmp dword [rel nd_boot_selection+28],8 ; ISO_SHARED_DMA
+    jne .iso_reason
+    mov esi,0x108                  ; NDISO_ADMITTED_8
+.iso_reason:
     mov edi,[rel nd_boot_bdf]
     lea rdx,[rel nd_acs_record]
     call ndiso_capture
@@ -295,7 +310,7 @@ nd_boot_pci_cb:
     or edi,esi
     or edi,edx
     mov ebx,edi
-%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%ifdef PAOS_A1_SIGNED_ROUTE
     cmp ebx,[rel a1_service_guest]
     jne .out                         ; no first-spare guess or control fallback
 %endif

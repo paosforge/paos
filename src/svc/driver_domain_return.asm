@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/driver_domain_return
 ;; LAYER 5
-;; EXPORTS driver_domain_return_prepare, driver_domain_return_prepare_contained, driver_domain_return_prepare_s5, driver_return_branch, driver_return_verb_admit, driver_return_uncertain, driver_return_bn_owned, driver_return_bootnext_armed, driver_return_saved, driver_return_reset_admit, driver_return_admit_reason, driver_return_admit_blocker, driver_return_armed, driver_return_cmos_prior, driver_return_disarm, driver_return_contained_identity
-;; IMPORTS boot/chainload, boot/serial, boot/boot_menu, hv/driver_domain_restart, svc/guest_restart_record, svc/guest_failure_record, hv/driver_domain_failure, hv/driver_domain_return, hv/driver_domain, hv/vmx, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id
+;; EXPORTS driver_return_bootwin_admit, driver_domain_return_commit_reset, driver_domain_return_prepare, driver_domain_return_prepare_contained, driver_domain_return_prepare_s5, driver_return_branch, driver_return_verb_admit, driver_return_uncertain, driver_return_bn_owned, driver_return_bootnext_armed, driver_return_saved, driver_return_reset_admit, driver_return_admit_reason, driver_return_admit_blocker, driver_return_armed, driver_return_cmos_prior, driver_return_disarm, driver_return_contained_identity
+;; IMPORTS core/diag, boot/chainload, boot/serial, boot/boot_menu, hv/driver_domain_restart, svc/guest_restart_record, svc/guest_failure_record, hv/driver_domain_failure, hv/driver_domain_return, hv/driver_domain, hv/vmx, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id
 ;; CAPS
 ;; OWNER rc-boot-claude
 ;; CONTEXT: bsp_only
@@ -33,6 +34,14 @@ driver_domain_return_prepare_s5:
 ; SEC110010/110015/110859: UDP post-ACK and confirmed OWNER desktop only.
 ; VM alone proves containment. This initial STOP never reuses a cached5.
 ; SEC110893 permits a separate deliberate desktop read-only proof, below.
+driver_domain_return_commit_reset:
+    cmp byte [rel driver_return_reset_planned],1
+    jne driver_domain_return_prepare_contained
+    mov byte [rel driver_return_reset_planned],0
+    call driver_return_cleanup
+    mov r11d,2
+    jmp driver_domain_return_prepare.body
+
 driver_domain_return_prepare_contained:
     call driver_return_cleanup
     mov r11d,1
@@ -75,7 +84,7 @@ driver_domain_return_prepare:
     cmp eax,5
     jne .out
     cmp r14d,1
-    jne .out                       ; generic callers map 5 to 3 plus verified undo
+    jb .out                       ; generic callers map 5 to 3 plus verified undo
     mov rax,[rel nd_return_sequence]
     sub rax,[rsp]
     cmp rax,1
@@ -184,7 +193,9 @@ driver_domain_return_prepare:
     mov r9d,256
     sub rsp,48                    ; aligned UEFI home space + fifth argument
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 89, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 89, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .unknown
@@ -208,6 +219,42 @@ driver_domain_return_prepare:
     call guest_failure_save
     call guest_restart_save
 .done:
+    cmp r14d,2
+    jne .ordinary_result
+    mov [rsp+8],r13d               ; original prepare result, before fallback
+    mov eax,[rel nd_state]
+    mov [rsp+12],eax               ; original domain state, not a release claim
+    lea eax,[r13-3]
+    cmp eax,1
+    ja .reset_record
+    call nd_return_reset_commit
+    mov r13d,eax
+.reset_record:
+    ; One persistent ring decision: ARG result/branch/admit reason/blocker;
+    ; A original domain state, B final outcome, C generation. It names a block
+    ; refusal as well as the successful forced edge. The normal reset flushes
+    ; this ring before NVMe and wipe; a block failure flushes before returning.
+    mov edi,9                      ; DIAG_K_DRIVER_RETURN
+    mov esi,[rsp+8]
+    movzx eax,byte [rel driver_return_branch]
+    shl eax,8
+    or esi,eax
+    movzx eax,byte [rel driver_return_admit_reason]
+    shl eax,16
+    or esi,eax
+    movzx eax,byte [rel driver_return_admit_blocker]
+    shl eax,24
+    or esi,eax
+    mov edx,[rsp+12]
+    mov ecx,r13d
+    mov r8,[rel nd_generation]
+    lea r9,[rel driver_return_reset_tag]
+    call diag_ring_append
+    lea eax,[r13-3]
+    cmp eax,1
+    ja .ordinary_result
+    call diag_persist_flush
+.ordinary_result:
     lea eax,[r13-3]
     cmp eax,1
     ja .result                     ; 0..2 ordinary reset, 5 contained reset; both retain one-shots
@@ -320,8 +367,33 @@ driver_return_contained_identity:
 ; Reset verbs (BOOT WIN/LINUX/override, UDP REBOOT): the verified cleanup retry,
 ; then the live-guest admit. EAX 0 admitted, 1 refused (reason 3/4).
 driver_return_verb_admit:
+    mov byte [rel driver_return_reset_planned],0
     call driver_return_cleanup
     jmp driver_return_reset_admit
+
+; BOOT WIN reserves the bounded reset-only path before its BootNext write and
+; ACK. The actual STOP belongs after the reply: retiring the NIC can remove the
+; caller's only endpoint. No STOP, PCI or IOMMU write occurs in this preflight.
+driver_return_bootwin_admit:
+    mov byte [rel driver_return_reset_planned],0
+    call driver_return_cleanup
+    pushfq
+    pop rax
+    test eax,0x200
+    jz .unsupported
+    call nd_return_reset_ready
+    test eax,eax
+    jnz .unsupported
+    mov byte [rel driver_return_admit_reason],0
+    mov byte [rel driver_return_admit_blocker],0
+    mov byte [rel driver_return_reset_planned],1
+    xor eax,eax
+    ret
+.unsupported:
+    mov byte [rel driver_return_admit_reason],3
+    mov byte [rel driver_return_admit_blocker],7 ; no reset-only block owner
+    mov eax,1
+    ret
 
 ; SEC109848 (1)(3): the one step that records a verified BootNext arm, called by a
 ; reset verb only after its BootNext storage gate returned 0 AND its verified
@@ -426,7 +498,9 @@ driver_return_cmos_undo:
     lea rax,[rel driver_return_bn_readback]
     mov [rsp+32],rax
     mov rax,[rel runtime_services]
+    RUNTIME_PROGRESS 90, 3 ; EFI before; scalar site only
     call [rax+0x48]                ; GetVariable(BootNext)
+    RUNTIME_PROGRESS 90, 4 ; EFI after; original status preserved
 %endmacro
 driver_return_bootnext_undo:
     push rbp
@@ -467,7 +541,9 @@ driver_return_bootnext_undo:
     xor r9d,r9d
     mov qword [rsp+32],0
     mov rax,[rel runtime_services]
+    RUNTIME_PROGRESS 91, 1 ; EFI before; scalar site only
     call [rax+0x58]                ; SetVariable(BootNext, size 0) deletes it
+    RUNTIME_PROGRESS 91, 2 ; EFI after; original status preserved
     DR_BOOTNEXT_READ               ; its status alone proves nothing
     mov rdx,DR_EFI_NOT_FOUND
     cmp rax,rdx
@@ -557,7 +633,9 @@ driver_return_read:
     sub rsp,40
     lea rax,[rel driver_return_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 92, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 92, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 
@@ -567,6 +645,7 @@ driver_return_guid: dd 0x7a965d12
 align 2
 driver_return_name: dw 'P','a','O','S','D','r','i','v','e','r','D','o','m','a','i','n','R','e','t','u','r','n',0
 driver_return_tag: db 'driver-domain-return',0
+driver_return_reset_tag: db "driver-return",0
 align 2
 driver_return_uncertain_line: db 'driver_return: cleanup_uncertain=1 one-shot boot target may still be set',13,10,0
 align 2
@@ -583,6 +662,7 @@ DR_EFI_NOT_FOUND equ 0x800000000000000E
 %macro WDATA_svc_driver_domain_return 0
 driver_return_once: db 0
 driver_return_saved: db 0
+driver_return_reset_planned: db 0
 driver_return_branch: db 0           ; validated refused record's +112, else zero
 driver_return_first: db 3             ; 0/1/2 only after a validated safe first attempt
 driver_return_admit_reason: db 0      ; last admit: 0 admitted, 3 stop refused, 4 stop unverified

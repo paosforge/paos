@@ -1,0 +1,2124 @@
+{
+  "schema": "paos.vcb-stop-sites.v1",
+  "parent": "9ab85c33e79d9505101a436a8e9a4f1a151107fb",
+  "sites": {
+    "0001006C": {
+      "file": "src/hv/cdp_bridge.asm",
+      "parent_line": 108,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0002008A": {
+      "file": "src/hv/guest_lapic.asm",
+      "parent_line": 138,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "000200A4": {
+      "file": "src/hv/guest_lapic.asm",
+      "parent_line": 164,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0003011B": {
+      "file": "src/hv/guest_surface.asm",
+      "parent_line": 283,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0004012E": {
+      "file": "src/hv/guestdisplay.asm",
+      "parent_line": 302,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00050050": {
+      "file": "src/hv/hv_ops.asm",
+      "parent_line": 80,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00060033": {
+      "file": "src/hv/slat_mmio.asm",
+      "parent_line": 51,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00070014": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 20,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "00070016": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 22,
+      "branch": "jne  vcb_entry_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "0007001A": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 26,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  rdi, [rel hv_vmx_boundary_frame]"
+    },
+    "0007001C": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 28,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rdi + HVB_ACTIVE], 1"
+    },
+    "0007001E": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 30,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rdi + HVB_FRONTIER], 1"
+    },
+    "00070020": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 32,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  dword [rdi + HVB_SVM], 2"
+    },
+    "00070022": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 34,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  dword [rdi + HVB_CUSTODY_KIND], 3"
+    },
+    "00070025": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 37,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "00070027": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 39,
+      "branch": "je   vcb_stop",
+      "predicate_context": "cmp  rax, -1"
+    },
+    "00070029": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 41,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  byte [rel vcg_root], 1"
+    },
+    "0007002B": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 43,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  byte [rel vcg_root + 1], 1"
+    },
+    "0007002D": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 45,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + VAP_CURRENT], 0"
+    },
+    "0007002F": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 47,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "00070031": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 49,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_go_desc], 1"
+    },
+    "00070034": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 52,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "test rdx, rdx"
+    },
+    "00070036": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 54,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  [rel vca_go_desc + 8], rdx"
+    },
+    "00070039": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 57,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  [rel vca_go_desc + 32], rdx"
+    },
+    "0007003C": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 60,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  ecx, [rel vcg_ack]"
+    },
+    "0007003E": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 62,
+      "branch": "jz   vcb_stop                       ; no generation reuse on wrap",
+      "predicate_context": "inc  ecx"
+    },
+    "0007004D": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 77,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0007004F": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 79,
+      "branch": "jne  vcb_entry_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "00070053": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 83,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  byte [rel vcg_root], 1"
+    },
+    "00070055": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 85,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  byte [rel vcg_root + 1], 1"
+    },
+    "00070058": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 88,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "test eax, eax"
+    },
+    "0007005A": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 90,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  eax, [rel vcg_ack]"
+    },
+    "0007005C": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 92,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + VAP_CURRENT], 0"
+    },
+    "0007005E": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 94,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "00070061": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 97,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "test rdx, rdx"
+    },
+    "00070063": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 99,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rdx + HVB_ACTIVE], 0"
+    },
+    "00070065": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 101,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  qword [rdx + HVB_FRONTIER], 0"
+    },
+    "00070069": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 105,
+      "branch": "ja   vcb_stop",
+      "predicate_context": "cmp  dword [rel vca_status], 2"
+    },
+    "0007006C": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 108,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  eax, [rel vca_deferred]"
+    },
+    "00070070": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 112,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  dword [rel vca_deferred], 0"
+    },
+    "00070073": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 115,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  rax, [rel vca_go_desc + 24]"
+    },
+    "00070076": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 118,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "00070078": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 120,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  [rel vca_go_desc + 8], rax"
+    },
+    "0007007B": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 123,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  [rel vca_go_desc + 16], rax"
+    },
+    "0007007F": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 127,
+      "branch": "jc   vcb_stop",
+      "predicate_context": "vmptrst [rsp]"
+    },
+    "00070080": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 128,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "jc  vcb_pred_0007007f"
+    },
+    "00070083": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 131,
+      "branch": "jne  vcb_stop",
+      "predicate_context": "cmp  rax, [rel hv_launch_vmcs_pa]"
+    },
+    "00070085": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 133,
+      "branch": "je   vcb_stop",
+      "predicate_context": "cmp  rax, [rel vca_vmx + VAP_CS]"
+    },
+    "000700A9": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 169,
+      "branch": "jmp  vcb_stop",
+      "predicate_context": "call vcb_retire                     ; restore even on failed acquisition"
+    },
+    "000700DB": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 219,
+      "branch": "jc   vcb_stop",
+      "predicate_context": "vmptrld [rel vcb_owner_vmcs]"
+    },
+    "000700DC": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 220,
+      "branch": "jz   vcb_stop",
+      "predicate_context": "jc  vcb_pred_000700db"
+    },
+    "000700DE": {
+      "file": "src/hv/vcpu_bsp.asm",
+      "parent_line": 222,
+      "branch": "jnz  vcb_stop",
+      "predicate_context": "test r10d, r10d"
+    },
+    "00080009": {
+      "file": "src/hv/vcpu_bsp.inc",
+      "parent_line": 9,
+      "branch": "jne  vcb_entry_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "0008001A": {
+      "file": "src/hv/vcpu_bsp.inc",
+      "parent_line": 26,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0008001C": {
+      "file": "src/hv/vcpu_bsp.inc",
+      "parent_line": 28,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 1"
+    },
+    "0008001E": {
+      "file": "src/hv/vcpu_bsp.inc",
+      "parent_line": 30,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 1"
+    },
+    "00090012": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 18,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "00090014": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 20,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "00090016": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 22,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 0"
+    },
+    "00090018": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 24,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "0009001D": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 29,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "00090020": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 32,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  byte [rel gsn_resume_live], 0"
+    },
+    "00090022": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 34,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  byte [rel gsn_capture_req], 0"
+    },
+    "00090025": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 37,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmptrst [rsp]"
+    },
+    "00090026": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 38,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_00090025"
+    },
+    "0009002A": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 42,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel hv_launch_vmcs_pa]"
+    },
+    "0009002F": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 47,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "00090030": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 48,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_0009002f"
+    },
+    "00090033": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 51,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, (1 << 2) | (1 << 18) | (1 << 19)"
+    },
+    "00090036": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 54,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "00090037": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 55,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_00090036"
+    },
+    "0009003A": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 58,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, (1 << 2) | (1 << 14)"
+    },
+    "0009003D": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 61,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "0009003E": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 62,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_0009003d"
+    },
+    "00090043": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 67,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, rdx"
+    },
+    "00090046": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 70,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "00090047": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 71,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_00090046"
+    },
+    "00090049": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 73,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "0009004C": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 76,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, 0x400"
+    },
+    "00090050": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 80,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "or   eax, edx"
+    },
+    "00090063": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 99,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "00090066": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 102,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [rel vcb_xstate + VAX_ALLOWED], rax"
+    },
+    "0009006C": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 108,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "00090078": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 120,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0009007A": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 122,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "0009007C": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 124,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 1"
+    },
+    "0009007E": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 126,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "00090082": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 130,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "0009008D": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 141,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0009008F": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 143,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "00090091": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 145,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 1"
+    },
+    "00090093": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 147,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "000900AC": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 172,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000900AE": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 174,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "000900B0": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 176,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 1"
+    },
+    "000900BC": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 188,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000900BE": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 190,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "000900C2": {
+      "file": "src/hv/vcpu_bsp_context.asm",
+      "parent_line": 194,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 1"
+    },
+    "000A0018": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 24,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000A001B": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 27,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [rel hv_ops_active], r11"
+    },
+    "000A001E": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 30,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r11 + HVOPS_CAN_INJECT], rax"
+    },
+    "000A0021": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 33,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r11 + HVOPS_INJECT], rax"
+    },
+    "000A0024": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 36,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r11 + HVOPS_GUEST_CR3], rax"
+    },
+    "000A0027": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 39,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r11 + HVOPS_GUEST_READ], rax"
+    },
+    "000A002A": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 42,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r11 + HVOPS_GUEST_WRITE], rax"
+    },
+    "000A003D": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 61,
+      "branch": "je   vcb_fail_stop                 ; AP consumes host external IRQs locally",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000A00A2": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 162,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000A024B": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 587,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000A024C": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 588,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000a024b"
+    },
+    "000A0253": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 595,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel hv_vmwrite_fails], 0"
+    },
+    "000A025E": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 606,
+      "branch": "jb   vcb_fail_stop",
+      "predicate_context": "cmp  rdi, 1"
+    },
+    "000A0260": {
+      "file": "src/hv/vcpu_bsp_dispatch.asm",
+      "parent_line": 608,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  rdi, 15"
+    },
+    "000B0018": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 24,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  byte [rel glapic_on], 1"
+    },
+    "000B001A": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 26,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel glapic_vcpus], 2"
+    },
+    "000B001E": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 30,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000B0022": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 34,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  eax, 4"
+    },
+    "000B0030": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 48,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test ebx, ebx"
+    },
+    "000B0032": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 50,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test r12d, r12d"
+    },
+    "000B0036": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 54,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  rax, 1                        ; active0 or root-emulated HLT1"
+    },
+    "000B003D": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 61,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, 3"
+    },
+    "000B0046": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 70,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  r13d, 255"
+    },
+    "000B004A": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 74,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, 3                        ; never force active/running into SIPI"
+    },
+    "000B006F": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 111,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  rax, 1"
+    },
+    "000B007F": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 127,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000B0092": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 146,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, 1"
+    },
+    "000B009C": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 156,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 0x200"
+    },
+    "000B009E": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 158,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  r10b, 2"
+    },
+    "000B00A2": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 162,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test eax, (1 << 1) | (1 << 3)"
+    },
+    "000B00A6": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 166,
+      "branch": "jb   vcb_fail_stop",
+      "predicate_context": "cmp  r10b, 16"
+    },
+    "000B00AA": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 170,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test eax, 1 << 9"
+    },
+    "000B00AE": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 174,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test eax, 3"
+    },
+    "000B00BC": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 188,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000B00BE": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 190,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 1"
+    },
+    "000B00C0": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 192,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  word [rel vcg_root], 0x101"
+    },
+    "000B00C2": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 194,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcg_abort], 0"
+    },
+    "000B00C4": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 196,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 56], 0"
+    },
+    "000B00C6": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 198,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "000B00C9": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 201,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000B00CB": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 203,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rax + HVB_ACTIVE], 0"
+    },
+    "000B00CD": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 205,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rax + HVB_FRONTIER], 0"
+    },
+    "000B00D0": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 208,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test edx, edx"
+    },
+    "000B00D2": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 210,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  edx, [rel vcg_down]"
+    },
+    "000B00D4": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 212,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  edx, [rel vcg_ack]"
+    },
+    "000B00D6": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 214,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rdx, [rel vca_go_desc + 24]"
+    },
+    "000B00D9": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 217,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rdx, rdx"
+    },
+    "000B00DB": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 219,
+      "branch": "je   vcb_fail_stop",
+      "predicate_context": "cmp  rdx, -1"
+    },
+    "000B00DD": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 221,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rdx, [rel vcg_token]"
+    },
+    "000B00DF": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 223,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rdx, [rel vca_go_desc + 16]"
+    },
+    "000B00E2": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 226,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000B00E4": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 228,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vca_go_desc + 8]"
+    },
+    "000B00E7": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 231,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmptrst [rsp]"
+    },
+    "000B00E8": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 232,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000b00e7"
+    },
+    "000B00EC": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 236,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vca_vmx + 16]"
+    },
+    "000B00F7": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 247,
+      "branch": "je   vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_reset], -1"
+    },
+    "000B0127": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 295,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rdi, rdi"
+    },
+    "000B0129": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 297,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_CAPACITY], 65536"
+    },
+    "000B013A": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 314,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000B013B": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 315,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000b013a"
+    },
+    "000B0141": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 321,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000B0142": {
+      "file": "src/hv/vcpu_bsp_lifecycle.asm",
+      "parent_line": 322,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000b0141"
+    },
+    "000C001F": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 31,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000C0021": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 33,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 1"
+    },
+    "000C0023": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 35,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test rdi, ~0xF17"
+    },
+    "000C002D": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 45,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C002E": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 46,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c002d"
+    },
+    "000C0035": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 53,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C0036": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 54,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0035"
+    },
+    "000C0040": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 64,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread r15, rdi"
+    },
+    "000C0041": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 65,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0040"
+    },
+    "000C0046": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 70,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C0047": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 71,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0046"
+    },
+    "000C0058": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 88,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rsi, rdi"
+    },
+    "000C0059": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 89,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0058"
+    },
+    "000C006F": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 111,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C0070": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 112,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c006f"
+    },
+    "000C0082": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 130,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rdx, rdi"
+    },
+    "000C0083": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 131,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0082"
+    },
+    "000C0092": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 146,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C0093": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 147,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0092"
+    },
+    "000C009A": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 154,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C009B": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 155,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c009a"
+    },
+    "000C00C0": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 192,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000C00C2": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 194,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 1"
+    },
+    "000C00C4": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 196,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test rdi, ~0xF3F                  ; only MOV type/GPR/CR bits are admitted"
+    },
+    "000C00CD": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 205,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  ebx, 4"
+    },
+    "000C00CF": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 207,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test r12d, 0x30                  ; CR4 read never traps with this mask"
+    },
+    "000C00D5": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 213,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test eax, eax"
+    },
+    "000C00D9": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 217,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test r12d, 0x20                  ; no CLTS/LMSW for CR8"
+    },
+    "000C00DC": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 220,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C00DD": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 221,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c00dc"
+    },
+    "000C00E3": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 227,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C00E4": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 228,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c00e3"
+    },
+    "000C00F6": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 246,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rsi, rdi"
+    },
+    "000C00F7": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 247,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c00f6"
+    },
+    "000C0103": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 259,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000C010B": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 267,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000C0117": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 279,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C0118": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 280,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0117"
+    },
+    "000C011E": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 286,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C011F": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 287,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c011e"
+    },
+    "000C0121": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 289,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, VCB_CR4_DENIED"
+    },
+    "000C0124": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 292,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C0125": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 293,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0124"
+    },
+    "000C0127": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 295,
+      "branch": "jnz  vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000C012A": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 298,
+      "branch": "jmp  vcb_fail_stop               ; no denied bit -> impossible with this mask",
+      "predicate_context": "jnz  .gp                         ; an unadvertised feature was requested"
+    },
+    "000C01EE": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 494,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  edx, 1"
+    },
+    "000C01F0": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 496,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000C01F2": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 498,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 1"
+    },
+    "000C021C": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 540,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C021D": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 541,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c021c"
+    },
+    "000C0221": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 545,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rdx, rdi"
+    },
+    "000C0222": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 546,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0221"
+    },
+    "000C022E": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 558,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  [r14], rax                    ; ID32 and reserved32 must be exact"
+    },
+    "000C025B": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 603,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C025C": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 604,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c025b"
+    },
+    "000C0260": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 608,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rdx, rdi"
+    },
+    "000C0261": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 609,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0260"
+    },
+    "000C026F": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 623,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C0270": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 624,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c026f"
+    },
+    "000C027B": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 635,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000C0285": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 645,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000C0290": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 656,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "000C0294": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 660,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "000C0295": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 661,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0294"
+    },
+    "000C02AF": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 687,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000C02B1": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 689,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 1"
+    },
+    "000C02B6": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 694,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C02B7": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 695,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c02b6"
+    },
+    "000C02BC": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 700,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "000C02BD": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 701,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c02bc"
+    },
+    "000C02C8": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 712,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rdx, 1"
+    },
+    "000C02CA": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 714,
+      "branch": "jc   vcb_fail_stop                 ; PKRU is never admitted",
+      "predicate_context": "bt   rdx, 9"
+    },
+    "000C02E4": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 740,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  edi, 1"
+    },
+    "000C02E7": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 743,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000C02F5": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 757,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  edi, 1"
+    },
+    "000C02F8": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 760,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "000C0302": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 770,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000C0305": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 773,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  r8d, 1"
+    },
+    "000C0308": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 776,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rcx, rax"
+    },
+    "000C0309": {
+      "file": "src/hv/vcpu_bsp_state.asm",
+      "parent_line": 777,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000c0308"
+    },
+    "000D0071": {
+      "file": "src/hv/vcpu_observe.asm",
+      "parent_line": 113,
+      "branch": "jmp vcb_fail_stop                    ; BSP-only LAPIC handoff owns retirement",
+      "predicate_context": ".stop:"
+    },
+    "000E0014": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 20,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "000E0016": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 22,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_native_restore], 0"
+    },
+    "000E0018": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 24,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_base], 0"
+    },
+    "000E001A": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 26,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 0"
+    },
+    "000E001C": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 28,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "000E001E": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 30,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "000E0032": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 50,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vsr_enabled], 0"
+    },
+    "000E0034": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 52,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vsm_base], 0"
+    },
+    "000E009F": {
+      "file": "src/hv/vcpu_start_admit.asm",
+      "parent_line": 159,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "000F0016": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 22,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "000F0018": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 24,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_native_restore], 1"
+    },
+    "000F001A": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 26,
+      "branch": "ja   vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 1"
+    },
+    "000F001E": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 30,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "000F0020": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 32,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 0"
+    },
+    "000F0025": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 37,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rbx, rbx"
+    },
+    "000F0027": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 39,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rbx, [rel hv_vmx_boundary_frame]"
+    },
+    "000F0029": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 41,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_ACTIVE], 0"
+    },
+    "000F002B": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 43,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_FRONTIER], 0"
+    },
+    "000F002D": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 45,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "000F002F": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 47,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "000F0031": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 49,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 0"
+    },
+    "000F0033": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 51,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "000F0035": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 53,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 56], 0"
+    },
+    "000F0037": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 55,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  word [rel vcg_root], 0x101"
+    },
+    "000F0039": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 57,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcg_abort], 0"
+    },
+    "000F003C": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 60,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, [rel vcg_ack]"
+    },
+    "000F003E": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 62,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, [rel vcg_down]"
+    },
+    "000F0043": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 67,
+      "branch": "je   vcb_fail_stop",
+      "predicate_context": "cmp  rax, -1"
+    },
+    "000F0045": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 69,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rbx + HVB_CUSTODY_KIND], 3"
+    },
+    "000F0049": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 73,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vcg_token]"
+    },
+    "000F0050": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 80,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 48], 0"
+    },
+    "000F0056": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 86,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_LEASE], 0"
+    },
+    "000F0058": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 88,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 48], 0"
+    },
+    "000F005A": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 90,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 56], 0"
+    },
+    "000F005C": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 92,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "000F0061": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 97,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  byte [rel hv_linux_vmx_live], 0"
+    },
+    "000F0063": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 99,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 0"
+    },
+    "000F0067": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 103,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmptrst [rsp]"
+    },
+    "000F0068": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 104,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000f0067"
+    },
+    "000F006B": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 107,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel hv_launch_vmcs_pa]"
+    },
+    "000F006D": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 109,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmclear [rel vca_vmx + 16]"
+    },
+    "000F006E": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 110,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_000f006d"
+    },
+    "000F0087": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 135,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_native_restore], 1"
+    },
+    "000F0089": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 137,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "000F008B": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 139,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_base], 0"
+    },
+    "000F008D": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 141,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 0"
+    },
+    "000F008F": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 143,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  byte [rel hv_linux_vmx_live], 0"
+    },
+    "000F0091": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 145,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 48], 0"
+    },
+    "000F0093": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 147,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_vmx + 56], 0"
+    },
+    "000F0095": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 149,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 0"
+    },
+    "000F0097": {
+      "file": "src/hv/vcpu_start_close.asm",
+      "parent_line": 151,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "00100018": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 24,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0010001C": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 28,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_base], 0"
+    },
+    "0010001E": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 30,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 0"
+    },
+    "00100020": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 32,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcg_ap], -1"
+    },
+    "00100022": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 34,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcg_token], 0"
+    },
+    "00100024": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 36,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "00100026": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 38,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_context_loaded], 0"
+    },
+    "00100028": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 40,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vcb_xstate + VAX_SAVED], 0"
+    },
+    "0010002A": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 42,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_xstate + VAX_SAVED], 0"
+    },
+    "00100030": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 48,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_ACTIVE], 0"
+    },
+    "00100032": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 50,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_FRONTIER], 0"
+    },
+    "00100034": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 52,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rbx + HVB_LEASE], 0"
+    },
+    "0010006B": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 107,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rbx + HVB_CUSTODY_KIND], 3"
+    },
+    "00100077": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 119,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00100079": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 121,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_initialized], 1"
+    },
+    "0010007B": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 123,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "0010007E": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 126,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "test rax, rax"
+    },
+    "00100080": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 128,
+      "branch": "je   vcb_fail_stop",
+      "predicate_context": "cmp  rax, -1"
+    },
+    "00100082": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 130,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vcg_token]"
+    },
+    "00100084": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 132,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vcs_epoch]"
+    },
+    "00100086": {
+      "file": "src/hv/vcpu_start_prepare.asm",
+      "parent_line": 134,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  rax, [rel vst_manifest]"
+    },
+    "00110093": {
+      "file": "src/hv/vcpu_start_vmcs.asm",
+      "parent_line": 147,
+      "branch": "jc   vcb_entry_stop",
+      "predicate_context": "vmclear [rel vca_vmx + 16]"
+    },
+    "00110094": {
+      "file": "src/hv/vcpu_start_vmcs.asm",
+      "parent_line": 148,
+      "branch": "jz   vcb_entry_stop",
+      "predicate_context": "jc  vcb_pred_00110093"
+    },
+    "00110096": {
+      "file": "src/hv/vcpu_start_vmcs.asm",
+      "parent_line": 150,
+      "branch": "jc   vcb_entry_stop",
+      "predicate_context": "vmptrld [rel vca_vmx + 16]"
+    },
+    "00110097": {
+      "file": "src/hv/vcpu_start_vmcs.asm",
+      "parent_line": 151,
+      "branch": "jz   vcb_entry_stop",
+      "predicate_context": "jc  vcb_pred_00110096"
+    },
+    "0012002D": {
+      "file": "src/hv/vcpu_status.asm",
+      "parent_line": 45,
+      "branch": "jmp vcb_fail_stop",
+      "predicate_context": ".stop:"
+    },
+    "00120043": {
+      "file": "src/hv/vcpu_status.asm",
+      "parent_line": 67,
+      "branch": "jmp vcb_fail_stop",
+      "predicate_context": ".stop:"
+    },
+    "00130333": {
+      "file": "src/hv/vm_profile.asm",
+      "parent_line": 819,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00130348": {
+      "file": "src/hv/vm_profile.asm",
+      "parent_line": 840,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00130384": {
+      "file": "src/hv/vm_profile.asm",
+      "parent_line": 900,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "001401F2": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 498,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00140705": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 1797,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0014076C": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 1900,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0014081B": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 2075,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00140A34": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 2612,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00140C79": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 3193,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "0014107A": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 4218,
+      "branch": "jne  vcb_fail_stop                       ; a START never inherits a live pair",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "00141199": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 4505,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vst_native_restore], 1"
+    },
+    "00141EE3": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 7907,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "00141F09": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 7945,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "00142111": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 8465,
+      "branch": "jne  vcb_fail_stop                     ; AP handles its own external IRQ locally",
+      "predicate_context": "cmp  dword [rel vcb_handoff_active], 0"
+    },
+    "00142120": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 8480,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "00142142": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 8514,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "001421D5": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 8661,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0014239C": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9116,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "0014239F": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9119,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "001423A0": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9120,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_0014239f"
+    },
+    "001423AA": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9130,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "001423B1": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9137,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmwrite rdi, rsi"
+    },
+    "001423B2": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9138,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_001423b1"
+    },
+    "001423BD": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9149,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "001423C0": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9152,
+      "branch": "jc   vcb_fail_stop",
+      "predicate_context": "vmread rax, rdi"
+    },
+    "001423C1": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9153,
+      "branch": "jz   vcb_fail_stop",
+      "predicate_context": "jc  vcb_pred_001423c0"
+    },
+    "001423C9": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9161,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "0014241A": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9242,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 1"
+    },
+    "001426A6": {
+      "file": "src/hv/vmx.asm",
+      "parent_line": 9894,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  eax, 1"
+    },
+    "001522C7": {
+      "file": "src/hv/vtd.asm",
+      "parent_line": 8903,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "001522DF": {
+      "file": "src/hv/vtd.asm",
+      "parent_line": 8927,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "001523F6": {
+      "file": "src/hv/vtd.asm",
+      "parent_line": 9206,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "001600CA": {
+      "file": "src/hv/warm_lifecycle.asm",
+      "parent_line": 202,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    },
+    "001600E0": {
+      "file": "src/hv/warm_lifecycle.asm",
+      "parent_line": 224,
+      "branch": "jne  vcb_fail_stop",
+      "predicate_context": "cmp  qword [rel vca_ready], 0"
+    }
+  }
+}

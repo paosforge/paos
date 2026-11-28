@@ -1,13 +1,14 @@
 ;; MODULE hv/amdvi_guest
 ;; LAYER 5
-;; EXPORTS amdvi_guest_group_detach, amdvi_guest_group_retired, amdvi_guest_group_attach, amdvi_guest_group_live, amdvi_guest_attach, amdvi_guest_detach, amdvi_guest_receipt, amdvi_guest_tree_ok
+;; EXPORTS amdvi_guest_reset_ready, amdvi_guest_reset_block, amdvi_nic_scope, amdvi_guest_ivmd_reserve, amdvi_guest_group_detach, amdvi_guest_group_retired, amdvi_guest_group_attach, amdvi_guest_group_live, amdvi_guest_attach, amdvi_guest_detach, amdvi_guest_receipt, amdvi_guest_tree_ok
 ;; IMPORTS hv/amdvi, hv/amdvi_hda, hv/vtd, core/dma
 ;; CAPS CAP_MMIO
 ;; OWNER rc-codex-av
 ; Serialized VM owner only. Caller owns reset/quiesce and external group/ACS
 ; authority; IVRS singleton is not a claim about PCI peer isolation.
-; DID4 maps guest GPA to contiguous owner-supplied host RAM, never identity
-; host memory. Six compat-carved pages: PML4, PDPT, four PDs (2MiB leaves).
+; DID4 normally maps GPA to owner-supplied RAM with six carved table pages.
+; The bounded NIC IVMD route adds one PT for exact reserved firmware pages;
+; those IOVAs are reserved in Linux and never map firmware into CPU SLAT.
 ; No MSI aperture. QW2=1: IV=1, IntCtl=abort, IntTabLen=0.
 AMDVI_DOM_GUEST equ 4
 AMDVI_GUEST_LIVE equ 1
@@ -22,6 +23,14 @@ amdvi_guest_reset:
     mov qword [rel amdvi_guest_host], 0
     mov dword [rel amdvi_guest_bdf], 0
     mov byte [rel amdvi_guest_state], 0
+    mov dword [rel amdvi_guest_table_pages],6
+    mov qword [rel amdvi_guest_ivmd_window],0
+    mov qword [rel amdvi_guest_ivmd_ready_entry],0
+    mov qword [rel amdvi_guest_ivmd_ready_count_ptr],0
+    mov byte [rel amdvi_guest_ivmd_ready_count],0
+    mov qword [rel amdvi_guest_ivmd_ready_window],0
+    mov qword [rel amdvi_guest_ivmd_ready_gen],0
+    mov dword [rel amdvi_guest_ivmd_ready_bdf],0
     ret
 
 ; RDI,RSI span; EAX1 if it intersects pinned guest RAM (including poison).
@@ -101,6 +110,23 @@ amdvi_guest_ram_ok:
     mov rax,[rel amdvi_mmio]
     call .overlap
     jc .no
+    ; Firmware-owned physical pages cannot also be guest-owned RAM.
+    cmp dword [rel amdvi_ivmd_n],AMDVI_IVMD_MAX
+    ja .no
+    xor ebx,ebx
+.ivmd:
+    cmp ebx,[rel amdvi_ivmd_n]
+    jae .yes
+    imul eax,ebx,24
+    lea rcx,[rel amdvi_ivmd]
+    add rcx,rax
+    inc ebx
+    mov rax,[rcx+8]
+    mov rdx,[rcx+16]
+    call .overlap
+    jc .no
+    jmp .ivmd
+.yes:
     mov eax,1
     jmp .out
 .overlap:
@@ -121,8 +147,42 @@ amdvi_guest_ram_ok:
     pop rbx
     ret
 
-; Expected qword at flat index ECX in our six-page tree. RAX result.
+; Expected qword at flat index ECX in the private six/seven-page tree.
+%include "hv/amdvi_ivmd_guest.inc"
+
 amdvi_guest_expected:
+    cmp ecx,3072
+    jae amdvi_guest_ivmd_expected
+    mov rdx,[rel amdvi_guest_ivmd_window]
+    test rdx,rdx
+    jz amdvi_guest_expected_base
+    cmp ecx,512
+    jb amdvi_guest_expected_base
+    cmp ecx,1024
+    jae .split_pd
+    ; The reservation may lie above a small guest's ordinary RAM.
+    shr rdx,30
+    add edx,512
+    cmp ecx,edx
+    jne amdvi_guest_expected_base
+    sub edx,512
+    shl rdx,12
+    mov rax,[rel amdvi_guest_pages]
+    lea rax,[rax+rdx+8192]
+    mov rdx,AMDVI_PDE_RW | (2<<9)
+    or rax,rdx
+    ret
+.split_pd:
+    shr rdx,21
+    add edx,1024
+    cmp ecx,edx
+    jne amdvi_guest_expected_base
+    mov rax,[rel amdvi_guest_pages]
+    add rax,6*4096
+    mov rdx,AMDVI_PDE_RW | (1<<9)
+    or rax,rdx
+    ret
+amdvi_guest_expected_base:
     xor eax,eax
     test ecx,ecx
     jnz .pdpt
@@ -217,6 +277,68 @@ amdvi_guest_flush:
     pop rbx
     ret
 
+; Reset-only exact requester. Keep the original pages, RAM and identity.
+; EDI BDF, RSI generation -> EAX0 supported/verified, else1.
+amdvi_guest_reset_ready:
+    cmp edi,[rel amdvi_guest_bdf]
+    jne .no
+    cmp rsi,[rel amdvi_guest_generation]
+    jne .no
+    test rsi,rsi
+    jz .no
+    cmp byte [rel amdvi_guest_state],AMDVI_GUEST_LIVE
+    jb .no
+    cmp byte [rel amdvi_guest_state],AMDVI_GUEST_POISON
+    ja .no
+    cmp qword [rel amdvi_devtab],0
+    je .no
+    ; Pre-ACK readiness must not consume the event log or write its MMIO head.
+    ; The committing block below performs the full event/enforcement check.
+    cmp dword [rel amdvi_events],0
+    jne .no
+    sub rsp,8
+    call amdvi_enforcing_regs
+    add rsp,8
+    xor eax,1
+    ret
+.no:
+    mov eax,1
+    ret
+
+amdvi_guest_reset_block:
+    sub rsp,8
+    call amdvi_guest_reset_ready
+    test eax,eax
+    jnz .out
+    mov byte [rel amdvi_guest_state],AMDVI_GUEST_POISON
+    mov esi,AMDVI_DTE_BLOCKED
+    xor ecx,ecx
+    call amdvi_guest_dte_set
+    call amdvi_guest_flush
+    test eax,eax
+    jz .no
+    call amdvi_hda_enforcing
+    test eax,eax
+    jz .no
+    mov eax,[rel amdvi_guest_bdf]
+    shl eax,5
+    add rax,[rel amdvi_devtab]
+    cmp qword [rax],AMDVI_DTE_BLOCKED
+    jne .no
+    cmp qword [rax+8],0
+    jne .no
+    cmp qword [rax+16],1
+    jne .no
+    cmp qword [rax+24],0
+    jne .no
+    xor eax,eax
+    jmp .out
+.no:
+    mov eax,1
+.out:
+    add rsp,8
+    ret
+
 amdvi_guest_poison:
     sub rsp,8
     mov byte [rel amdvi_guest_state],AMDVI_GUEST_POISON
@@ -243,6 +365,9 @@ amdvi_guest_attach:
     mov r13,rsi
     mov r14,rdx
     mov r15,rcx
+    sub rsp,16
+    mov qword [rsp],0
+    mov qword [rsp+8],AMDVI_DOM_COMPAT
     call amdvg_held
     test eax,eax
     jnz .no
@@ -266,9 +391,34 @@ amdvi_guest_attach:
     cmp eax,1
     ja .no
     mov edi,r12d
-    call amdvi_hda_scope
+    call amdvi_nic_scope
     test eax,eax
     jz .no
+    mov [rsp],rdx
+    test rdx,rdx
+    jz .scope_ready
+    cmp rdx,[rel amdvi_guest_ivmd_ready_window]
+    jne .no
+    cmp r12d,[rel amdvi_guest_ivmd_ready_bdf]
+    jne .no
+    cmp r15,[rel amdvi_guest_ivmd_ready_gen]
+    jne .no
+    mov rax,[rel amdvi_guest_ivmd_ready_count_ptr]
+    test rax,rax
+    jz .no
+    mov cl,[rel amdvi_guest_ivmd_ready_count]
+    cmp [rax],cl
+    jb .no
+    mov rax,[rel amdvi_guest_ivmd_ready_entry]
+    test rax,rax
+    jz .no
+    cmp [rax],rdx
+    jne .no
+    cmp qword [rax+8],0x200000
+    jne .no
+    cmp dword [rax+16],2
+    jne .no
+.scope_ready:
     cmp byte [rel amdvi_guest_state],AMDVI_GUEST_RETIRED
     jne .compat
     cmp r12d,[rel amdvi_guest_bdf]
@@ -296,7 +446,19 @@ amdvi_guest_attach:
     mov ecx,AMDVI_DOM_COMPAT
     call amdvi_hda_dte_ok
     test eax,eax
+    jnz .ram
+    ; Only the firmware-admitted RTL8125 route can move canonical DID2.
+    ; Original NIC owner admission has already refused native claims and
+    ; completed inbound reset; this backend never unbinds a native driver.
+    cmp qword [rsp],0
+    je .no
+    mov edi,r12d
+    mov rsi,[rel amdvi_native_qw0]
+    mov ecx,AMDVI_DOM_NATIVE
+    call amdvi_hda_dte_ok
+    test eax,eax
     jz .no
+    mov qword [rsp+8],AMDVI_DOM_NATIVE
 .ram:
     mov rsi,r13
     mov rdx,r14
@@ -304,21 +466,34 @@ amdvi_guest_attach:
     test eax,eax
     jz .no
     cmp qword [rel amdvi_guest_pages],0
-    jne .commit
+    je .allocate_preflight
+    cmp qword [rsp],0
+    je .commit
+    cmp dword [rel amdvi_guest_table_pages],7
+    jne .no                           ; never extend another owner's arena
+    jmp .commit
+.allocate_preflight:
+    mov ebx,6
+    cmp qword [rsp],0
+    je .page_count
+    inc ebx
+.page_count:
     mov eax,[rel amdvi_pool_next]
-    add eax,6
+    add eax,ebx
     cmp eax,AMDVI_POOL_PAGES
     ja .no
-    mov ebx,6
+    mov [rel amdvi_guest_table_pages],ebx
+    mov eax,[rel amdvi_pool_next]
+    shl rax,12
+    add rax,[rel amdvi_pool]
+    mov [rel amdvi_guest_pages],rax
 .allocate:
     call amdvi_take_page
-    cmp ebx,6
-    jne .next
-    mov [rel amdvi_guest_pages],rax
-.next:
     dec ebx
     jnz .allocate
 .commit:
+    mov rax,[rsp]
+    mov [rel amdvi_guest_ivmd_window],rax
     mov [rel amdvi_guest_bdf],r12d
     mov [rel amdvi_guest_generation],r15
     mov [rel amdvi_guest_size],r13
@@ -330,7 +505,7 @@ amdvi_guest_attach:
     call amdvi_guest_flush
     test eax,eax
     jz .poison
-    mov edi,AMDVI_DOM_COMPAT
+    mov edi,[rsp+8]
     call amdvi_flush_domain
     test eax,eax
     jz .poison
@@ -342,7 +517,9 @@ amdvi_guest_attach:
     mov [rdi+rbx*8],rax
     clflush [rdi+rbx*8]
     inc ebx
-    cmp ebx,3072
+    mov eax,[rel amdvi_guest_table_pages]
+    shl eax,9
+    cmp ebx,eax
     jb .build
     mfence
     mov rsi,[rel amdvi_guest_pages]
@@ -378,6 +555,7 @@ amdvi_guest_attach:
     jmp .out
 .no: mov eax,-1
 .out:
+    add rsp,16
     pop r15
     pop r14
     pop r13
@@ -399,7 +577,7 @@ amdvi_guest_live:
     ret
 
 ; Pure half of amdvi_guest_live: bounded pool page, exact four-qword DTE and all
-; 3072 table entries (unused slots included) -> EAX 1/0. No state, enforcement,
+; all allocated table entries (unused slots included) -> EAX 1/0. No state, enforcement,
 ; event, MMIO or memory write; callers check state and enforcement themselves.
 amdvi_guest_tree_ok:
     push rbx
@@ -409,7 +587,12 @@ amdvi_guest_tree_ok:
     sub rax,[rel amdvi_pool]
     jc .no
     shr rax,12
-    add rax,6
+    mov edx,[rel amdvi_guest_table_pages]
+    cmp edx,6
+    jb .no
+    cmp edx,7
+    ja .no
+    add rax,rdx
     cmp eax,[rel amdvi_pool_next]
     ja .no
     cmp rax,AMDVI_POOL_PAGES
@@ -428,6 +611,17 @@ amdvi_guest_tree_ok:
     jne .no
     cmp qword [rax+24],0
     jne .no
+    mov edi,[rel amdvi_guest_bdf]
+    call amdvi_ivmd_scope
+    test eax,eax
+    jz .no
+    cmp rdx,[rel amdvi_guest_ivmd_window]
+    jne .no
+    test rdx,rdx
+    jz .entries
+    cmp dword [rel amdvi_guest_table_pages],7
+    jne .no
+.entries:
     xor ebx,ebx
 .entry:
     mov ecx,ebx
@@ -436,7 +630,9 @@ amdvi_guest_tree_ok:
     cmp [rdi+rbx*8],rax
     jne .no
     inc ebx
-    cmp ebx,3072
+    mov eax,[rel amdvi_guest_table_pages]
+    shl eax,9
+    cmp ebx,eax
     jb .entry
     mov eax,1
     jmp .out
@@ -480,6 +676,13 @@ amdvi_guest_receipt:
     jz .events
     mov rax,[rel amdvi_guest_size]
     shr rax,21
+    mov rdx,[rel amdvi_guest_ivmd_window]
+    test rdx,rdx
+    jz .leaf_count
+    cmp rdx,[rel amdvi_guest_size]
+    jae .leaf_count
+    dec rax                           ; one ordinary 2MiB leaf was split
+.leaf_count:
     mov [r12+48],rax
 .events:
     mov eax,[rel amdvi_events]
@@ -524,12 +727,14 @@ amdvi_guest_detach:
     cmp qword [rax+24],0
     jne .poison
     mov rdi,[rel amdvi_guest_pages]
-    mov ecx,6*4096/8
+    mov ecx,[rel amdvi_guest_table_pages]
+    shl ecx,9
     xor eax,eax
     cld
     rep stosq
     mov rdi,[rel amdvi_guest_pages]
-    mov ecx,6*4096/64
+    mov ecx,[rel amdvi_guest_table_pages]
+    shl ecx,6
 .flush:
     clflush [rdi]
     add rdi,64
@@ -1879,6 +2084,15 @@ amdvi_guest_generation: resq 1
 amdvi_guest_size: resq 1
 amdvi_guest_host: resq 1
 amdvi_guest_bdf: resd 1
+amdvi_guest_table_pages: resd 1
+amdvi_guest_ivmd_window: resq 1
+amdvi_guest_ivmd_ready_count_ptr: resq 1
+amdvi_guest_ivmd_ready_count: resb 1
+alignb 8
+amdvi_guest_ivmd_ready_entry: resq 1
+amdvi_guest_ivmd_ready_window: resq 1
+amdvi_guest_ivmd_ready_gen: resq 1
+amdvi_guest_ivmd_ready_bdf: resd 1
 amdvi_guest_state: resb 1
 alignb 8
 amdvg_begin:

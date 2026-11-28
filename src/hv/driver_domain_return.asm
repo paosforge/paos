@@ -1,7 +1,7 @@
 ;; MODULE hv/driver_domain_return
 ;; LAYER 5
-;; EXPORTS nd_quiesce, nd_return_prepare, nd_return_record, nd_return_empty, nd_return_guest_stop, nd_return_sequence
-;; IMPORTS hv/driver_domain, hv/vmx, hv/guest_power, core/sched, boot/header, hv/driver_domain_contained
+;; EXPORTS nd_return_reset_ready, nd_return_reset_commit, nd_quiesce, nd_return_prepare, nd_return_record, nd_return_empty, nd_return_guest_stop, nd_return_sequence
+;; IMPORTS hv/nic_assignment, hv/driver_domain, hv/vmx, hv/guest_power, core/sched, boot/header, hv/driver_domain_contained
 ;; CAPS extension
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
@@ -86,9 +86,21 @@ nd_quiesce:
     mov rax,[rel nd_generation]
     cmp rax,r12
     jne .u_generation_changed
+    ; Native retirement already bound terminal/released to this domain's
+    ; generation. Later ordinary guests may advance the shared START counter;
+    ; that cannot revive the retired domain. Still check its nonce, clock and
+    ; the current CPU/RAM custody below before accepting return.
+    cmp dword [rel nd_state],4
+    jne .check_start
+    cmp dword [rel nd_terminal],1
+    jne .check_start
+    cmp dword [rel nd_released],1
+    je .check_nonce
+.check_start:
     mov eax,[rel hv_linux_start_gen]
     cmp rax,r12
     jne .u_start_changed
+.check_nonce:
     lea rdi,[rel nd_nonce]
     lea rsi,[r15+24]
     mov ecx,16
@@ -282,6 +294,12 @@ nd_return_guest_stop:
     test eax,eax
     jz .not_domain
     cmp eax,5
+    je .not_domain
+    cmp eax,4
+    jne .domain
+    cmp dword [rel nd_terminal],1
+    jne .domain
+    cmp dword [rel nd_released],1
     jne .domain
 .not_domain:
     call nd_return_empty
@@ -366,6 +384,47 @@ nd_return_guest_stop:
 .out:
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; Deliberate reset plan, checked before a verb can queue its ACK. This family
+; handles the legacy singleton NIC and no-assignment case. A1/group/other DMA
+; owners refuse before ACK; their existing stop/containment owners are retained.
+; No device write, STOP, allocation or receipt mutation at this preflight.
+nd_return_reset_ready:
+    cmp dword [rel nd_mode],0
+    jne .no
+    jmp nic_assignment_reset_ready
+.no:
+    mov eax,1
+    ret
+
+; Called only by the original post-ACK reset owner after prepare returned 3/4.
+; Offer the exact native STOP once more through a fresh bounded quiescence call;
+; this is not reuse of the first return record or a clean-retirement receipt.
+; If it stays unsettled, retain every RAM/table allocation, block the requester
+; and keep translation enabled through the full platform-reset edge.
+; EAX 0..2 or 5 actual quiescence; 6 device-blocked forced reset; 3 block failed.
+; 6 never means CPU-off, clean release, outcome-5 proof, or reusable resources.
+nd_return_reset_commit:
+    push rbx
+    lea rdi,[rel nd_return_record]
+    call nd_quiesce
+    cmp eax,2
+    jbe .out
+    cmp eax,5
+    je .out
+    call nic_assignment_reset_quarantine
+    test eax,eax
+    jnz .failed
+    mov dword [rel nd_state],6
+    mov byte [rel hv_linux_run_req],0
+    mov byte [rel hv_linux_stop_req],1
+    mov eax,6
+    jmp .out
+.failed:
+    mov eax,3
+.out:
     pop rbx
     ret
 

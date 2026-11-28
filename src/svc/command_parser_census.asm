@@ -122,6 +122,7 @@ cmd_verb_parser_census:
     call pc_tcp_observe
     call pc_ingress_observe
     call pc_der_observe
+    call pc_ipv4drop_observe
     call pc_ssh_observe
     mov byte [rel parser_census_out_ready], 1
     mov qword [rbx+RSP_CODE], CMDE_OK
@@ -760,6 +761,66 @@ pc_ingress_observe:
     pop r12
     ret
 
+; X7 (b): the last IPv4 frame the shared demux discarded for a wrong header
+; checksum (net/ipv4_drop_observation.inc), on the DER pages 10..14 where the
+; 768-byte bound has room (page-budget host test). Present:
+; 1,build,total,seq,total_at_record,age_ms,length,<frame hex>; else 0,build,total.
+; Read-only copy of the record; no frame, demux, NIC or checksum call.
+pc_ipv4drop_observe:
+    push r12
+    push r13
+    mov r12, [rel pc_arp_case]
+    sub r12, 10
+    cmp r12, 5
+    jae .done
+    lea rdi, [rel pc_ipv4drop_prefix]
+    call pc_text
+    lea rdi, [rel pc_ipv4drop_snapshot]
+    call ipv4_drop_observation_snapshot
+    mov r12, rax
+    mov [rel pc_ipv4drop_total], rdx
+    xor edi, edi
+    test r12, r12
+    jz .present
+    mov edi, 1
+.present:
+    call pc_arp_field
+    mov edi, PAOS_PUBLIC_BUILD
+    call pc_arp_field
+    mov rdi, [rel pc_ipv4drop_total]
+    call pc_num
+    test r12, r12
+    jz .done
+    lea rdi, [rel pc_comma]
+    call pc_text
+    mov rdi, [rel pc_ipv4drop_snapshot]
+    call pc_arp_field
+    mov rdi, [rel pc_ipv4drop_snapshot+8]
+    call pc_arp_field
+    call boot_ms_now
+    sub rax, [rel pc_ipv4drop_snapshot+24]
+    mov rdi, rax
+    call pc_arp_field
+    mov rdi, [rel pc_ipv4drop_snapshot+16]
+    call pc_arp_field
+    xor r13d, r13d
+.hex:
+    cmp r13, [rel pc_ipv4drop_snapshot+16]
+    jae .done
+    lea rax, [rel pc_ipv4drop_snapshot+32]
+    movzx edi, byte [rax+r13]
+    lea rsi, [rel pc_number]
+    mov edx, 2
+    call fmt_hex
+    lea rdi, [rel pc_number]
+    call pc_text
+    inc r13
+    jmp .hex
+.done:
+    pop r13
+    pop r12
+    ret
+
 pc_arp_field:
     call pc_num
     lea rdi, [rel pc_comma]
@@ -1000,6 +1061,10 @@ pc_tcp_unsupported: dq 0x6b2ad84f0917c5e3
 ; Dedicated snapshot/digests: never alias accepted original component scratch.
 pc_ingress_prefix: db ' ingress=',0
 pc_ingress_snapshot: times 232 db 0
+pc_ipv4drop_prefix: db ' ipv4drop=',0
+align 8
+pc_ipv4drop_snapshot: times 112 db 0
+pc_ipv4drop_total: dq 0
 pc_ingress_before: times 32 db 0
 pc_ingress_after: times 32 db 0
 pc_ingress_hash_ok: db 0

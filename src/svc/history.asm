@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/history
 ;; LAYER 5
 ;; EXPORTS history_append, history_query, history_ai_ticket_issue, history_reopen_resolve, history_on_lock, history_cfg_load, history_declare, history_set_window_check, hist_cfg_key, hist_key
@@ -2176,7 +2177,9 @@ hist_cfg_getvar:
     sub  rsp, 48
     lea  rax, [rel hist_cfg_stage]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 98, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 98, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .read
@@ -2236,7 +2239,9 @@ hist_cfg_setvar:
     sub  rsp, 48
     lea  rax, [rel hist_cfg_stage]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 99, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 99, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad
@@ -2250,7 +2255,9 @@ hist_cfg_setvar:
     sub  rsp, 48
     lea  rax, [rel hist_cfg_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 100, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 100, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad

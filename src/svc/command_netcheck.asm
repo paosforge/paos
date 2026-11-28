@@ -2,7 +2,7 @@
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
 ;; EXPORTS command_netcheck_init, netcheck_out_ready, netcheck_out_buf, netcheck_collect, netcheck_classify, nc_check, netcheck_snapshot_text, netcheck_selected_link
-;; IMPORTS boot/header, core/lib/fmt, dev/net/e1000e, dev/net/rtl8168, dev/net/virtio_domain, net/arp_cache, net/dhcp, net/dns, net/http, net/netdev, hv/nd_isolation, svc/command, svc/command_udp, svc/command_web
+;; IMPORTS boot/header, core/lib/fmt, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/virtio_domain, net/arp_cache, net/dhcp, net/dns, net/http, net/netdev, hv/nd_isolation, svc/command, svc/command_udp, svc/command_web
 ;; CAPS
 ;; OWNER saga:net
 ; RCQ-40 J3: NETCHECK, the bounded native Network Check (G1). One read-only
@@ -108,6 +108,9 @@ netcheck_link_sample:
     lea  rax, [rel rtl8168_dev]
     cmp  rdi, rax
     je   rtl8168_link_live                      ; same live value as NIC_LINK (ROOT120117)
+    lea  rax, [rel e5000b_dev]
+    cmp  rdi, rax
+    je   rtl8126_link_live                      ; same live value as NIC_LINK (td-row5 11-21)
     cmp  dword [rdi + dev.health], HEALTH_DEAD
     je   .down                                  ; positive detach evidence
     cmp  byte [rel udp_public_dhcp], 1
@@ -361,6 +364,8 @@ netcheck_classify:
     ; NDISO1 (ROOT110035): an adapter is present but refused for isolation, so
     ; "no adapter" would be false. The text is ndiso_render's, never NETCHECK's.
     cmp  byte [rel nd_iso_page], 1
+    jne  .set
+    cmp  byte [rel nd_iso_page + 28], 0          ; A1 C1: an admitted card was not refused
     jne  .set
     mov  ecx, NC_ISO_REFUSED
 .set:

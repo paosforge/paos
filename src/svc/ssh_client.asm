@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/ssh_client
 ;; LAYER 5
 ;; EXPORTS ssh_session_bind_deadlines, ssh_cli_fault_owner, ssh_cli_fault_status, ssh_cli_fault_arm, ssh_cli_fault_retire, ssh_cli_replace_host, ssh_cli_profile_snapshot, ssh_cli_trust_host, ssh_cli_known_hosts_clear, ssh_cli_identity_enroll, ssh_session_begin, ssh_session_use, ssh_session_end, ssh_sessions_poll, ssh_sess_active, ssh_client_connect_start, ssh_client_disconnect, ssh_cli_poll, ssh_cli_state, ssh_cli_error, ssh_cli_chan_ready, ssh_cli_chan_closed, ssh_cli_data_sink, ssh_cli_enqueue_input, ssh_cli_send_window_change, ssh_cli_target_ip, ssh_cli_term_cols, ssh_cli_term_rows, ssh_cli_txq_len, ssh_cli_identity_text, ssh_cli_exit_kind, ssh_cli_exit_status, ssh_cli_exit_core, ssh_cli_exit_signal_len, ssh_cli_exit_message_len, ssh_cli_exit_language_len, ssh_cli_exit_signal, ssh_cli_exit_message, ssh_cli_exit_language, ssh_cli_request_failures, ssh_cli_want_close, ssh_cli_exec_configure, ssh_cli_is_exec, ssh_cli_exec_pending, ssh_cli_exec_configure_stream, ssh_cli_exec_handle, ssh_cli_exec_stdin, ssh_cli_exec_close_stdin, ssh_cli_exec_signal, ssh_cli_exec_status, ssh_cli_exec_cancel
@@ -1453,6 +1454,7 @@ ssh_cli_on_receive:
     movzx r8d, byte [rbx + SSH_C_RX + 4]
     mov  r9d, ecx
     sub  r9d, r8d
+    jbe  .consume                                ; padding_length >= packet_length: never a wrapped length
     dec  r9d                                     ; r9d = payload length
     cmp  r9d, 1
     jb   .consume
@@ -5109,7 +5111,9 @@ ssh_cli_kh_getvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_getvar
 %else
+    RUNTIME_PROGRESS 112, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 112, 4 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test rax, rax
@@ -5490,7 +5494,9 @@ ssh_cli_kh_setvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_setvar
 %else
+    RUNTIME_PROGRESS 113, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 113, 2 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test r15d, r15d
@@ -5510,7 +5516,9 @@ ssh_cli_kh_setvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_getvar
 %else
+    RUNTIME_PROGRESS 114, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact readback
+    RUNTIME_PROGRESS 114, 4 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test rax, rax
@@ -5768,7 +5776,9 @@ ssh_cli_kh_history_get:
     and  rsp, -16
     sub  rsp, 48
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 115, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 115, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .read
@@ -5829,7 +5839,9 @@ ssh_cli_kh_history_prepare:
     and  rsp, -16
     sub  rsp, 48
     mov  [rsp + 32], r14
+    RUNTIME_PROGRESS 116, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 116, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .uncertain
@@ -5888,7 +5900,9 @@ ssh_cli_kh_history_retire:
     and  rsp, -16
     sub  rsp, 48
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 117, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 117, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .verify
@@ -6216,7 +6230,9 @@ ssh_cli_cid_getvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_getvar
 %else
+    RUNTIME_PROGRESS 118, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 118, 4 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test rax, rax
@@ -6308,7 +6324,9 @@ ssh_cli_cid_setvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_setvar
 %else
+    RUNTIME_PROGRESS 119, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 119, 2 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test rax, rax
@@ -6326,7 +6344,9 @@ ssh_cli_cid_setvar:
 %ifdef SSH_PROFILE_FAULT_ENABLED
     call ssh_cli_fault_getvar
 %else
+    RUNTIME_PROGRESS 120, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact readback
+    RUNTIME_PROGRESS 120, 4 ; EFI after; original status preserved
 %endif
     mov  rsp, r13
     test rax, rax
@@ -6417,7 +6437,9 @@ ssh_cli_cid_history_get:
     and  rsp, -16
     sub  rsp, 48
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 121, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 121, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .read
@@ -6478,7 +6500,9 @@ ssh_cli_cid_history_prepare:
     and  rsp, -16
     sub  rsp, 48
     mov  [rsp + 32], r14
+    RUNTIME_PROGRESS 122, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 122, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .uncertain

@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/diag
 ;; LAYER 1
-;; EXPORTS diag_init, diag_phase_enter, diag_phase_exit, diag_boot_phase_record, diag_ring_append, diag_ring_fault, diag_ring_mca, diag_mark_boot_healthy, diag_persist_flush, diag_report_prev, diag_prev_fault_at, diag_prev_record_at, diag_live_record_copy, diag_selftest, diag_prev_health_faults, diag_prev_health_valid, diag_crash_slot_fatal, diag_crash_record_project, diag_crash_record_status, diag_crash_record, diag_ring_dropped, diag_prev_crash_slot
-;; IMPORTS core/crash_identity, boot/serial, boot/paging, core/idt, core/log, core/lib/mem, core/lib/str, core/build_id, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, boot/header
+;; EXPORTS diag_init, diag_phase_enter, diag_phase_exit, diag_boot_phase_record, diag_ring_append, diag_ring_fault, diag_ring_mca, diag_mark_boot_healthy, diag_persist_flush, diag_report_prev, diag_prev_fault_at, diag_prev_record_at, diag_live_record_copy, diag_selftest, diag_prev_health_faults, diag_prev_health_valid, diag_crash_slot_fatal, diag_crash_record_project, diag_crash_record_fatal, diag_crash_record_status, diag_crash_record, diag_ring_dropped, diag_prev_crash_slot
+;; IMPORTS core/smp, core/crash_identity, boot/serial, boot/paging, core/idt, core/log, core/lib/mem, core/lib/str, core/build_id, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, boot/header
 ;; CAPS
 ;; OWNER saga:core
 ; ============================================================================
@@ -168,13 +169,34 @@ diag_init:
     mov  byte [rel diag_ready], 1
     lea  rdi, [rel str_diag_init]
     call serial_string
+    call diag_ring_boot_report
     pop  rbx
     ret
 .noring:
     mov  byte [rel diag_ready], 0
     lea  rdi, [rel str_diag_noring]
     call serial_string
+    call diag_ring_boot_report
     pop  rbx
+    ret
+
+ ; Non-stopping allocation/retention evidence; marker is the validated
+; pre-init header outcome, not a claim that firmware preserves any RAM.
+diag_ring_boot_report:
+    lea  rdi, [rel str_diag_ring_requested]
+    call serial_string
+    mov  edi, DIAG_RING_BASE
+    call serial_hex64
+    lea  rdi, [rel str_diag_ring_granted]
+    call serial_string
+    mov  rdi, [rel diag_ring_base]
+    call serial_hex64
+    lea  rdi, [rel str_diag_ring_marker]
+    call serial_string
+    movzx edi, byte [rel diag_prev_valid]
+    call serial_hex64
+    lea  rdi, [rel str_diag_crash_end]
+    call serial_string
     ret
 
 ; diag_header_validate(RDI=ring base) -> EAX=DIAG_PREV_VALID or the bounded
@@ -837,6 +859,33 @@ diag_crash_slot_check:
     xor  eax, [r8 + 16]
     ret
 
+ ; diag_crash_record_fatal — first-fatal BSP persistence before reset.
+; The RAM slot writer stays firmware-free. The ISR calls this only after all
+; KAT/contained exits and reset_wipe_all. No allocation, lock wait, retry or
+; erase; use the same owned-variable policy and exact readback as projection.
+; Never enter firmware again from an AP, nested fatal or interrupted projector.
+; Failure is diagnostic only: the caller always continues its original reset.
+diag_crash_record_fatal:
+    cmp  byte [rel diag_crash_claimed], 1
+    jne  .done
+    mov  al, 1
+    xchg al, [rel diag_crash_fatal_attempted]
+    test al, al
+    jnz  .done
+    call smp_current_logical
+    test eax, eax
+    jnz  .done
+    push rbp
+    mov  rbp, rsp
+    and  rsp, -16
+    push rbx
+    push r12
+    cmp  byte [rel diag_ready], 0
+    je   diag_crash_record_project.busy_out
+    jmp  diag_crash_record_project.current
+.done:
+    ret
+
 ; diag_crash_record_project — RCQ-41, task context after diag_init.
 ;   A retained (warm-reset survivor) ring whose crash slot is intact becomes the
 ;   32-byte PaOSCrashRecord, written only by a Manager-launched mutable attempt
@@ -856,6 +905,14 @@ diag_crash_record_project:
     je   .out
     cmp  byte [rel diag_prev_valid], DIAG_PREV_VALID
     jne  .out
+ .current:
+    ; A fault interrupting our own firmware writer cannot reenter it or
+    ; corrupt its static buffers. This try-claim never spins.
+    mov  al, 1
+    xchg al, [rel diag_crash_record_busy]
+    test al, al
+    jnz  .busy_out
+    mov  byte [rel diag_crash_record_status], 0
     mov  r8, [rel diag_ptr]
     add  r8, DIAG_H_CRASH
     mov  ebx, [r8 + DIAG_CR_CHECK]
@@ -939,7 +996,10 @@ diag_crash_record_project:
     sub  rsp, 48
     lea  rax, [rel diag_crash_record]
     mov  [rsp + 32], rax
-    call [r12 + 0x58]                       ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 26, 1 ; EFI before; scalar site only
+    mov r12,[rel runtime_services]
+    call [r12 + 0x58] ; CONTEXT-UEFI: SetVariable
+    RUNTIME_PROGRESS 26, 2 ; EFI after; original status preserved
     add  rsp, 48
     test rax, rax
     jnz  .report
@@ -972,6 +1032,19 @@ diag_crash_record_project:
     lea  rdi, [rel str_diag_crash_end]
     call serial_string
 .out:
+    cmp byte [rel diag_crash_fatal_attempted],1
+    jne .release
+    mov al,[rel diag_crash_record_status]
+    cmp al,1
+    je .identity
+    cmp al,4
+    jne .release
+.identity:
+    lea rdi,[rel diag_crash_record]
+    call crash_identity_fatal
+.release:
+    mov  byte [rel diag_crash_record_busy], 0
+.busy_out:
     pop  r12
     pop  rbx
     mov  rsp, rbp
@@ -990,7 +1063,10 @@ diag_crash_record_read:
     sub  rsp, 40
     lea  rax, [rel diag_crash_verify]
     mov  [rsp + 32], rax
-    call [r12 + 0x48]                       ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 27, 3 ; EFI before; scalar site only
+    mov r12,[rel runtime_services]
+    call [r12 + 0x48] ; CONTEXT-UEFI: GetVariable
+    RUNTIME_PROGRESS 27, 4 ; EFI after; original status preserved
     add  rsp, 40
     ret
 
@@ -1571,6 +1647,8 @@ diag_prev_fcr2:      dq 0
 diag_pretest_faults: dq 0                   ; fault count before the selftest's forced #GP
 diag_prev_crash_slot: times DIAG_CR_BYTES db 0 ; prior header bytes, never live fault state
 diag_crash_claimed:  db 0                   ; RCQ-41: 1 once this boot's first fatal fault owns the slot
+diag_crash_fatal_attempted: db 0           ; one pre-reset persistence attempt, never retried
+diag_crash_record_busy: db 0                ; try-claim only, no wait in fault context
 diag_crash_record_status: db 0              ; RCQ-41 projection result (see diag_crash_record_project)
 align 8, db 0
 diag_crash_size:     dq 0
@@ -1647,3 +1725,7 @@ str_diag_fail:   db "[PAOS64] P2 diag: ring+faultdump FAIL", 13, 10, 0
 str_fault_dump_captured:  db "[PAOS64] P2 fault: register dump captured [fault.dump.captured]", 13, 10, 0
 str_diag_ring_preserved:  db "[PAOS64] P2 diag: ring write->readback OK [diag.ring.preserved]", 13, 10, 0
 str_diag_nl:          db 13, 10, 0
+
+str_diag_ring_requested: db "[diag.ring.boot] requested=",0
+str_diag_ring_granted: db " granted=",0
+str_diag_ring_marker: db " prior_marker=",0

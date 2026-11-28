@@ -1,7 +1,7 @@
 ;; MODULE gui/calendar
 ;; LAYER 6
-;; EXPORTS calendar_open, calendar_clock_hit, calendar_rect, calendar_hit, calendar_overlaps, calendar_toggle, calendar_close, calendar_pointer_press, calendar_other_press, calendar_escape, calendar_tick, calendar_layout
-;; IMPORTS gui/window, gui/window_mgmt, gui/summon_palette, sec/session, dev/input/ps2, gui/widget_image
+;; EXPORTS calendar_open, calendar_clock_hit, calendar_rect, calendar_hit, calendar_overlaps, calendar_toggle, calendar_close, calendar_pointer_press, calendar_other_press, calendar_escape, calendar_tick, calendar_layout, calendar_declare, calendar_reply_retire
+;; IMPORTS gui/window, gui/window_mgmt, gui/summon_palette, sec/session, dev/input/ps2, gui/widget_image, svc/command, gui/command_gui
 ;; CAPS
 ;; OWNER saga:gui
 ; Read-only month flyout. Wall fields come from the taskbar's one local-time
@@ -194,30 +194,13 @@ calendar_pointer_press:
 .footer:
     cmp  esi, CALENDAR_H - 24
     jb   .yes
-    call calendar_today
-    jmp  .redraw
+    call calendar_browse_today
+    jmp  .yes
 .previous:
-    cmp  dword [rel calendar_month], 1
-    jne  .decrement
-    cmp  dword [rel calendar_year], 1970
-    jbe  .yes
-    dec  dword [rel calendar_year]
-    mov  dword [rel calendar_month], 13
-.decrement:
-    dec  dword [rel calendar_month]
-    jmp  .redraw
+    call calendar_browse_previous
+    jmp  .yes
 .next:
-    cmp  dword [rel calendar_month], 12
-    jne  .increment
-    cmp  dword [rel calendar_year], 9999
-    jae  .yes
-    inc  dword [rel calendar_year]
-    mov  dword [rel calendar_month], 0
-.increment:
-    inc  dword [rel calendar_month]
-.redraw:
-    call calendar_layout
-    call wmx_draw_all
+    call calendar_browse_next
 .yes:
     mov  eax, 1
     ret
@@ -227,6 +210,40 @@ calendar_pointer_press:
 .no:
     xor  eax, eax
     ret
+
+; Pointer and command routes share these exact bounded browsing operations.
+; Callers establish visibility first; neither route changes the wall clock.
+calendar_browse_previous:
+    cmp  dword [rel calendar_month], 1
+    jne  .decrement
+    cmp  dword [rel calendar_year], 1970
+    jbe  .out
+    dec  dword [rel calendar_year]
+    mov  dword [rel calendar_month], 13
+.decrement:
+    dec  dword [rel calendar_month]
+    jmp  calendar_browse_redraw
+.out:
+    ret
+
+calendar_browse_next:
+    cmp  dword [rel calendar_month], 12
+    jne  .increment
+    cmp  dword [rel calendar_year], 9999
+    jae  .out
+    inc  dword [rel calendar_year]
+    mov  dword [rel calendar_month], 0
+.increment:
+    inc  dword [rel calendar_month]
+    jmp  calendar_browse_redraw
+.out:
+    ret
+
+calendar_browse_today:
+    call calendar_today
+calendar_browse_redraw:
+    call calendar_layout
+    jmp  wmx_draw_all
 
 ; Existing clock cadence calls after reading local wall. Repaint only on a
 ; day change; preserves a browsed month and moves today's marker at midnight.
@@ -310,3 +327,175 @@ calendar_days: dd 31
 calendar_first: dd 4
 calendar_day_seen: dd -1
 calendar_open: db 0
+
+; CALENDAR_COMMAND_BEGIN
+; One native entry for the six public flyout operations. Registry dispatch
+; keeps the normal MUTATE owner ticket floor; the desktop's existing binding
+; and lock gate is checked again here. This never sets a date or grants HUMAN.
+calendar_declare:
+    lea  rdi, [rel str_verb_calendar]
+    lea  rsi, [rel cmd_verb_calendar]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    mov  r9, 1
+    call command_register_verb
+    ret
+
+cmd_verb_calendar:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call calendar_reply_retire
+    call session_shell_require_unlocked
+    test eax, eax
+    jnz  .locked
+    mov  rdi, [rbx + REQ_ARG]
+    test rdi, rdi
+    jz   .bad
+    lea  rsi, [rel str_calendar_status]
+    call strcmp
+    test eax, eax
+    jz   .report
+    mov  rdi, [rbx + REQ_ARG]
+    lea  rsi, [rel str_calendar_close]
+    call strcmp
+    test eax, eax
+    jz   .close
+    mov  rdi, [rbx + REQ_ARG]
+    lea  rsi, [rel str_calendar_open]
+    call strcmp
+    test eax, eax
+    jz   .open
+    call calendar_rect
+    test eax, eax
+    jz   .busy
+    mov  rdi, [rbx + REQ_ARG]
+    lea  rsi, [rel str_calendar_previous]
+    call strcmp
+    test eax, eax
+    jz   .previous
+    mov  rdi, [rbx + REQ_ARG]
+    lea  rsi, [rel str_calendar_next]
+    call strcmp
+    test eax, eax
+    jz   .next
+    mov  rdi, [rbx + REQ_ARG]
+    lea  rsi, [rel str_calendar_today]
+    call strcmp
+    test eax, eax
+    jnz  .bad
+    cmp  byte [rel clock_wall_valid], 1
+    jne  .busy
+    call calendar_browse_today
+    jmp  .report
+.previous:
+    call calendar_browse_previous
+    jmp  .report
+.next:
+    call calendar_browse_next
+    jmp  .report
+.open:
+    cmp  byte [rel calendar_open], 1
+    je   .visible
+    call calendar_toggle
+.visible:
+    call calendar_rect
+    test eax, eax
+    jz   .busy
+    jmp  .report
+.close:
+    call calendar_close
+.report:
+    call calendar_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+    jmp  .out
+.busy:
+    mov  qword [r12 + RSP_CODE], CMDE_BUSY
+    jmp  .out
+.locked:
+    mov  qword [r12 + RSP_CODE], CMDE_DESKTOP_LOCKED
+.out:
+    xor  eax, eax
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+calendar_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; Fixed keys plus ten unsigned 32-bit decimals: under 240 bytes,
+; within the existing GUI staging lane. No pointers, credentials or host time.
+calendar_reply:
+    lea  rdi, [rel str_calendar_reply_open]
+    call gui_out_str
+    movzx edi, byte [rel calendar_open]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_visible]
+    call gui_out_str
+    call calendar_rect
+    mov  edi, eax
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_year]
+    call gui_out_str
+    mov  edi, [rel calendar_year]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_month]
+    call gui_out_str
+    mov  edi, [rel calendar_month]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_days]
+    call gui_out_str
+    mov  edi, [rel calendar_days]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_first]
+    call gui_out_str
+    mov  edi, [rel calendar_first]
+    call gui_out_dec
+    ; The painter's current-day marker can move without changing the browsed
+    ; month. Include the same cached local-wall facts in GET/OBSERVE; status
+    ; does not sample a clock or redraw the desktop.
+    lea  rdi, [rel str_calendar_reply_today_valid]
+    call gui_out_str
+    movzx edi, byte [rel clock_wall_valid]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_today_year]
+    call gui_out_str
+    movzx edi, word [rel clock_year]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_today_month]
+    call gui_out_str
+    movzx edi, byte [rel clock_month]
+    call gui_out_dec
+    lea  rdi, [rel str_calendar_reply_today_day]
+    call gui_out_str
+    movzx edi, byte [rel clock_date_day]
+    call gui_out_dec
+    mov  byte [rel gui_out_ready], 1
+    ret
+
+str_verb_calendar: db "CALENDAR", 0
+str_calendar_status: db "status", 0
+str_calendar_open: db "open", 0
+str_calendar_close: db "close", 0
+str_calendar_previous: db "previous", 0
+str_calendar_next: db "next", 0
+str_calendar_today: db "today", 0
+str_calendar_reply_open: db " CALENDAR open=", 0
+str_calendar_reply_visible: db " visible=", 0
+str_calendar_reply_year: db " year=", 0
+str_calendar_reply_month: db " month=", 0
+str_calendar_reply_days: db " days=", 0
+str_calendar_reply_first: db " first=", 0
+str_calendar_reply_today_valid: db " today_valid=", 0
+str_calendar_reply_today_year: db " today_year=", 0
+str_calendar_reply_today_month: db " today_month=", 0
+str_calendar_reply_today_day: db " today_day=", 0

@@ -7,6 +7,8 @@
 ; (bus -> class seams -> drivers -> net -> gui -> guest), hot-patch-primary,
 ; bare-metal-gated. Single-pass assembler: .inc headers (struc/equ/macro) first.
 ; ============================================================================
+%define PAOS_RUNTIME_PROGRESS_DIAG 1
+%include "core/abi/runtime_progress.inc"
 %include "core/abi/build_profile.inc"
 bits 64
 org 0
@@ -34,15 +36,6 @@ org 0
 %if RCQ37_MEDIA_PROFILE
 %define PAOS_CRC32_UPDATE ; PMH's DATA CRC uses the streaming form
 %endif
-%endif
-; Ordinary product wallpaper work is incremental on every profile, independent
-; of the guest-media or lab build switches.
-%define PAOS_IMG_COLD_WORK 1
-%define PAOS_IMG_COLD_FAT 1
-%define PAOS_IMG_COLD_LIVE 1
-%define PAOS_IMG_COLD_LOCK 1
-%ifndef PAOS_CRC32_UPDATE
-%define PAOS_CRC32_UPDATE ; incremental image CRC uses the streaming primitive
 %endif
 
 ; ---- headers (.inc — emit no bytes; the device-class ABI seam, DRIVER_MODEL.md) ----
@@ -231,6 +224,7 @@ BOOT_BUDGET_ALWAYS ST_VERDICT_BIJECTION,    selftest_verdict_kat
 %include "boot/rescue0_snp.asm" ; Rescue-0 R0-0: read-only pre-EBS firmware SNP discovery record (R0STAT); no SNP state change, no traffic
 %include "boot/native_driver_policy.asm"
 %include "boot/native_driver_preload.asm"
+%include "boot/guest_source_preload.asm"
 %include "boot/native_driver_gate.asm"
 %include "boot/native_driver_report.asm"
 %include "boot/paging.asm"   ; ExitBootServices + our W^X page tables
@@ -595,6 +589,7 @@ command_display_public_observation:
 %include "svc/guest_failure_record.asm" ; fixed original guest-failure observation
 %include "svc/guest_restart_record.asm" ; fixed original guest-restart observation
 %include "svc/driver_domain_return.asm" ; exact post-ACK retirement + retained observation
+%include "svc/runtime_progress.asm"
 %include "svc/command_udp.asm" ; THE UDP :9997 PROJECTION over the registry (1099): eth/ARP/IPv4/UDP RX engine + reply datagram over the real e1000e ring — the live comms-back surface
 %include "svc/netreturn_diag.asm" ; optional nonce-bound return-readable native NIC diagnostic
 %include "svc/service_progress.asm" ; optional bounded return-readable BSP service-gap witness
@@ -727,6 +722,9 @@ command_display_public_observation:
 %include "hv/a1_reset_rtl8125.asm" ; A1: Reatan RTL8125B read-only discovery
 %include "hv/a1_reset_dispatch.asm" ; A1: explicit observation routes; mutating routes refuse
 %include "hv/driver_domain_a1probe.asm" ; A1: original START R2 op1 caller, reads only
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+%include "hv/a1_dell_native.inc" ; signed A1S2 only; STOP retains the requester
+%endif
 %include "hv/a1_pci_census.asm" ; A1: bounded explicit eight-function config observation
 %include "hv/pci_assign.asm"   ; RCQ-36 V2: generic conf1 shadow of one assigned PCI function (HDA now, RCQ-50 GPU)
 %include "hv/iommu_owner_witness.asm" ; T1-4: STALEOWNER, retired/poisoned guest IOMMU owner after a guest exit
@@ -846,6 +844,7 @@ command_display_public_observation:
 %include "fs/small_copy.asm"  ; bounded native NTFS/FAT copy under current OWNER
 %include "svc/command_fs.asm" ; 2400: public read-only FS verbs + owner-gated honest mutator skeletons
 %include "svc/hook_edges_svc.asm" ; RCQ-15 S2: fs, fsjob, net, guest, job HOOK edges (native FS*, NETCFG, GUESTVM, JOBPUB/JOBRUN)
+%include "svc/hook_edges_command.asm" ; T2-7 one typed bridge over the live command registry
 %include "cognition/hook_edges_cognition.asm" ; RCQ-15 latched MODELKAT observation, native authority
 %include "svc/hook_edge_console.asm" ; RCQ-15 bounded CONS_LIST inventory, native authority
 %include "gui/img/hook_edge_image.asm" ; RCQ-15 built-in image service, native authority
@@ -1109,13 +1108,6 @@ command_display_public_observation:
 %include "gui/img/img_cache.asm" ; 2121: 24 MiB bounded decode/scale-once LRU cache + IMGCACHE
 %include "gui/widget_image.asm" ; 2121: stock image vtable type; paint is cache lookup + blit only
 %include "gui/img/img_source.asm" ; RCQ-16: bounded native VFS wallpaper snapshots
-%include "gui/img/img_cold_idle.asm"
-%include "gui/img/img_cold_work.asm"
-%include "gui/img/img_cold_cache.asm"
-%include "gui/img/img_cold_heap.asm"
-%include "gui/img/img_cold_fat.asm"
-%include "gui/img/img_cold_job.asm"
-%include "gui/img/img_cold_lock.asm"
 %include "gui/image_viewer.asm" ; view-only native snapshot window, Explorer caller owns dispatch
 %define taskbar_draw_registry taskbar_draw_registry_workspace
 %define taskbar_attention_tick taskbar_attention_tick_workspace
@@ -1196,6 +1188,16 @@ command_display_public_observation:
 %include "svc/settings_update_app_source.asm" ; fixed signed source readiness, unconfigured refuses
 %include "gui/settings_update_backend.asm" ; bounded native updater coordinator, independent FS completion
 %include "gui/settings_prefs.asm" ; RCQ-17: the Settings Preferences apply/cancel/reset the display time zone (saved like TZSET)
+%include "gui/command_prefcancel.asm"
+%include "gui/command_prefpage.asm"
+%include "gui/command_prefview.asm"
+%include "gui/command_textnav.asm"
+%include "gui/hook_edges_textview.asm"
+%include "gui/command_textopen.asm"
+%include "gui/hook_edges_textfile.asm"
+%include "gui/command_imageopen.asm"
+%include "gui/hook_edges_imagefile.asm"
+%include "gui/hook_edges_settings.asm"
 %include "gui/text_view.asm" ; T5-15: the Text Viewer (textview type, read-once, line Markdown)
 %include "gui/app_reader.asm" ; G37: bounded app-fed read-only text
 %include "gui/settings_apps.asm" ; Settings > Apps (T5-14)
@@ -1215,6 +1217,7 @@ command_display_public_observation:
 %include "gui/hook_edges_forminfo.asm" ; native FORMINFO bounded page chunks
 %include "gui/hook_edges_display.asm" ; native RESINFO/RESMODES read-only observations
 %include "gui/hook_edges_desk.asm" ; RCQ-15 S5: clock, taskbar, lock, wallpaper, clipboard HOOK edges (native CLOCK/TZSET, TASKBAR/WINATTN, LOCKSTATE/LOCK, WALLPAPER, CLIPINFO)
+%include "gui/hook_edge_calendar.asm"
 
 ; ---- L3 dev/input (1016b/1016, qemu rung): PS/2 keyboard (IRQ1) + mouse (IRQ12) input floor ----
 %include "dev/input/ps2.asm"  ; 8042: IRQ1 scancode ring + IRQ12 aux-packet decode selftest (harness QMP-injected key + motion, content-graded); post-motion draws the mouse cursor sprite -> mouse.cursor/mouse.desktop

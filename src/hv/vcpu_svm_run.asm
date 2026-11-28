@@ -302,6 +302,7 @@
     call hv_boundary_svm_land
     mov rdi, rsp
     call hv_boundary_exit
+    mov [rel vsr_result+%1*4],eax       ; retain refusal through host restoration
     lea rdi, [rel %4]
     call vcpu_ap_xstate_host
     mov rdi, rsp
@@ -311,6 +312,8 @@
     call vcpu_svm_end
     cmp eax, 1
     jne vsr_stop
+    cmp dword [rel vsr_result+%1*4],0
+    jne %%refuse_early                 ; no BOUNDEXEC or guest resume
     cmp dword [rel vsr_entered + %1*4], 0
     je %%idle
     mov rax,[rel %2+VSP_VMCB]
@@ -327,6 +330,26 @@
     call hv_svm_exit_record_at
     test eax, eax
     jz vsr_stop
+    ; The sealed thin-smp2 guest has coherent WB RAM and an emulated console,
+    ; with no assigned device or DMA binding (vst_admit/vsm_inputs_check).
+    ; Its AP trampoline executes WBINVD. Keep the hardware intercept and
+    ; emulate completion only here, in the private two-vCPU runner: never
+    ; execute a host cache operation or broaden the legacy exit decoder.
+    cmp dword [rel %5 + SVM_REC_REASON], HV_SVM_REASON_STOP
+    jne %%record_ready
+    mov r11, [rel %2 + VSP_VMCB]
+    cmp qword [r11 + VMCB_EXITCODE], 0x89
+    jne %%record_ready
+    mov rax, [r11 + VMCB_NRIP]
+    sub rax, [r11 + VMCB_RIP]
+    lea rdx, [rax - 1]
+    cmp rdx, 14                       ; native NRIP-save, exact length1..15
+    ja %%record_stop
+    mov [rel %5 + SVM_REC_ILEN], eax
+    mov dword [rel %5 + SVM_REC_REASON], 54 ; normalized WBINVD
+%%record_stop:
+    mov eax, 1                       ; closed deferred service (or old STOP)
+%%record_ready:
     mov [rel vsr_result + %1*4], eax
     test dword [rel %5 + SVM_REC_REASON], 0x80000000
     jnz %%entry_invalid

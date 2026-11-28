@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/guest_restart_record
 ;; LAYER 5
 ;; EXPORTS guest_restart_save
-;; IMPORTS hv/driver_domain_restart, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id
+;; IMPORTS hv/driver_domain_restart, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ;; CONTEXT: bsp_only
@@ -117,7 +118,9 @@ guest_restart_save:
     mov r9d,1536
     sub rsp,48                    ; aligned UEFI home space + fifth argument
     mov [rsp+32],rbx
+    RUNTIME_PROGRESS 96, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 96, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .unknown
@@ -258,7 +261,9 @@ guest_restart_read:
     sub rsp,40
     lea rax,[rel guest_restart_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 97, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 97, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 

@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/maintenance_sources
 ;; LAYER 1
 ;; CONTEXT: bsp_only
 ;; EXPORTS maintenance_crash_import, maintenance_crash_prepare, maintenance_crash_identity_prepare
-;; IMPORTS core/maintenance_record, core/lib/sha256, boot/boot_v2_handoff, boot/boot_v2_health, boot/header
+;; IMPORTS core/maintenance_record, core/lib/sha256, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ; Read exact prior fatal sources. PBCI full identities must embed the independently
@@ -120,7 +121,10 @@ maintenance_crash_identity_prepare:
     cmp dword [rbx],0x49434250
     jne .bad
     cmp dword [rbx+4],0x00800001
+    je .version_ok
+    cmp dword [rbx+4],0x00800002
     jne .bad
+.version_ok:
     lea rdi,[rbx+8]
     mov rsi,r13
     mov ecx,4
@@ -136,12 +140,24 @@ maintenance_crash_identity_prepare:
     ja .bad
     cmp byte [rbx+105],3
     jne .bad
+    cmp word [rbx+4],2
+    je .session
     cmp word [rbx+106],0
     jne .bad
     cmp dword [rbx+108],0
     jne .bad
     cmp dword [rbx+120],0
     jne .bad
+    jmp .session_ok
+.session:
+    cmp word [rbx+122],0
+    jne .bad
+    mov eax,[rbx+106]
+    or ax,[rbx+110]
+    or ax,[rbx+120]
+    test eax,eax
+    jz .bad
+.session_ok:
     mov eax,[rbx+112]
     cmp eax,[rbx+32]
     jne .bad
@@ -222,7 +238,9 @@ maintenance_crash_import:
     sub rsp,48
     lea rax,[rel maintenance_crash_raw]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 32, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 32, 4 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .done
@@ -247,7 +265,9 @@ maintenance_crash_import:
     sub rsp,48
     lea rax,[rel maintenance_crash_identity_raw]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 33, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 33, 4 ; EFI after; original status preserved
     add rsp,48
     mov rdx,0x800000000000000e
     cmp rax,rdx

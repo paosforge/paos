@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE data/config_store
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
 ;; EXPORTS config_store_load, config_store_save, config_store_open, config_store_wipe, config_store_plain, config_store_step, config_store_version, config_store_v1_present, config_store_drop_v1
-;; IMPORTS core/lib/aes256_gcm, core/lib/hkdf_sha256, core/lib/mem, core/csprng, sec/principal, boot/header, fs/storage_access, boot/nvram_access
+;; IMPORTS core/lib/aes256_gcm, core/lib/hkdf_sha256, core/lib/mem, core/csprng, sec/principal, boot/header, fs/storage_access, boot/nvram_access, boot/serial
 ;; CAPS
 ;; OWNER saga:login_surfaces
 ; Task2504 fixed protected configuration envelope. Reuses the existing machine
@@ -319,7 +320,9 @@ pc_firmware:
     lea r9, [rel pc_size]
     lea rax, [rel pc_verify]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 36, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 36, 4 ; EFI after; original status preserved
     test rax, rax
     jnz .out                            ; the EFI status (PC_EFI_NOT_FOUND = absent)
     cmp qword [rel pc_size], PC_RECORD_SIZE
@@ -348,7 +351,9 @@ pc_firmware:
 .sized:
     lea rax, [rel pc_record]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 37, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 37, 2 ; EFI after; original status preserved
     test rax, rax
     jnz .bad
     xor eax, eax

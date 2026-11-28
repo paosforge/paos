@@ -736,9 +736,13 @@ cmd_verb_mouseinj:
     mov  rax, [rdi + REQ_ARG]                ; "x,y,btn"
     mov  rdi, rax
     call gui_parse_u32                       ; RAX = x, RDI advanced past digits
+    mov  r8d, [rel fb_width]
+    call gui_cursor_clamp                    ; the panel invariant IRQ12 keeps (direct painters rely on it)
     mov  [rel gui_cursor_x], eax
     call gui_skip_sep                        ; skip ',' (and any spaces)
     call gui_parse_u32                       ; RAX = y
+    mov  r8d, [rel fb_height]
+    call gui_cursor_clamp
     mov  [rel gui_cursor_y], eax
     call gui_skip_sep
     call gui_parse_u32                       ; RAX = btn
@@ -1425,6 +1429,23 @@ gui_parse_u32:
     inc  rdi
     jmp  .loop
 .done:
+    ret
+
+; gui_cursor_clamp(EAX=coordinate, R8D=panel extent) -> EAX in [0, extent-1], as the IRQ12
+;   relative path clamps (a value >= 2^31 is negative there too); extent 0 (no GOP) leaves
+;   it as is. clobbers R8
+gui_cursor_clamp:
+    test eax, eax
+    jns  .high
+    xor  eax, eax
+.high:
+    test r8d, r8d
+    jz   .out
+    dec  r8d
+    cmp  eax, r8d
+    jle  .out
+    mov  eax, r8d
+.out:
     ret
 
 ; gui_skip_sep(RDI=ptr) -> RDI advanced past one ',' plus any spaces.

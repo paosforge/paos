@@ -246,30 +246,17 @@ wgt_ed_ok:
 wgt_ed_boundary:
     test edx,edx
     jz .yes
-    push r12
-    push r13
-    mov r12d,edx
-    xor r13d,r13d
-.loop:
+    ; The primitive validates the complete span and refuses a requested offset
+    ; inside a grapheme. Walking every preceding boundary repeats that full
+    ; scan once per grapheme, blocking edits and paint on long documents.
+    sub rsp,8
     lea rdi,[rbx+WED_BUF]
     mov esi,[rbx+WED_LEN]
-    mov edx,r13d
     call ue_grapheme_next
     cmp eax,-1
-    je .no
-    cmp eax,r13d
-    jbe .no
-    mov r13d,eax
-    cmp eax,r12d
-    jb .loop
-    sete al
+    setne al
     movzx eax,al
-    jmp .out
-.no:
-    xor eax,eax
-.out:
-    pop r13
-    pop r12
+    add rsp,8
     ret
 .yes:
     mov eax,1
@@ -853,7 +840,8 @@ wgt_editor_key:                         ; EDI id, EAX key
     ret
 
 ; Standard authorized WIDGETSET, no new verb or alternate command authority.
-; value = public text, hex = UTF-8/LF hex, undo = 1. Existing outer bound is31.
+; value/hex replace all; insert_hex replaces the selection, undo = 1.
+; All use the existing authorized setter and its31-byte operand bound.
 wgt_editor_set:
     push rbx
     push r12
@@ -863,6 +851,7 @@ wgt_editor_set:
     mov r12d,edi
     mov r13,rsi
     mov r14,rdx
+    mov dword [rsp+32],0
     call wgt_editor_public
     jc .bad
     test dword [rax+WGI_EDIT],WGT_EDIT_DISABLED
@@ -877,6 +866,11 @@ wgt_editor_set:
     call strcmp
     test eax,eax
     jz .hex
+    mov rdi,r13
+    lea rsi,[rel str_wed_insert_hex]
+    call strcmp
+    test eax,eax
+    jz .insert_hex
     mov rdi,r13
     lea rsi,[rel str_wed_select]
     call strcmp
@@ -950,6 +944,8 @@ wgt_editor_set:
     mov eax,[rsp+28]
     mov [rbx+WED_CARET],eax
     jmp .changed
+.insert_hex:
+    mov dword [rsp+32],1
 .hex:
     xor ebx,ebx
 .hex_byte:
@@ -1000,6 +996,8 @@ wgt_editor_set:
     call wgt_ed_ok
     test eax,eax
     jz .bad
+    cmp dword [rsp+32],0
+    jne .replace_selection
     ; Snapshot retains pre-command caret/selection, not the temporary full select.
     mov rdi,r13
     call wgt_ed_save
@@ -1012,6 +1010,15 @@ wgt_editor_set:
     mov [r13+WED_LEN],ebx
     mov [r13+WED_CARET],ebx
     mov [r13+WED_ANCHOR],ebx
+    mov rbx,r13
+    jmp .changed
+.replace_selection:
+    mov rdi,r13
+    mov rsi,r14
+    mov edx,ebx
+    call wgt_ed_replace
+    test eax,eax
+    jnz .bad
     mov rbx,r13
 .changed:
     mov edi,r12d
@@ -1103,11 +1110,56 @@ wgt_ed_out_ch:                         ; DIL one ASCII hex character
     add rsp,8
     ret
 
-wgt_editor_content:                     ; EDI id -> EAX 1 or 0 unavailable
+wgt_editor_page_selector:             ; RDI field -> EAX 3+offset, zero other/bad
+    push rbx
+    lea rsi,[rel str_wed_page]
+.prefix:
+    mov al,[rsi]
+    test al,al
+    jz .number
+    cmp al,[rdi]
+    jne .bad
+    inc rsi
+    inc rdi
+    jmp .prefix
+.number:
+    mov rbx,rdi
+    call wgt_parse_dec
+    test rcx,rcx
+    jz .bad
+    cmp rcx,4
+    ja .bad
+    cmp rax,WED_MAX
+    ja .bad
+    cmp byte [rdx],0
+    jne .bad
+    cmp rcx,1
+    je .ok
+    cmp byte [rbx],'0'
+    je .bad
+.ok:
+    add eax,3
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop rbx
+    ret
+
+wgt_editor_content:                    ; original prefix ABI remains byte-exact
+    mov esi,-1
+    jmp wgt_editor_content_page
+
+; EDI live public editor, ESI exact byte offset (or -1 original prefix).
+; The original WIDGETGET content dispatcher owns principal/visibility/type gates.
+; Pages are passive: no allocation, selection/caret/undo mutation or repaint.
+wgt_editor_content_page:
     push rbx
     push r12
     push r13
+    push r14
     mov r12d,edi
+    mov r14d,esi
     xor esi,esi
     call wgt_editor_state
     test rax,rax
@@ -1117,6 +1169,11 @@ wgt_editor_content:                     ; EDI id -> EAX 1 or 0 unavailable
     call wgt_ed_ok
     test eax,eax
     jz .bad
+    cmp r14d,-1
+    je .valid
+    cmp r14d,[rbx+WED_LEN]
+    ja .bad
+.valid:
     lea rdi,[rel str_wed_len]
     call wgt_out_str
     mov edi,[rbx+WED_LEN]
@@ -1137,13 +1194,28 @@ wgt_editor_content:                     ; EDI id -> EAX 1 or 0 unavailable
     call wgt_out_str
     mov edi,[rbx+WED_LEFT]
     call wgt_out_dec
+    xor r12d,r12d
+    cmp r14d,-1
+    je .range
+    mov r12d,r14d
+    lea rdi,[rel str_wed_offset]
+    call wgt_out_str
+    mov edi,r12d
+    call wgt_out_dec
+.range:
+    lea r13d,[r12d+128]
+    cmp r13d,[rbx+WED_LEN]
+    jbe .bounded
+    mov r13d,[rbx+WED_LEN]
+.bounded:
     lea rdi,[rel str_wed_bytes]
     call wgt_out_str
-    xor r12d,r12d
-    mov r13d,[rbx+WED_LEN]
-    cmp r13d,128
-    jbe .hex
-    mov r13d,128
+    cmp r12d,r13d
+    jb .hex
+    cmp r14d,-1
+    je .complete                       ; preserve original empty-prefix bytes
+    lea rdi,[rel str_wed_page_empty]
+    call wgt_out_str
 .hex:
     cmp r12d,r13d
     jae .complete
@@ -1160,12 +1232,18 @@ wgt_editor_content:                     ; EDI id -> EAX 1 or 0 unavailable
     inc r12d
     jmp .hex
 .complete:
+    cmp r14d,-1
+    je .end_fields
+    lea rdi,[rel str_wed_next]
+    call wgt_out_str
+    mov edi,r13d
+    call wgt_out_dec
+.end_fields:
     lea rdi,[rel str_wed_complete]
     call wgt_out_str
     xor edi,edi
-    cmp dword [rbx+WED_LEN],128
-    seta dil
-    xor edi,1
+    cmp r13d,[rbx+WED_LEN]
+    sete dil
     call wgt_out_dec
     lea rdi,[rel str_wed_end]
     call wgt_out_str
@@ -1174,6 +1252,7 @@ wgt_editor_content:                     ; EDI id -> EAX 1 or 0 unavailable
 .bad:
     xor eax,eax
 .out:
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -1329,6 +1408,7 @@ wgt_editor_type: dd -1
 str_wt_editor: db 'editor',0
 str_wed_empty: db 0
 str_wed_hex: db 'hex',0
+str_wed_insert_hex: db 'insert_hex',0
 str_wed_undo: db 'undo',0
 str_wed_select: db 'select',0
 str_wed_context: db ' kind=editor source=',0
@@ -1338,6 +1418,10 @@ str_wed_anchor: db ' anchor=',0
 str_wed_top: db ' top=',0
 str_wed_left: db ' left=',0
 str_wed_bytes: db ' text_hex=',0
+str_wed_page: db "content.",0
+str_wed_offset: db " offset=",0
+str_wed_next: db " next=",0
+str_wed_page_empty: db "-",0
 str_wed_complete: db ' complete=',0
 str_wed_end: db ' read=public_editor set=unchecked authority=unchecked action=na end=1',0
 str_wed_digits: db '0123456789abcdef'

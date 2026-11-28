@@ -1,6 +1,6 @@
 ;; MODULE svc/command_hook
 ;; LAYER 5
-;; EXPORTS command_hook_request_copy, command_hook_request_matches, command_hook_default_instance, command_hook_declare, command_hook_edge_register, command_hook_scrub, command_hook_refuse, command_hook_arg, command_hook_arg_reset, command_hook_arg_str, command_hook_arg_strn, command_hook_arg_dec, hook_p_op, command_hook_out_reset, command_hook_out_str, command_hook_out_strn, command_hook_out_dec, command_hook_out_ready, command_hook_out_buf, command_hook_word_eq, command_hook_after_word, command_hook_parse_dec, command_hook_request_owner
+;; EXPORTS command_hook_request_copy, command_hook_request_matches, command_hook_default_instance, command_hook_declare, command_hook_edge_register, command_hook_scrub, command_hook_refuse, command_hook_arg, command_hook_arg_reset, command_hook_arg_str, command_hook_arg_strn, command_hook_arg_dec, hook_p_op, command_hook_out_reset, command_hook_out_str, command_hook_out_strn, command_hook_out_dec, command_hook_out_ready, command_hook_out_buf, command_hook_word_eq, command_hook_after_word, command_hook_parse_dec, command_hook_parse_u64, command_hook_request_owner
 ;; IMPORTS core/lib/fmt, core/lib/str, core/lib/mem, svc/command, svc/command_auth, svc/command_card, sec/session
 ;; CAPS
 ;; OWNER saga:command
@@ -46,7 +46,8 @@
 HOOK_EDGE_MAX  equ 128          ; event indices remain byte-sized; discovery pages by bytes
 HOOK_CAT_BYTES equ 768          ; complete entry bytes; room for header, cursor and footer
 HOOK_LINE_MAX  equ 192          ; request text copied once, NUL-bounded
-HOOK_ARG_MAX   equ 224          ; the native argument an edge plans
+HOOK_ARG_MAX   equ 224          ; existing edge argument budget
+HOOK_COMMAND_MAX equ 4096      ; only exact INPUT command: requests use this staging
 HOOK_OUT_MAX   equ 1024         ; retained budget for existing hook adapters/catalog
 HOOK_OUT_CAP   equ 2048         ; actual staging: complete native CPU observation row
 HOOK_EV_MAX    equ 16           ; event ring (power of two)
@@ -160,6 +161,11 @@ hook_parse:
     mov  [rel hook_p_inst], rax
     mov  [rel hook_p_rest], rax
     mov  dword [rel hook_p_op], HOP_LIST
+    ; Preserve every original edge budget; only the new exact command prefix widens.
+    mov byte [rel hook_command_wide],0
+    call hook_command_request_limit
+    mov r12d,eax
+    dec r12d
     ; copy the request text once (bounded; an over-long line is refused whole)
     lea  rdi, [rel hook_line]
     xor  ecx, ecx
@@ -169,7 +175,7 @@ hook_parse:
     mov  al, [rsi + rcx]
     test al, al
     jz   .copied
-    cmp  ecx, HOOK_LINE_MAX - 1
+    cmp  ecx, r12d
     jae  .long
     mov  [rdi + rcx], al
     inc  ecx
@@ -317,6 +323,29 @@ hook_parse:
     pop  rbx
     ret
 
+; Only INPUT command:<live-name> receives the bridge request budget.
+; Prefix comparison stops at the first mismatch/NUL; other operations and
+; lookalike names retain HOOK_LINE_MAX and their old native argument bounds.
+hook_command_request_limit:
+    mov eax,HOOK_LINE_MAX
+    test rsi,rsi
+    jz .out
+    xor ecx,ecx
+.next:
+    lea rdx,[rel str_hook_command_input]
+    mov dl,[rdx+rcx]
+    test dl,dl
+    jz .wide
+    cmp dl,[rsi+rcx]
+    jne .out
+    inc ecx
+    jmp .next
+.wide:
+    mov byte [rel hook_command_wide],1
+    mov eax,HOOK_COMMAND_MAX
+.out:
+    ret
+
 ; hook_plan_edge -> RAX = registered native verb id, or -1 with EAX status in
 ;   hook_plan_status. Runs the edge's plan into command_hook_arg (OBSERVE plans
 ;   as GET). Pure: reads no state outside the edge's own planner.
@@ -382,6 +411,11 @@ hook_arg_value:
     ret
 .u64:
     lea  rdi, [rel command_hook_arg]
+    cmp byte [rel hook_command_wide],0
+    je .legacy_u64
+    call command_hook_parse_u64
+    ret
+.legacy_u64:
     call command_hook_parse_dec
     ret
 
@@ -817,11 +851,11 @@ hook_catalog_fit:
 command_hook_scrub:
     lea  rdi, [rel command_hook_arg]
     xor  esi, esi
-    mov  edx, HOOK_ARG_MAX
+    mov  edx, HOOK_COMMAND_MAX
     call memset
     lea  rdi, [rel hook_line]
     xor  esi, esi
-    mov  edx, HOOK_LINE_MAX
+    mov  edx, HOOK_COMMAND_MAX
     jmp  memset
 
 ; hook_owner_read(RDI = req) -> EAX 1 when the caller may read owner-only hook
@@ -1296,6 +1330,37 @@ command_hook_parse_dec:
 .out:
     ret
 
+; command_hook_parse_u64(RDI) -> RAX=value, EDX=digits (0 on malformed or
+; overflow). Whole unsigned token; all 20 digits of UINT64_MAX are preserved.
+; The prefix parser above remains unchanged for existing bounded grammars.
+command_hook_parse_u64:
+    xor eax,eax
+    xor edx,edx
+    mov r8,1844674407370955161
+.loop:
+    movzx ecx,byte [rdi+rdx]
+    test cl,cl
+    jz .out
+    sub ecx,'0'
+    cmp ecx,9
+    ja .bad
+    cmp rax,r8
+    ja .bad
+    jb .append
+    cmp ecx,5
+    ja .bad
+.append:
+    imul rax,rax,10
+    add rax,rcx
+    inc edx
+    cmp edx,20
+    jbe .loop
+.bad:
+    xor eax,eax
+    xor edx,edx
+.out:
+    ret
+
 ; hook_parse_hex(RDI) -> RAX = value, EDX = digit count (0 = not hex or > 16 digits
 ;   or trailing garbage). The whole token must be hex.
 hook_parse_hex:
@@ -1345,6 +1410,9 @@ command_hook_arg_reset:
 command_hook_arg_str:
     mov  rax, [rel hook_arg_cur]
     lea  rdx, [rel command_hook_arg + HOOK_ARG_MAX - 1]
+    cmp byte [rel hook_command_wide],0
+    je .l
+    lea rdx,[rel command_hook_arg + HOOK_COMMAND_MAX - 1]
 .l:
     mov  cl, [rdi]
     test cl, cl
@@ -1367,6 +1435,9 @@ command_hook_arg_str:
 command_hook_arg_strn:
     mov  rax, [rel hook_arg_cur]
     lea  rdx, [rel command_hook_arg + HOOK_ARG_MAX - 1]
+    cmp byte [rel hook_command_wide],0
+    je .l
+    lea rdx,[rel command_hook_arg + HOOK_COMMAND_MAX - 1]
 .l:
     test esi, esi
     jz   .out
@@ -1564,6 +1635,8 @@ hook_busy:         db 0
 hook_p_has_since:  db 0
 hook_arg_overflow: db 0
 command_hook_out_ready: db 0
-hook_line:         times HOOK_LINE_MAX db 0
-command_hook_arg:  times HOOK_ARG_MAX db 0
+hook_command_wide: db 0
+str_hook_command_input: db "INPUT command:",0
+hook_line:         times HOOK_COMMAND_MAX db 0
+command_hook_arg:  times HOOK_COMMAND_MAX db 0
 command_hook_out_buf: times HOOK_OUT_CAP db 0

@@ -1,7 +1,7 @@
 ;; MODULE hv/boundary_observation
 ;; LAYER 5
 ;; EXPORTS hv_boundary_observe, hv_boundary_render, hv_boundary_render_amd, hv_boundary_render_intel
-;; IMPORTS hv/boundary, hv/vmx, hv/vm_profile, core/lib/sha256
+;; IMPORTS hv/boundary, hv/vmx, hv/vm_profile, core/lib/sha256, sec/cpu_boundary_executor
 ;; CAPS
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
@@ -91,7 +91,9 @@ hv_boundary_observe:
     je .amd_copy
     cmp rax, 4
     je .amd_copy
-    cmp rax, 7
+    cmp rax,7
+    je .amd_copy
+    cmp rax,8
     jne .amd_done
 .amd_copy:
     lea rdi, [rdx + BNO_AMD_INPUT]
@@ -298,6 +300,21 @@ hv_boundary_render_common:
     lea rdi, [rbx + BNO_AMD_INPUT]
     mov esi, 200
     call vp_out_hex
+    ; Read-only boot-lifetime diagnostics. Query never attempts an MSR.
+    lea rdi,[rel str_bno_hp_msr]
+    call hv_out_str
+    lea rdi,[rel cpu_hp_msr_diagnostics]
+    mov ecx,33
+.hp_diag_scan:
+    cmp qword [rdi],0
+    jne .hp_diag_found
+    add rdi,64
+    dec ecx
+    jnz .hp_diag_scan
+    lea rdi,[rel cpu_hp_msr_diagnostics] ; all zero: explicit no recorded fault
+.hp_diag_found:
+    mov esi,64                        ; bounded first failed CPU, full APIC
+    call vp_out_hex
     jmp .profile
 .intel_page:
     lea rdi, [rel str_bno_intel_present]
@@ -340,6 +357,7 @@ str_bno_pre: db " GUESTVM BOUNDSTAT rev=1 scope=linux_entry observed=", 0
 str_bno_amd_pre: db " GUESTVM BOUNDSTAT rev=2 scope=linux_entry format=amd200 observed=", 0
 str_bno_amd_present: db " amd_present=", 0
 str_bno_amd_input: db " amd_input=", 0
+str_bno_hp_msr: db " hp_msr_diag=",0
 str_bno_intel_pre: db " GUESTVM BOUNDSTAT rev=3 scope=linux_entry format=intel232 observed=", 0
 str_bno_intel_present: db " intel_present=", 0
 str_bno_intel_input: db " intel_input=", 0

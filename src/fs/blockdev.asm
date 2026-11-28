@@ -1771,6 +1771,8 @@ blk_storage_identity:
     mov dword [r12],1
     movzx eax,byte [rel ahci_vmd_child]
     mov [r12+4],eax
+    test eax,eax
+    jnz .ahci_vmd_identity
     mov dword [r12+8],1
     mov eax,[rel ahci_busno]
     mov [r12+12],eax
@@ -1778,6 +1780,25 @@ blk_storage_identity:
     mov [r12+16],eax
     mov eax,[rel ahci_fn]
     mov [r12+20],eax
+    jmp .ahci_unit
+.ahci_vmd_identity:
+    ; Original attach cached this selected child's offset, not the root or
+    ; legacy scan BDF. No config access or driver selection in the projection.
+    mov rdx,[rel ahci_vmd_cfg_offset]
+    cmp rdx,-1
+    je .ahci_unit                          ; absent identity stays kind0
+    mov dword [r12+8],1
+    mov rax,rdx
+    shr rax,20
+    mov [r12+12],eax
+    mov rax,rdx
+    shr rax,15
+    and eax,31
+    mov [r12+16],eax
+    shr rdx,12
+    and edx,7
+    mov [r12+20],edx
+.ahci_unit:
     lea rax,[rel ahci_port]
     mov eax,[rax+r13*4]
     mov [r12+24],eax

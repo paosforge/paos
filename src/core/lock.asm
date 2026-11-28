@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/lock
 ;; LAYER 1
 ;; EXPORTS spin_acquire, spin_try_acquire, spin_release
-;; IMPORTS
+;; IMPORTS boot/serial
 ;; CAPS
 ;; OWNER saga:core
 ; ============================================================================
@@ -18,6 +19,7 @@
 
 ; spin_acquire(RDI = addr of a 1-byte lock) -> lock held. clobbers RAX.
 spin_acquire:
+    RUNTIME_LOCK 5
     mov  al, 1
 .spin:
     xchg al, byte [rdi]                     ; xchg r/m is implicitly LOCKed
@@ -26,6 +28,7 @@ spin_acquire:
     pause
     jmp  .spin
 .held:
+    RUNTIME_LOCK 6
     ret
 
 ; spin_try_acquire(RDI = addr of a 1-byte lock) -> EAX=1 held, EAX=0 busy.
@@ -37,9 +40,18 @@ spin_try_acquire:
     test al, al
     setz al
     movzx eax, al
+%ifdef PAOS_RUNTIME_PROGRESS_DIAG
+    pushfq
+    test eax, eax
+    jz .not_observed
+    RUNTIME_LOCK 6
+.not_observed:
+    popfq
+%endif
     ret
 
 ; spin_release(RDI = addr of a 1-byte lock) -> lock free.
 spin_release:
+    RUNTIME_LOCK 7
     mov  byte [rdi], 0
     ret

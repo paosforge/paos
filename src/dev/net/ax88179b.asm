@@ -814,6 +814,7 @@ axb_diag_phy: dd 0
 axb_diag_controls: dq 0
 axb_diag_setup: dq 0
 axb_diag_result: dq 0
+axb_discovery_count: dq 0           ; cached enum high-water, no port probing
 axb_rx_seen: dq 0
 axb_rx_snapshot: times 64 db 0
 %if PAOS_LAB_AX88179B_RX_BEACON
@@ -960,6 +961,19 @@ ax88179b_lifecycle_poll:
     lock cmpxchg [rel axb_busy],ecx
     jne .out
     sub rsp,8
+    ; Cooperative enumeration can append an attached device after the boot
+    ; binder (including after the nulldev). Inspect each enlarged cached
+    ; inventory once, under the same runtime owner. The exact existing binder
+    ; retains policy/identity/HC-op checks and sticky claim before any transfer.
+    ; Claimed/retired attempts never re-enter discovery or replay uncertain I/O.
+    cmp byte [rel axb_state],0
+    jne .lifetime
+    call usb_dev_count
+    cmp rax,[rel axb_discovery_count]
+    jbe .release
+    mov [rel axb_discovery_count],rax
+    call ax88179b_selftest
+.lifetime:
     lea rdi,[rel axb_life]
     call ax_lifecycle_poll
     cmp dword [rel axb_life+ax_lifetime.phase],2

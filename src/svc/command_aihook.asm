@@ -225,7 +225,7 @@ command_aihook_submit_authorized:
     push r14
     push r15
     push rbp
-    sub  rsp, 16                         ; frame-private PID/epoch; handlers may clobber r15/rbp
+    sub  rsp, 16                         ; frame-private PID/epoch; r15/rbp saved too, beyond the handler contract
     mov  r12, rdi                         ; registry verb id
     mov  r13, rsi                         ; typed argument
     call principal_execution_snapshot

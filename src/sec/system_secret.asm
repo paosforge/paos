@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/system_secret
 ;; LAYER 5
 ;; EXPORTS system_secret_preebs, system_secret_take, system_secret_discard, system_secret_hkdf, sysx_state, sysx_migration_aware, sysx_manifest_seq, sysx_replaced
@@ -93,7 +94,9 @@ system_secret_preebs:
     lea  r9, [rel sysx_io_size]
     lea  rax, [rel sysx_secret_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 141, 3 ; EFI before; scalar site only
     call [r12 + SYSX_RT_GETVAR]
+    RUNTIME_PROGRESS 141, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .found
     mov  rdx, SYSX_EFI_NOT_FOUND
@@ -135,7 +138,9 @@ system_secret_preebs:
     lea  r9, [rel sysx_io_size]
     lea  rax, [rel sysx_secret_rt_record]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 142, 3 ; EFI before; scalar site only
     call [r12 + SYSX_RT_GETVAR]
+    RUNTIME_PROGRESS 142, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .rt_read
     mov  rdx, SYSX_EFI_NOT_FOUND
@@ -178,7 +183,9 @@ system_secret_preebs:
     lea  r9, [rel sysx_io_size]
     lea  rax, [rel sysx_secret_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 143, 3 ; EFI before; scalar site only
     call [r12 + SYSX_RT_GETVAR]
+    RUNTIME_PROGRESS 143, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .failed
     cmp  dword [rel sysx_io_attrs], SYSX_ATTRS
@@ -335,7 +342,9 @@ sysx_write:
     mov  r9d, SYSX_SIZE
     lea  rax, [rel sysx_secret_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 74, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 74, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     xor  eax, eax
@@ -371,7 +380,9 @@ sysx_delete:
     xor  r8d, r8d
     xor  r9d, r9d
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 75, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 75, 2 ; EFI after; original status preserved
     test rax, rax
     jz   .ok
     mov  rdx, SYSX_EFI_NOT_FOUND

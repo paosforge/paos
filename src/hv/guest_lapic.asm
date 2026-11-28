@@ -135,7 +135,7 @@ glv_reset_one:
 glapic_reset:
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_0002008a
     push r8
     lea  r8, [rel glapic_state]
     xor  ecx, ecx
@@ -161,7 +161,7 @@ glapic_reset:
 glapic_set_vcpus:
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000200a4
     mov  eax, 1
     lea  ecx, [rdi - 1]
     cmp  ecx, GLAPIC_VCPU_MAX - 1
@@ -1101,3 +1101,11 @@ glapic_vcpus: resd 1
 glapic_on: resb 1
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_guest_lapic
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_0002008a:
+    mov esi, 0x0002008A
+    jmp vcb_fail_stop_detail
+vcb_pred_000200a4:
+    mov esi, 0x000200A4
+    jmp vcb_fail_stop_detail

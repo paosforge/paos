@@ -29,6 +29,8 @@ enum {
     PRC_REPROVISION = 5,
     PRC_RETURN_PREVIOUS = 3,
     PRC_CLEAR_HW_SUSPECT = 4,
+    PRC_RETURN_OS_WINDOWS = 6,
+    PRC_RETURN_OS_LINUX = 7,
     PRC_CAP_BOOT = UINT64_C(0x0008000000000000),
     PRC_MONOTONIC_CLOCK = 1,
     PRC_MAX_LIFETIME = 60,
@@ -311,6 +313,35 @@ int prc_verify_clear_request(
         key_id, target_id, boot_nonce, replay_floor, monotonic_now,
         manifest_sha, public_pem, public_pem_size, accepted_sequence,
         PRC_CLEAR_HW_SUSPECT);
+}
+
+/* PRQ1 op=6/7 (rc-root 11-21): the owner returns the machine to its installed
+ * Windows (6) or Linux (7) firmware option, the same resolver and BootNext writer
+ * as the physical local choice, so a quarantined estate never needs a console.
+ * Same envelope, challenge, key, target, manifest and replay rules as op=1; the
+ * operation byte, and with it the OS, is inside the signed region. Only one of the
+ * two operations can verify a given request; *windows is 1 or 0 on success. */
+int prc_verify_os_return_request(
+                       const uint8_t expected_challenge[PRC_CHALLENGE_SIZE],
+                       const uint8_t *request, size_t request_size,
+                       const uint8_t key_id[32], const uint8_t target_id[32],
+                       uint64_t boot_nonce, uint64_t replay_floor,
+                       uint64_t monotonic_now,
+                       const uint8_t manifest_sha[32],
+                       const uint8_t *public_pem, size_t public_pem_size,
+                       uint64_t *accepted_sequence, int *windows) {
+    if (windows) *windows = -1;
+    if (accepted_sequence) *accepted_sequence = 0;
+    if (!windows || !request || request_size != PRC_REQUEST_SIZE ||
+        (request[8] != PRC_RETURN_OS_WINDOWS && request[8] != PRC_RETURN_OS_LINUX))
+        return -1;
+    uint8_t operation = request[8];
+    if (verify_boot_request(expected_challenge, request, request_size,
+            key_id, target_id, boot_nonce, replay_floor, monotonic_now,
+            manifest_sha, public_pem, public_pem_size, accepted_sequence,
+            operation)) return -1;
+    *windows = operation == PRC_RETURN_OS_WINDOWS;
+    return 0;
 }
 
 /* PRQ1 op=2 preserves the installed return wire while binding an update to

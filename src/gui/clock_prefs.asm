@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE gui/clock_prefs
 ;; LAYER 6
 ;; EXPORTS clock_prefs_load, clock_prefs_persist, clock_prefs_state, clock_prefs_clock_match
@@ -261,7 +262,9 @@ clock_prefs_getvar:
     sub  rsp, 48
     lea  rbx, [rel clock_prefs_stage]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 43, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 43, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .read
@@ -379,7 +382,9 @@ clock_prefs_setvar:
     sub  rsp, 48
     lea  rbx, [rel clock_prefs_stage]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 44, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 44, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad
@@ -393,7 +398,9 @@ clock_prefs_setvar:
     sub  rsp, 48
     lea  rbx, [rel clock_prefs_verify]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 45, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact readback
+    RUNTIME_PROGRESS 45, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad

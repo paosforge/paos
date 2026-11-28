@@ -77,7 +77,7 @@ HV_SLAT_KINDS       equ 6
 hv_ops_init:
     ; S7: backend/profile/topology stays frozen through full retirement.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_00050050
     push rbx
     push r12
 
@@ -660,3 +660,8 @@ str_hvops_m_split:    db "[PAOS64] P8 hv_ops: vmx + svm vtables registered [hv.o
 str_hvops_m_vmx:      db "[PAOS64] P8 hv_ops: Intel VMX backend is real [hv.ops.vmx.real]", 13, 10, 0
 str_hvops_m_svm:      db "[PAOS64] P8 hv_ops: AMD SVM backend registered, guest gated by the START floor [hv.ops.svm.stub]", 13, 10, 0
 str_hvops_m_selected: db "[PAOS64] P8 hv_ops: active backend selected from CPUID vendor [hv.ops.dispatch.selected]", 13, 10, 0
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_00050050:
+    mov esi, 0x00050050
+    jmp vcb_fail_stop_detail

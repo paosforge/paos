@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/service_progress
 ;; LAYER 5
 ;; EXPORTS service_progress_enter, service_progress_exit, service_progress_status_sent, service_progress_authstat_begin, service_progress_authstat_stage, service_progress_rmp1_begin, service_progress_rmp1_event, service_progress_rmp1_start, service_progress_plain_rx, service_progress_plain_tx, service_progress_prerx_status, service_progress_prerx_slice_enter, service_progress_prerx_slice_return
-;; IMPORTS boot/header, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id, core/reset_wipe, svc/command_udp, hv/vmx
+;; IMPORTS boot/header, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id, core/reset_wipe, svc/command_udp, hv/vmx, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ;; CONTEXT: bsp_only
@@ -429,7 +430,9 @@ service_progress_publish:
     sub rsp, 48                        ; MS ABI shadow, fifth arg, alignment
     lea rbx, [rel sp_record]
     mov [rsp+32], rbx
+    RUNTIME_PROGRESS 108, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 108, 2 ; EFI after; original status preserved
     add rsp, 48
     test rax, rax
     jz .out

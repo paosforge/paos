@@ -5,7 +5,9 @@
 ;; CAPS
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
-; A signed, optional A1S1 selector is part of the PaOS image, never ESP data.
+; Signed optional selection is part of the PaOS image, never ESP data.
+; A1S2 is a separate sole-NIC/boot_only contract in a1_sole_selection.asm.
+; The A1S1 contract below continues to require distinct control/guest NICs.
 ; It binds the AUTH2 SMBIOS-derived node id, exact control and guest PCI facts,
 ; and the complete built-in profile digest. No selector is enabled by default.
 ; This reserves one endpoint from native bind; it grants no DMA/reset authority.
@@ -16,6 +18,20 @@
 ; control16,guest16,profile_sha32. Each PCI tuple: packed BDF u32, vendev u32,
 ; class/revision u32, subsystem u32. Segment zero, Ethernet type-0 only.
 
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%error "A1S1 and A1S2 selections are mutually exclusive"
+%endif
+%ifndef PAOS_DRIVER_DOMAIN_PROFILE_INC
+%error "signed sole-NIC selection requires its complete built-in profile"
+%endif
+%ifndef PAOS_NATIVE_DRIVER_DEFAULT
+%error "signed sole-NIC selection requires immutable boot_only default"
+%elif PAOS_NATIVE_DRIVER_DEFAULT != 1
+%error "signed sole-NIC selection requires immutable boot_only default"
+%endif
+%endif
+
 %ifdef PAOS_A1_SERVICE_SELECTION_INC
 %ifndef PAOS_DRIVER_DOMAIN_PROFILE_INC
 %error "signed A1 service selection requires its complete built-in profile"
@@ -23,6 +39,9 @@
 %endif
 
 a1_service_select:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    jmp a1_sole_select
+%endif
     push rbx
     push r12
     push r13
@@ -179,6 +198,9 @@ a1_service_pci_identity:
 
 ; Exact selected built-in profile and full-width packed BDF -> EAX1/0.
 a1_service_match:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    jmp a1_sole_match
+%endif
     xor eax,eax
 %ifdef PAOS_A1_SERVICE_SELECTION_INC
 %ifdef PAOS_DRIVER_DOMAIN_PROFILE_INC
@@ -299,6 +321,16 @@ a1_service_policy:
 %if a1_service_policy.end-a1_service_policy != 96
 %error "A1 service selector must contain exactly one A1S1/96 descriptor"
 %endif
+%endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+align 8,db 0
+a1_service_policy:
+%include PAOS_A1_SOLE_SELECTION_INC
+.end:
+%if a1_service_policy.end-a1_service_policy != 128
+%error "sole-NIC selector must contain exactly one A1S2/128 descriptor"
+%endif
+%include "hv/a1_sole_selection.asm"
 %endif
 %include "core/abi/wdata.inc"
 %macro WDATA_a1_service_selection 0

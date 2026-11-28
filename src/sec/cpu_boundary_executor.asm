@@ -1,7 +1,7 @@
 ;; MODULE sec/cpu_boundary_executor
 ;; LAYER 2
-;; EXPORTS cpu_boundary_execute, cpu_boundary_context_enter, cpu_boundary_context_exit
-;; IMPORTS sec/cpu_security, sec/cpu_boundary_policy, sec/cpu_boundary_selector, sec/cpu_microcode_checked, core/smp
+;; EXPORTS cpu_boundary_execute, cpu_boundary_context_enter, cpu_boundary_context_exit, cpu_hp_msr_failure, cpu_hp_msr_diagnostics
+;; IMPORTS sec/cpu_security, sec/cpu_boundary_policy, sec/cpu_boundary_selector, sec/cpu_microcode_checked, core/smp, core/idt
 ;; CAPS
 ;; OWNER saga:security
 ;; LOCK: cbc_lock PROTECTS cbc_generation, cbc_slots
@@ -11,7 +11,7 @@
 ; supplies mapped extents and does not yield/migrate during this call. DF=0.
 ; Caller owns entry/exit placement, interrupt/NMI handling and all GPR custody.
 ;
-; Input32 bytes: u64 version=1,2,3 or4, host-required normalized floor, required action
+; Input32 bytes: u64 version=1,2,3,4,6,7 or8, normalized host floor, action
 ; mask, reserved=0. Action meanings are the integrated planner's IBPB1,
 ; L1D2, VERW4, RSB8. IBPB, L1D_FLUSH and memory-VERW are implemented HERE;
 ; RSB8 uses bounded software filling or enumerated AMD RAP clearing below.
@@ -19,9 +19,11 @@
 ; advertising or virtual MSR contracts can be supplied through this API.
 ; Every call samples the actual native CPU; caller-supplied vendor/capture or
 ; implementation assertions are not accepted. Hypervisor observations refuse.
-; Version3 is exact HP legacy AMD: normalized SSBD4 means LS_CFG10, actions9
+; Versions3/8 are exact HP legacy AMD: normalized SSBD4 means LS_CFG10, actions9
 ; require IBPB plus software32CALL fill, guest bits0. DE_CFG1 and LS_CFG10 are
-; permanent host floors, all other raw bits preserved. See cpu_hp_policy_v3.md.
+; permanent host floors, all other raw bits preserved. Version8 retains full
+; guarded custody diagnostics; it never grants version3 exclusive custody.
+; See cpu_hp_policy_v3.md and cpu_hp_full_v8.md.
 ; Version6 Intel/7 AMD implement spec073 full-default execution. Unknown
 ; models/patches are not refused. Version6 adds BHB16/PBRSB32/MCU-repair64;
 ; version7 uses reported SSBD plus a software return-fill fallback. A legal
@@ -173,8 +175,11 @@ cpu_boundary_execute_common:
     je   .version_ok
     cmp  qword [r12], 4
     je   .version_ok
+    cmp  qword [r12], 8
+    je   .hp_request
     cmp  qword [r12], 3
     jne  .bad_request
+.hp_request:
     cmp  qword [r12 + 8], 4
     jne  .bad_request
     cmp  qword [r12 + 16], 9
@@ -211,6 +216,8 @@ cpu_boundary_execute_common:
 .legacy_vendor:
     cmp  qword [r12], 4
     je   .srso_sample
+    cmp  qword [r12], 8
+    je   .hp_sample
     cmp  qword [r12], 3
     je   .hp_sample
     cmp  qword [r12], 2
@@ -230,6 +237,10 @@ cpu_boundary_execute_common:
     mov  rdi, rsp
     call cpu_boundary_hp_sample
 .sample_status:
+    cmp eax,18
+    je .hp_report
+    cmp eax,19
+    je .hp_report
     test eax, eax
     jnz  .bad_capture
 .sample_ready:
@@ -340,6 +351,8 @@ cpu_boundary_execute_common:
     or   qword [rsp + CBE_INPUT + CBI_EXECUTORS], 8
     jmp  .plan
 .amd_rap:
+    cmp  qword [r12], 8
+    je   .rsb_cr4
     cmp  qword [r12], 3
     je   .rsb_cr4                       ; exact scoped legacy AMD software fill
     cmp  dword [rsp + CSS_VENDOR], 2
@@ -403,6 +416,8 @@ cpu_boundary_execute_common:
     jnz  .full_diagnostics_ready
     or   qword [rsp+CBE_PLAN+CBO_HW_MISSING],4
 .full_diagnostics_ready:
+    cmp  qword [r12], 8
+    je   .hp_controls
     cmp  qword [r12], 3
     je   .hp_controls
     cmp  qword [rsp + CSS_MASK], 0
@@ -430,53 +445,87 @@ cpu_boundary_execute_common:
     call cpu_boundary_wrmsr
     jmp  .actions
 .hp_controls:
-    ; Never clear these host floors. Caller excludes sibling/control writers.
-    ; LFENCE dispatch serialization is an actual family17 DE_CFG control.
-    mov  ecx, 0xC0011029
-    call cpu_boundary_rdmsr
-    shl  rdx, 32
-    or   rax, rdx
-    or   rax, 2
-    mov  rdx, rax
-    shr  rdx, 32
-    mov  ecx, 0xC0011029
-    call cpu_boundary_wrmsr
-    mov  ecx, 0xC0011029
-    call cpu_boundary_rdmsr
-    test eax, 2
-    jz   .hp_control_refused
-    mov  ecx, 0xC0011020
-    call cpu_boundary_rdmsr
-    shl  rdx, 32
-    or   rax, rdx
-    test r14, r14
-    jz   .hp_live
-    mov  [r14], rax                     ; actual raw LS_CFG before
+    ; Permanent host floors: preserve every live bit and verify the exact
+    ; RMW result. A supported instruction which refuses a bit is not a #GP.
+    mov ecx,0xc0011029
+    call cpu_hp_rdmsr_safe
+    jc .hp_read_fault
+    shl rdx,32
+    or rax,rdx
+    or rax,2
+    mov [rsp+CBE_FULL_MASK],rax
+    mov rdx,rax
+    shr rdx,32
+    call cpu_hp_wrmsr_safe
+    jc .hp_write_fault
+    call cpu_hp_rdmsr_safe
+    jc .hp_read_fault
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[rsp+CBE_FULL_MASK]
+    jne .hp_mismatch
+    mov ecx,0xc0011020
+    call cpu_hp_rdmsr_safe
+    jc .hp_read_fault
+    shl rdx,32
+    or rax,rdx
+    test r14,r14
+    jz .hp_live
+    mov [r14],rax
 .hp_live:
-    or   rax, 1 << 10                   ; family17 shared-core SSBD
-    mov  rdx, rax
-    shr  rdx, 32
-    mov  ecx, 0xC0011020
-    call cpu_boundary_wrmsr
-    mov  ecx, 0xC0011020
-    call cpu_boundary_rdmsr
-    shl  rdx, 32
-    or   rax, rdx
-    test eax, 1 << 10
-    jz   .hp_control_refused
-    test r14, r14
-    jz   .actions
-    mov  [r14 + 8], rax                 ; actual raw readback, not SPEC_CTRL
-    jmp  .actions
-.hp_control_refused:
-    ; A write may already have installed a permanent floor, but no completed
-    ; boundary exists. Discard the earlier pure plan as well as its status.
+    or rax,1<<10
+    mov [rsp+CBE_FULL_MASK],rax
+    mov rdx,rax
+    shr rdx,32
+    call cpu_hp_wrmsr_safe
+    jc .hp_write_fault
+    call cpu_hp_rdmsr_safe
+    jc .hp_read_fault
+    shl rdx,32
+    or rax,rdx
+    cmp rax,[rsp+CBE_FULL_MASK]
+    jne .hp_mismatch
+    test r14,r14
+    jz .actions
+    mov [r14+8],rax
+    jmp .actions
+.hp_read_fault:
+    mov edx,1
+    xor r8d,r8d
+    jmp .hp_fault
+.hp_write_fault:
+    mov r8,rdx
+    shl r8,32
+    mov r9d,eax
+    or r8,r9
+    mov edx,2
+.hp_fault:
+    mov esi,ecx
+    mov ecx,r10d
+    xor r9d,r9d
+    mov edi,18
+    call cpu_hp_msr_record
+    mov eax,18
+    jmp .hp_report
+.hp_mismatch:
+    mov esi,ecx
+    mov r9,rax
+    mov r8,[rsp+CBE_FULL_MASK]
+    mov edi,19
+    mov edx,3
+    xor ecx,ecx
+    call cpu_hp_msr_record
+    mov eax,19
+.hp_report:
+    ; No executable plan or receipt survives a known unsupported control.
+    mov r11,rax
 %assign cbh_refuse_i 0
 %rep CBO_SIZE / 8
-    mov  qword [rsp + CBE_PLAN + cbh_refuse_i*8], 0
-%assign cbh_refuse_i cbh_refuse_i + 1
+    mov qword [rsp+CBE_PLAN+cbh_refuse_i*8],0
+%assign cbh_refuse_i cbh_refuse_i+1
 %endrep
-    jmp  .bad_capture
+    mov [rsp+CBE_PLAN+CBO_STATUS],r11
+    jmp .publish
 .actions:
     cmp  qword [r12],6
     jne  .ibpb_test
@@ -552,6 +601,8 @@ cpu_boundary_execute_common:
     test qword [rsp + CBE_PLAN + CBO_ACTIONS], 8
     jz   .l1d
     cmp  qword [r12],7
+    je   .rsb_fill
+    cmp  qword [r12], 8
     je   .rsb_fill
     cmp  qword [r12], 3
     je   .rsb_fill
@@ -808,8 +859,11 @@ cpu_boundary_context_common:
     je   .version_ok
     cmp  qword [r12], 4
     je   .version_ok
+    cmp  qword [r12], 8
+    je   .hp_request
     cmp  qword [r12], 3
     jne  .bad_request
+.hp_request:
     cmp  qword [r12 + 8], 4
     jne  .bad_request
     cmp  qword [r12 + 16], 9
@@ -867,6 +921,8 @@ cpu_boundary_context_common:
 .legacy_vendor:
     cmp  qword [r12], 4
     je   .srso_sample
+    cmp  qword [r12], 8
+    je   .hp_sample
     cmp  qword [r12], 3
     je   .hp_sample
     cmp  qword [r12], 2
@@ -886,6 +942,10 @@ cpu_boundary_context_common:
     mov  rdi, rsp
     call cpu_boundary_hp_sample
 .sample_status:
+    cmp eax,18
+    je .hp_refused
+    cmp eax,19
+    je .hp_refused
     test eax, eax
     jnz  .bad_capture
 .sample_ready:
@@ -977,6 +1037,10 @@ cpu_boundary_context_common:
     lea  r10, [rsp + CBC_CAPTURE]
     mov  r11, r15
     call cpu_boundary_execute_common
+    cmp eax,18
+    je .hp_refused
+    cmp eax,19
+    je .hp_refused
     test rax, rax
     jnz  .status                        ; pending slot, no usable return grant
     mov  rax, [rsp + CBC_CAPTURE + 24]
@@ -985,8 +1049,11 @@ cpu_boundary_context_common:
     cmp  qword [rsp + CBC_OP], 0
     jne  .exit_done
     mov  rax, [rsp + CBC_CAPTURE]
+    cmp  qword [r12], 8
+    je   .baseline_legacy
     cmp  qword [r12], 3
     jne  .baseline_normalized
+.baseline_legacy:
     shr  rax, 8                        ; raw LS_CFG10 -> normalized SSBD4
 .baseline_normalized:
     and  rax, [r14 + 40]
@@ -1006,8 +1073,11 @@ cpu_boundary_context_common:
     mov  [r13 + 8], rax
     mov  [r13 + 24], rax
     mov  rdx, [rsp + CBC_CAPTURE + 8]
+    cmp  qword [r12], 8
+    je   .after_legacy
     cmp  qword [r12], 3
     jne  .after_normalized
+.after_legacy:
     shr  rdx, 8
 .after_normalized:
     and  rdx, [r14 + 40]
@@ -1042,6 +1112,20 @@ cpu_boundary_context_common:
 .success:
     xor  eax, eax
     jmp  .status
+.hp_refused:
+    ; A #GP at the exact MSR opcode has no architectural MSR side effect;
+    ; a mismatch never grants execution. Permanent floors are never undone.
+    ; On exit the guest is retired by the VM caller, never resumed/credited.
+    test r14,r14
+    jz .hp_no_slot
+    mov qword [r14],0
+.hp_no_slot:
+%assign cbc_hp_i 0
+%rep CBO_SIZE / 8
+    mov qword [r13+cbc_hp_i*8],0
+%assign cbc_hp_i cbc_hp_i+1
+%endrep
+    jmp .status
 .bad_request:
     mov  eax, 11
     jmp  .status
@@ -1219,8 +1303,12 @@ cpu_boundary_hp_sample:
     call cpu_boundary_hp_scope
     test eax, eax
     jnz  .out
-    mov  ecx, 0xC0011020
-    call cpu_boundary_rdmsr
+    call cpu_hp_msr_failure
+    test eax,eax
+    jnz .out
+    mov ecx,0xc0011020
+    call cpu_hp_rdmsr_safe
+    jc .unsupported
     shr  eax, 8
     and  eax, 4
     mov  [r12 + CSS_CTRL], rax
@@ -1228,8 +1316,102 @@ cpu_boundary_hp_sample:
     mov  qword [r12 + CSS_CAPS], CS_CAP_IBPB | CS_CAP_SSBD
     mov  dword [r12 + CSS_CTRL_VALID], 1
     xor  eax, eax
+    jmp .out
+.unsupported:
+    mov edi,18
+    mov esi,ecx
+    mov edx,1
+    mov ecx,r10d
+    xor r8d,r8d
+    xor r9d,r9d
+    call cpu_hp_msr_record
+    mov eax,18
 .out:
     pop  r12
+    ret
+
+
+; Sticky first failure per dense CPU for this boot; slot32 means unknown
+; logical mapping and retains its full APIC (no truncation/array alias).
+; Return RAX=18 unsupported,19 mismatch,0 no failure. All other GPRs kept.
+cpu_hp_msr_failure:
+    push rcx
+    push rdx
+    push rsi
+    call smp_current_logical
+    cmp eax,32
+    jbe .index
+    mov eax,32
+.index:
+    shl eax,6
+    lea rcx,[rel cpu_hp_msr_diagnostics]
+    mov rax,[rcx+rax]
+    cmp eax,18
+    je .out
+    cmp eax,19
+    je .out
+    xor eax,eax
+.out:
+    pop rsi
+    pop rdx
+    pop rcx
+    ret
+
+; EDI=18/19, ESI=MSR, EDX=operation(1 read,2 write,3 readback mismatch),
+; ECX=fault vector(13/0), R8=expected, R9=observed. Preserve all GPRs.
+; First failure is immutable. Native callbacks are pinned/IF0; a reader
+; observing status1 sees publication in progress, never a successful row.
+cpu_hp_msr_record:
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    sub rsp,8
+    call smp_current_logical
+    cmp eax,32
+    jbe .index
+    mov eax,32
+.index:
+    shl eax,6
+    lea rbx,[rel cpu_hp_msr_diagnostics]
+    add rbx,rax
+    xor eax,eax
+    mov edx,1
+    lock cmpxchg [rbx],rdx
+    jne .out
+    call cpu_boundary_context_cpu
+    mov [rbx+8],rax
+    mov rax,[rsp+48]                   ; original RSI (MSR)
+    mov [rbx+16],rax
+    mov rax,[rsp+56]                   ; original RDX (operation)
+    mov [rbx+24],rax
+    mov rax,[rsp+64]                   ; original RCX (vector)
+    mov [rbx+32],rax
+    mov rax,[rsp+32]                   ; original R8
+    mov [rbx+40],rax
+    mov rax,[rsp+24]                   ; original R9
+    mov [rbx+48],rax
+    mov qword [rbx+56],1               ; diagnostic schema
+    mov rax,[rsp+40]                   ; original RDI (status), publish last
+    mov [rbx],rax
+.out:
+    add rsp,8
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
     ret
 
 ; Only hardware identity adapter; same canonical full-APIC native rail as SMP.
@@ -1244,6 +1426,8 @@ cbc_lock: resq 1
 cbc_generation: resq 1
 cbc_slots: resb CBC_SLOT_SIZE * CBC_SLOTS
 cbc_private_end:
+alignb 8
+cpu_hp_msr_diagnostics: resb 33*64
 %endmacro
 WDATA_BSS_DEFER WDATA_BSS_sec_cpu_boundary_context
 
@@ -1268,7 +1452,7 @@ cpu_boundary_amd_full_sample:
     mov eax,0x80000021
     xor ecx,ecx
     call cpu_security_cpuid
-    mov r13d,ecx
+    mov r13d,eax                       ; VERW_CLEAR is leaf21 EAX bit5
     mov edx,eax
     mov esi,1
     jmp .scope
@@ -1278,6 +1462,10 @@ cpu_boundary_amd_full_sample:
 .scope:
     mov rdi,r12
     call cpu_boundary_amd_scope
+    test eax,eax
+    jz .verw_known
+    mov rdi,r12
+    call cpu_boundary_amd_tsa_patch_scope
     test eax,eax
     jz .verw_known
     test r13d,1<<5

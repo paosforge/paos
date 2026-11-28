@@ -1,6 +1,6 @@
 ;; MODULE gui/hook_edges_display
 ;; LAYER 6
-;; EXPORTS hook_display_edge_declare, hook_display_plan, hook_display_post
+;; EXPORTS hook_display_edge_declare, hook_display_plan, hook_display_state_plan, hook_display_post
 ;; IMPORTS svc/command, svc/command_hook, gui/command_res
 ;; CAPS
 ;; OWNER saga:command
@@ -29,10 +29,38 @@ hook_display_edge_declare:
     mov  qword [rbx + HE_WITNESS], 0
     mov  rdi, rbx
     call command_hook_edge_register
+    lea  rbx, [rel hook_edge_display_state]
+    lea  rax, [rel str_hdi_state_name]
+    mov  [rbx + HE_NAME], rax
+    lea  rax, [rel str_hdi_kind]
+    mov  [rbx + HE_KIND], rax
+    lea  rax, [rel str_hdi_state_schema]
+    mov  [rbx + HE_SCHEMA], rax
+    lea  rax, [rel hook_display_state_plan]
+    mov  [rbx + HE_PLAN], rax
+    lea  rax, [rel hook_display_post]
+    mov  [rbx + HE_POST], rax
+    lea  rax, [rel gres_out_buf]
+    mov  [rbx + HE_OBUF], rax
+    lea  rax, [rel gres_out_ready]
+    mov  [rbx + HE_OREADY], rax
+    mov  qword [rbx + HE_WITNESS], 0
+    mov  rdi, rbx
+    call command_hook_edge_register
     pop  rbx
     ret
 
+; Existing display v1 retains its numeric-only schema. Absence has no
+; successful representation there; display_state declares the additive union.
 hook_display_plan:
+    xor  r8d, r8d
+    jmp  hdi_plan
+
+hook_display_state_plan:
+    mov  r8d, 1
+
+hdi_plan:
+    push r8
     push rdi
     push rsi
     push rdx
@@ -40,6 +68,8 @@ hook_display_plan:
     pop  rdx
     pop  rsi
     pop  rdi
+    pop  r8
+    mov  [rel hdi_absence_allowed], r8b
     cmp  edi, HOP_GET
     jne  .na
     cmp  byte [rsi], 0
@@ -63,10 +93,12 @@ hook_display_plan:
     lea  rax, [rel str_hdi_info_verb]
     ret
 .na:
+    call hdi_retire
     mov  edx, HOOK_PLAN_NA
     xor  eax, eax
     ret
 .bad:
+    call hdi_retire
     mov  edx, HOOK_PLAN_BADARG
     xor  eax, eax
     ret
@@ -96,6 +128,12 @@ hook_display_post:
     je   .info
     cmp  byte [rel hdi_pending], 2
     jne  .bad
+    mov  r12, rdi
+    lea  rsi, [rel str_hdi_modes_no_display]
+    call hdi_literal
+    test eax, eax
+    jnz  .absence
+    mov  rdi, r12
     lea  rsi, [rel str_hdi_modes_head]
     call hdi_literal
     test eax, eax
@@ -123,6 +161,14 @@ hook_display_post:
     dec  r12d
     jmp  .row
 .info:
+    ; The nested native verb owns absence. Accept only its complete literal;
+    ; numeric geometry still takes the original bounded parser below.
+    mov  r12, rdi
+    lea  rsi, [rel str_hdi_no_display]
+    call hdi_literal
+    test eax, eax
+    jnz  .absence
+    mov  rdi, r12
     lea  rsi, [rel str_hdi_info_head]
     call hdi_literal
     test eax, eax
@@ -179,6 +225,13 @@ hook_display_post:
     call hdi_retire
     mov  eax, 1
     jmp  .out
+.absence:
+    cmp  byte [rel hdi_absence_allowed], 1
+    je   .finish
+    ; Preserve a truthful native absence without inventing numeric geometry.
+    ; A legacy caller receives an ordinary typed refusal, never success outside
+    ; the published legacy schema.
+    jmp  .bad
 .bad:
     mov  qword [rbx + RSP_CODE], CMDE_BADARG
     mov  qword [rbx + RSP_VAL], 0
@@ -274,6 +327,7 @@ hdi_literal:
     ret
 
 hdi_retire:
+    mov  byte [rel hdi_absence_allowed], 0
     mov  byte [rel hdi_pending], 0
     mov  byte [rel gres_out_ready], 0
     mov  qword [rel gres_out_cur], 0
@@ -286,9 +340,13 @@ hdi_retire:
 str_hdi_name: db "display", 0
 str_hdi_kind: db "device", 0
 str_hdi_schema: db "v=1 inst=none get=RESINFO{native:u32xu32,active:u32xu32,src:edid|gop|none,dpi:u8,modes:0..64}|modes:RESMODES{n:0..64,cur:u32xu32,rows:n*u32xu32} observe=whole-selected-native-receipt extent=complete,current,synchronous native=boot-detection active=live-render-surface modes=boot-captured not-atomic no-physical-paint-or-live-enumeration-proof authority=native scanout_change=untyped list=na set=na input=na cancel=na", 0
+str_hdi_state_name: db "display_state", 0
+str_hdi_state_schema: db "v=1 inst=none get=RESINFO{native:u32xu32,active:u32xu32,src:edid|gop|none,dpi:u8,modes:0..64}|RESINFO{display:none,report:no_display}|modes:RESMODES{n:0..64,cur:u32xu32,rows:n*u32xu32}|RESMODES{display:none,report:no_display} observe=whole-selected-native-receipt extent=complete,current,synchronous native=boot-detection active=live-render-surface modes=boot-captured not-atomic no-physical-paint-or-live-enumeration-proof authority=native scanout_change=untyped list=na set=na input=na cancel=na", 0
 str_hdi_info_verb: db "RESINFO", 0
 str_hdi_modes_verb: db "RESMODES", 0
 str_hdi_modes_arg: db "modes", 0
+str_hdi_no_display: db " RESINFO display=none report=no_display", 0
+str_hdi_modes_no_display: db " RESMODES display=none report=no_display", 0
 str_hdi_info_head: db " RESINFO native=", 0
 str_hdi_active: db " active=", 0
 str_hdi_source: db " src=", 0
@@ -299,4 +357,6 @@ str_hdi_current: db " cur=", 0
 str_hdi_bad: db " hook err=display_reply_incomplete", 0
 align 8
 hook_edge_display: times HE_SZ db 0
+hook_edge_display_state: times HE_SZ db 0
 hdi_pending: db 0
+hdi_absence_allowed: db 0

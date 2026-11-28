@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/failure_record
 ;; LAYER 1
 ;; CONTEXT: bsp_only
@@ -169,7 +170,9 @@ diag_failure_poll:
     sub rsp, 48
     lea rax, [rel diag_failure_record]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 28, 1 ; EFI before; scalar site only
     call [r12+0x58]                    ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 28, 2 ; EFI after; original status preserved
     add rsp, 48
     test rax, rax
     jnz .report
@@ -266,7 +269,9 @@ diag_failure_read:
     sub rsp, 40
     lea rax, [rel diag_failure_verify]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 29, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 29, 4 ; EFI after; original status preserved
     add rsp, 40
     ret
 

@@ -81,7 +81,8 @@
 %define A1_RS_EFFECTS 24
 %define A1_RS_REASON 28
 %define A1_RS_BDF 32
-%define A1_RS_ZERO 36
+%define A1_RS_ZERO 36                  ; zero in ABI1
+%define A1_RS_ABI2_FLAG_GRANT 36       ; ABI2 ops3/5: raw EXTCNF_CTRL seen at grant
 %define A1_RS_START 40
 %define A1_RS_GENERATION 48
 %define A1_RS_NONCE 56

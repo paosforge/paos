@@ -1,10 +1,17 @@
 ;; MODULE hv/driver_domain
 ;; LAYER 5
-;; EXPORTS nd_begin, nd_prepare, nd_current, nd_stop, nd_backend_stopped, nd_tick, nd_snapshot, nd_cmdline, nd_reserve_allowed
-;; IMPORTS boot/serial, core/lib/fmt, hv/driver_domain_restart, core/memory_budget, hv/filesystem_domain, hv/vmx, hv/vm_profile, hv/nic_selection, hv/a1_nic_selection, hv/nic_assignment, boot/header, boot/native_driver_preload, boot/native_driver_gate, hv/wifi_channel, hv/guestpower, hv/nd_isolation, hv/a1_service_selection, hv/a1_transaction
+;; EXPORTS nd_begin, nd_prepare, nd_current, nd_stop, nd_backend_stopped, nd_tick, nd_snapshot, nd_fault_snapshot, nd_cmdline, nd_reserve_allowed
+;; IMPORTS hv/svm, core/sched, svc/command_udp, boot/serial, core/lib/fmt, hv/driver_domain_restart, core/memory_budget, hv/filesystem_domain, hv/vmx, hv/vm_profile, hv/nic_selection, hv/a1_nic_selection, hv/nic_assignment, boot/header, boot/native_driver_preload, boot/native_driver_gate, hv/wifi_channel, hv/guestpower, hv/nd_isolation, hv/a1_service_selection, hv/a1_transaction, hv/driver_domain_dell_start, hv/driver_domain_dell_current, hv/driver_domain_dell_stop
 ;; CAPS extension
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
+
+%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%define PAOS_A1_SIGNED_ROUTE 1
+%endif
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+%define PAOS_A1_SIGNED_ROUTE 1
+%endif
 ; Selected physical NIC, one full Linux guest, exact signed profile/START.
 ; All entrypoints are native owner APIs; no guest datum grants DMA authority.
 ; State 0 idle,1 armed,2 attached,3 stopping,4 retired,5 preSTART failure,
@@ -161,7 +168,7 @@ nd_begin:
     jz .bad
     mov r14,[rel nd_clock_ms]
     xor r15d,r15d                   ; legacy singleton mode0
-%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%ifdef PAOS_A1_SIGNED_ROUTE
     mov rdi,rbx
     mov esi,r12d
     call a1_service_match
@@ -337,7 +344,7 @@ nd_begin:
 ; RDI=exact signed profile,ESI=BDF,RDX=private608. Recheck immutable
 ; build selection on every native capture. No profile include means refusal.
 nd_a1_capture:
-%ifdef PAOS_A1_SERVICE_SELECTION_INC
+%ifdef PAOS_A1_SIGNED_ROUTE
     push rdi
     push rsi
     push rdx
@@ -406,9 +413,7 @@ nd_prepare:
     jnz .fault
     lea rdi,[rel nd_selector]
     lea rsi,[rel nd_selector_check]
-    mov ecx,74
-    cld
-    repe cmpsq
+    call nd_selector_status_compare
     jne .fault
     mov rax,[rel nd_region]
     test rax,rax
@@ -498,7 +503,21 @@ nd_prepare:
     sub rax,r12
     cmp rax,ND_CALL_MS
     jae .fault
-    ; Actual A1 assignment/reset/map backend is not implemented yet (VM/AMD).
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    ; Exact signed Dell A1S2 route only. This primitive publishes attachment
+    ; only after original preparation, activation and readback. The loader
+    ; supplies IF0; unknown/post-effect failures retain quarantine custody.
+    mov rdi,rbx
+    call nd_dell_start
+    test eax,eax
+    jnz .a1_dell_refused
+    mov eax,1
+    jmp .out
+.a1_dell_refused:
+    mov eax,46                      ; original A1 START did not attach
+    jmp .a1_refused
+%endif
+    ; Other A1 assignment/reset/map backends are not implemented yet (VM/AMD).
     ; Stop this original START BEFORE pool clearing/device/DMA writes. Do not
     ; feed608 into legacy592, invoke a legacy reset, or infer custody release.
     mov eax,46                      ; A1 assignment supplier unavailable
@@ -513,6 +532,100 @@ nd_prepare:
     pop r12
     pop rbx
     ret
+
+; CU parent CN, root 2026-11-25 20:47: reviewed CD/CG status-compare family.
+; Reused unchanged from fc4e03565 after retained Beelink selector comparison.
+; This does not address
+; nic_select_snapshot's internal NICS_E_CHANGED refusal.
+; Read-only NICS592 comparison. PCI Status RW1C=f900 at config06 and
+; PCIe Device Status RW1C=000f at a uniquely discovered cap+0a may vary.
+; Every other bit remains exact, including originalCommand, capability chain,
+; Device Control, AuxPower/TransactionsPending, BAR/MSI/FLR and group facts.
+; Missing PCIe capability allows only PCI Status. Malformed/duplicate/cyclic
+; capability chains permit no normalization. Neither raw snapshot is changed.
+; RDI/RSI advance past the first disallowed qword; ECX retains the original
+; CMPSQ remaining-count convention for the unchanged raw fault recorder.
+; Returns ZF=1 iff equal under these masks; only volatile registers clobbered.
+nd_selector_status_compare:
+    xor r8d,r8d                       ; discovered Device Status byte, or 0
+    xor r10d,r10d                     ; visited capability slots
+    xor r11d,r11d                     ; start strict
+    test byte [rdi+64+6],0x10          ; RO capabilities-list-present
+    jz .validated
+    movzx ecx,byte [rdi+64+0x34]
+    test ecx,ecx
+    jz .invalid
+.cap:
+    cmp ecx,0x40
+    jb .invalid
+    cmp ecx,0xf4
+    ja .invalid
+    test cl,3
+    jnz .invalid
+    mov eax,ecx
+    sub eax,0x40
+    shr eax,2
+    bts r10,rax
+    jc .invalid                       ; finite/cycle refusal
+    movzx eax,byte [rdi+64+rcx]
+    test eax,eax
+    jz .invalid
+    cmp eax,0xff
+    je .invalid
+    cmp eax,0x10
+    jne .next
+    test r8d,r8d
+    jnz .invalid                      ; ambiguous duplicate PCIe capabilities
+    lea r8d,[rcx+64+0x0a]
+.next:
+    movzx ecx,byte [rdi+64+rcx+1]
+    test ecx,ecx
+    jnz .cap
+.validated:
+    mov r11,0xf900000000000000         ; NICS qword8, PCI Status only
+    jmp .mask
+.invalid:
+    xor r8d,r8d
+    xor r11d,r11d                     ; strict on every bit
+.mask:
+    mov r9d,0xffffffff                ; no Device Status mask by default
+    xor r10d,r10d
+    test r8d,r8d
+    jz .compare
+    mov r9d,r8d
+    shr r9d,3
+    mov ecx,r8d
+    and ecx,7
+    shl ecx,3
+    mov r10d,0x000f
+    shl r10,cl
+.compare:
+    xor r8d,r8d                       ; current qword index
+    mov ecx,74
+.loop:
+    mov rax,[rdi]
+    xor rax,[rsi]
+    xor edx,edx
+    cmp r8d,8
+    jne .device
+    or rdx,r11
+.device:
+    cmp r8d,r9d
+    jne .selected
+    or rdx,r10
+.selected:
+    not rdx
+    and rax,rdx
+    lea rdi,[rdi+8]
+    lea rsi,[rsi+8]
+    inc r8d
+    dec ecx
+    test rax,rax
+    jnz .return                       ; ZF=0; preserve raw first unequal word
+    test ecx,ecx
+    jnz .loop
+.return:
+    ret                               ; final ZF preserved
 
 ; Exact original identity: no flag or receipt substitutes for the loader tuple.
 nd_owner:
@@ -565,6 +678,12 @@ nd_owner_map:
     ret
 
 nd_current:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    cmp dword [rel nd_mode],1
+    jne .legacy
+    jmp nd_dell_current             ; closed original custody; no legacy receipt
+.legacy:
+%endif
     cmp dword [rel nd_mode],0        ; legacy receipt never establishes A1 ready
     jne .bad
     cmp dword [rel nd_state],2
@@ -681,7 +800,8 @@ nd_fault_stop_from:
 
 ; ROOT 121790 (a). EDI caller: ND_FS_START (nd_prepare), ND_FS_CURRENT (an
 ; attached domain is no longer current, nd_tick), ND_FS_CLOCK (the clock failed
-; while armed, nd_tick). The first fault-stop of this START keeps the caller,
+; while armed, nd_tick), or ND_FS_BACKEND (passive error7 terminal). The first
+; observation of this START keeps the caller,
 ; nd_state, nd_a1_error, the loader/stop/run receipts, the loader phase and the
 ; boot ms, all read
 ; before nd_stop changes any of them. It prints them once, as one serial line,
@@ -777,10 +897,199 @@ nd_fault_record:
     jnz .tail
     mov rdi,rsp
     call serial_string                  ; one call: no other CPU splits the line
+    call nd_host_path_record            ; same first fault, before nd_stop mutates custody
     add rsp,208
     pop rbp
     pop rbx
 .out:
+    ret
+
+; One bounded line per original START's first fault. Samples are sequential,
+; not atomic. Existing VM/idle/UDP counters are read only; no network, timers,
+; authority, STOP, retry, memory release or return policy is changed.
+nd_host_path_record:
+    push rbx
+    sub rsp,1024                       ; 768-byte line + 184-byte scalar sample
+    lea rbx,[rsp+768]
+    mov rdi,rbx
+    call hv_linux_host_progress
+    lea rdi,[rbx+64]
+    call sched_service_progress
+    lea rdi,[rbx+88]
+    call command_udp_progress_snapshot ; fixed copy; unavailable remains state 5
+    ; Retain the exact scalar sample already used by the DUDY serial line.
+    ; Generation is published last; no decision reads this diagnostic buffer.
+    mov qword [rel nd_hp_sample],0
+    lea rdi,[rel nd_hp_sample+8]
+    cld
+    movzx eax,byte [rel nd_fs_caller]
+    stosq
+    movzx eax,byte [rel nd_fs_state]
+    stosq
+    movzx eax,byte [rel nd_fs_flags]
+    stosq
+    movzx eax,byte [rel nd_fs_phase]
+    stosq
+    mov eax,[rel nd_fs_a1_error]
+    stosq
+    mov rax,[rel nd_fs_ms]
+    stosq
+    mov rsi,rbx
+    mov ecx,18                         ; identical through UDP RX to the serial line
+    cld
+    rep movsq
+    mov rax,[rel nd_fs_generation]
+    mov [rel nd_hp_sample],rax
+    mov rsi,rsp
+    lea rdi,[rel nd_hp_start]
+    mov rdx,[rel nd_fs_generation]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_consumed]
+    mov rdx,[rbx+0]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_exits]
+    mov rdx,[rbx+8]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_slices]
+    mov rdx,[rbx+16]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_reason]
+    mov rdx,[rbx+24]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_yield_begin]
+    mov rdx,[rbx+32]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_yield_end]
+    mov rdx,[rbx+40]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_yield_gap]
+    mov rdx,[rbx+48]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_yield_ticks]
+    mov rdx,[rbx+56]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_slot]
+    mov rdx,[rbx+64]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_service_state]
+    mov rdx,[rbx+72]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_service_stack]
+    mov rdx,[rbx+80]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_state]
+    mov rdx,[rbx+88]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_enter]
+    mov rdx,[rbx+96]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_done]
+    mov rdx,[rbx+104]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_enters]
+    mov rdx,[rbx+112]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_returns]
+    mov rdx,[rbx+120]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_active]
+    mov rdx,[rbx+128]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_udp_rx]
+    mov rdx,[rbx+136]
+    call nd_fs_put
+    lea rdi,[rel nd_hp_tail]
+.tail:
+    mov al,[rdi]
+    mov [rsi],al
+    inc rdi
+    inc rsi
+    test al,al
+    jnz .tail
+    mov rdi,rsp
+    call serial_string
+    add rsp,1024
+    pop rbx
+    ret
+
+; RDI ->200 bytes, 25 little-endian u64s: first-fault START/caller/state/
+; flags/phase/A1 error/ms, then the 18 DUDY host-path scalars in serial order.
+; The complete first observation survives STOP. Absent/stale/queued START is
+; all zero; never resample live counters and call them the original fault.
+nd_fault_snapshot:
+    mov rax,[rel nd_generation]
+    test rax,rax
+    jz .unavailable
+    cmp rax,[rel nd_hp_sample]
+    jne .unavailable
+    mov ecx,[rel hv_linux_start_gen]
+    cmp rax,rcx
+    jne .unavailable
+    mov ecx,[rel hv_linux_start_consumed]
+    cmp rax,rcx
+    jne .unavailable
+    lea rsi,[rel nd_hp_sample]
+    mov ecx,25
+    cld
+    rep movsq
+    ret
+.unavailable:
+    xor eax,eax
+    mov ecx,25
+    cld
+    rep stosq
+    ret
+
+; One line for the latched SVM error7, even if an earlier supervisor fault
+; already owns nd_fault_record. No valid same-START latch means no SVM line.
+nd_svm_fault_record:
+    push rbx
+    sub rsp,432                        ; 384-byte line +48-byte private sample
+    lea rbx,[rsp+384]
+    mov rdi,rbx
+    call hv_svm_fault_snapshot
+    mov rax,[rbx]
+    test rax,rax
+    jz .out
+    cmp rax,[rel nd_generation]
+    jne .out
+    cmp rax,[rel nd_svm_printed_generation]
+    je .out
+    cmp qword [rbx+8],7
+    jne .out
+    mov [rel nd_svm_printed_generation],rax
+    mov rsi,rsp
+    lea rdi,[rel nd_svm_start_str]
+    mov rdx,[rbx]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_err_str]
+    mov rdx,[rbx+8]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_code_str]
+    mov rdx,[rbx+16]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_info1_str]
+    mov rdx,[rbx+24]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_info2_str]
+    mov rdx,[rbx+32]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_rip_str]
+    mov rdx,[rbx+40]
+    call nd_fs_put
+    lea rdi,[rel nd_svm_tail]
+.tail:
+    mov al,[rdi]
+    mov [rsi],al
+    inc rdi
+    inc rsi
+    test al,al
+    jnz .tail
+    mov rdi,rsp
+    call serial_string                 ; one call; no partial-line interleave
+.out:
+    add rsp,432
+    pop rbx
     ret
 
 ; RDI NUL-terminated label, RSI output, RDX value ->RSI past the decimal.
@@ -831,6 +1140,13 @@ nd_tick:
 ; Called ONLY by original native terminal path, before RAM release, and by
 ; nd_stop for this START's loader that returned before that path (ROOT 121790 b1).
 nd_backend_stopped:
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    cmp dword [rel nd_mode],1
+    jne .original
+    cmp dword [rel nd_attached],0
+    jne nd_dell_backend_stopped       ; boot_only containment; no legacy rollback
+.original:
+%endif
     mov eax,[rel nd_state]
     cmp eax,1
     jb .out
@@ -842,6 +1158,14 @@ nd_backend_stopped:
     sub rsp,8
     cmp eax,[rel hv_linux_start_gen]
     jne .uncertain                     ; old terminal cannot spend a new STOP
+    ; DUDZ: observe the original error7 terminal before custody/state changes.
+    ; This is not nd_fault_stop: fault, STOP, release and quarantine stay exact.
+    cmp byte [rel hv_linux_load_err],7
+    jne .terminal_receipts
+    mov edi,ND_FS_BACKEND
+    call nd_fault_record
+    call nd_svm_fault_record
+.terminal_receipts:
     cmp byte [rel hv_linux_running],0
     jne .uncertain
     cmp byte [rel hv_linux_vmx_live],0
@@ -1116,6 +1440,11 @@ nd_snapshot:
     ; v9 consumers must not mistake A1 for isolated/attached. Full original
     ; A1NS608 stays in native custody for the eventual qualified backend.
     mov word [rbx+4],11
+%ifdef PAOS_A1_SOLE_SELECTION_INC
+    ; A1S2's immutable boot_only is policy1. Distinct v12 preserves v11's
+    ; policy2 contract; neither version supplies legacy assignment authority.
+    mov word [rbx+4],12
+%endif
     ; v11: this START's original R2 op1 A1RS256 (zero if never dispatched),
     ; retained exactly as the leaf left it, refusals included; then the
     ; selected function's ORIGINAL A1NS config256, the facts a leaf that
@@ -1316,6 +1645,7 @@ nd_nonce_prefix_end:
 nd_hex: db '0123456789abcdef'
 ND_FS_START equ 1
 ND_FS_CURRENT equ 2
+ND_FS_BACKEND equ 4                    ; original error7 backend terminal, observation only
 ND_FS_CLOCK equ 3
 ND_FS_START_ACTIVE equ 1                ; hv_linux_start_active
 ND_FS_STOP_REQ equ 2                    ; hv_linux_stop_req
@@ -1325,6 +1655,33 @@ ND_FS_VMX_LIVE equ 16                   ; hv_linux_vmx_live
 ND_FS_VMCB equ 32                       ; hv_svm_cur_vmcb != 0
 ND_FS_FLAG_COUNT equ 6
 ND_FS_FLAG_STR equ 16
+nd_svm_start_str: db "[PAOS64] nd.svm_fault start=",0
+nd_svm_err_str: db " load_err=",0
+nd_svm_code_str: db " exitcode=",0
+nd_svm_info1_str: db " exitinfo1=",0
+nd_svm_info2_str: db " exitinfo2=",0
+nd_svm_rip_str: db " rip=",0
+nd_svm_tail: db " [nd.svm_fault]",13,10,0
+nd_hp_start: db "[PAOS64] nd.host_path start=",0
+nd_hp_consumed: db " consumed=",0
+nd_hp_exits: db " exits=",0
+nd_hp_slices: db " slices=",0
+nd_hp_reason: db " reason=",0
+nd_hp_yield_begin: db " yield_begin=",0
+nd_hp_yield_end: db " yield_end=",0
+nd_hp_yield_gap: db " yield_gap=",0
+nd_hp_yield_ticks: db " yield_ticks=",0
+nd_hp_slot: db " slot=",0
+nd_hp_service_state: db " service_state=",0
+nd_hp_service_stack: db " service_stack=",0
+nd_hp_udp_state: db " udp_state=",0
+nd_hp_udp_enter: db " udp_enter=",0
+nd_hp_udp_done: db " udp_done=",0
+nd_hp_udp_enters: db " udp_enters=",0
+nd_hp_udp_returns: db " udp_returns=",0
+nd_hp_udp_active: db " udp_active=",0
+nd_hp_udp_rx: db " udp_rx=",0
+nd_hp_tail: db " [nd.host_path]",13,10,0
 nd_fs_caller_str: db '[PAOS64] nd.fault_stop caller=',0
 nd_fs_state_str: db ' state=',0
 nd_fs_a1_str: db ' a1_error=',0
@@ -1382,6 +1739,9 @@ nd_a1_map: times 64 db 0
 nd_a1_result: times 256 db 0
 nd_a1_scope: dq 0
 ; ROOT 121790 (a): this START's first fault-stop (nd_fault_record). Observation only.
+nd_svm_printed_generation: dq 0        ; observation only, reset with this START
+align 8
+nd_hp_sample: times 25 dq 0
 nd_fs_generation: dq 0
 nd_fs_ms: dq 0
 nd_fs_a1_error: dd 0

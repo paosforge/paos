@@ -1,8 +1,8 @@
 ;; MODULE gui/form_loader
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
-;; EXPORTS form_load_app_member_blob, form_app_member_current, form_app_members_busy, form_app_members_close, form_lab_provider_matches, form_lab_guard_matches, form_lab_toggle_matches, form_guest_policy_observe, form_sysprops_policy_page, form_loader_declare, form_loader_selftest, form_verb_unlocked, form_load_internal, form_load_index, form_load_blob, form_load_app_blob, form_load_app_staged_blob, form_lint_blob, form_ephemeral_close, form_ephemeral_reap, form_ephemeral_busy, form_error_string, form_table_ptr, form_launcher_flags, form_out_reset, form_out_put_str, form_out_put_dec, form_out_buf, form_out_ready, form_out_cur, form_active_slot, form_card_loading, form_summon_gate, form_widget_tree_text_ptr, form_sysprops_diagnostics, form_wintree_append_state, form_netmon_tick, form_cadence_live_init, form_netmon_bind, form_netmon_unbind, form_netmon_members_fn, form_netmon_address_fn, form_netmon_refresh_tick, form_netmon_refresh_done, form_netmon_refresh_ms, form_netmon_refresh_window, form_netmon_refresh_generation, form_wifi_guard_matches
-;; IMPORTS gui/settings_terminal_network, fs/format_job, fs/fs_format, gui/format_confirm, fs/vol_owner, gui/adopt_confirm, gui/app_launcher, gui/settings_updates, gui/wm_pointer, hv/guest_request, hv/vmx, gui/input_route, svc/cpu_policy_report, boot/smbios, core/smp, core/memmap, svc/clipboard, gui/widget_tabstrip, sec/platform_key_health, gui/form_events, fs/fat32_disk, fs/exfat_disk, fs/ext4_disk, fs/ext4_copy, core/unicode_edit, gui/widget, gui/widget_containers, gui/widget_progress, gui/widget_chart, gui/window, gui/window_mgmt, gui/wintree, gui/taskbar, gui/liveness_panel, svc/command, gui/netmon_form, svc/command_udp, svc/boot_ab, dev/net/e1000e, boot/header, boot/gop, core/cadence, core/time, core/lib/fmt, core/lib/str, gui/widget_image, gui/img/img_core, gui/img/img_cache, fs/vfs, fs/ntfs_disk, svc/command_fs, gui/lock_screen, sec/session, sec/principal, sec/cpu_security_report
+;; EXPORTS form_widget_id, form_load_app_member_blob, form_app_member_current, form_app_members_busy, form_app_members_close, form_lab_provider_matches, form_lab_guard_matches, form_lab_toggle_matches, form_guest_policy_observe, form_sysprops_policy_page, form_loader_declare, form_loader_selftest, form_verb_unlocked, form_load_internal, form_load_index, form_load_blob, form_load_app_blob, form_load_app_staged_blob, form_lint_blob, form_ephemeral_close, form_ephemeral_reap, form_ephemeral_busy, form_error_string, form_table_ptr, form_launcher_flags, form_out_reset, form_out_put_str, form_out_put_dec, form_out_buf, form_out_ready, form_out_cur, form_active_slot, form_card_loading, form_summon_gate, form_widget_tree_text_ptr, form_sysprops_diagnostics, form_wintree_append_state, form_netmon_tick, form_cadence_live_init, form_netmon_bind, form_netmon_unbind, form_netmon_members_fn, form_netmon_address_fn, form_netmon_refresh_tick, form_netmon_refresh_done, form_netmon_refresh_ms, form_netmon_refresh_window, form_netmon_refresh_generation, form_wifi_guard_matches
+;; IMPORTS gui/recovery_notice, gui/settings_terminal_network, fs/format_job, fs/fs_format, gui/format_confirm, fs/vol_owner, gui/adopt_confirm, gui/app_launcher, gui/settings_updates, gui/wm_pointer, hv/guest_request, hv/vmx, gui/input_route, svc/cpu_policy_report, boot/smbios, core/smp, core/memmap, svc/clipboard, gui/widget_tabstrip, sec/platform_key_health, gui/form_events, fs/fat32_disk, fs/exfat_disk, fs/ext4_disk, fs/ext4_copy, core/unicode_edit, gui/widget, gui/widget_containers, gui/widget_progress, gui/widget_chart, gui/window, gui/window_mgmt, gui/wintree, gui/taskbar, gui/liveness_panel, svc/command, gui/netmon_form, svc/command_udp, svc/boot_ab, dev/net/e1000e, boot/header, boot/gop, core/cadence, core/time, core/lib/fmt, core/lib/str, gui/widget_image, gui/img/img_core, gui/img/img_cache, fs/vfs, fs/ntfs_disk, svc/command_fs, gui/lock_screen, sec/session, sec/principal, sec/cpu_security_report
 ;; CAPS
 ;; OWNER saga:gui_foundation_ladder
 
@@ -637,6 +637,68 @@ form_lookup:
 .out:
     pop  r12
     pop  rbx
+    ret
+
+; Resolve a current compiled-in window form and its live declared widget.
+; This is identity lookup only; native command admission still applies.
+form_widget_id:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r13,rsi
+    call form_lookup
+    cmp eax,-1
+    je .miss
+    mov r14d,eax
+    lea rcx,[rel form_active_slot]
+    mov r12d,[rcx+rax*4]
+    cmp r12d,WM_MAX
+    jae .miss
+    lea rcx,[rel wm_state]
+    mov eax,[rcx+r12*4]
+    cmp eax,WM_VISIBLE
+    je .identity
+    cmp eax,WM_MIN
+    jne .miss
+.identity:
+    imul eax,r14d,FORM_TITLE_MAX
+    lea rcx,[rel form_titles]
+    add rcx,rax
+    lea rdx,[rel wm_title]
+    cmp rcx,[rdx+r12*8]
+    jne .miss
+.widgets:
+    xor ebx,ebx
+.scan:
+    cmp ebx,[rel wgt_count]
+    jae .miss
+    mov edi,ebx
+    call wgt_slot_ptr
+    cmp dword [rax+WGI_TYPE],0
+    je .next
+    cmp [rax+WGI_WIN],r12d
+    jne .next
+    mov rdi,[rax+WGI_ID]
+    test rdi,rdi
+    jz .next
+    mov rsi,r13
+    call strcmp
+    test eax,eax
+    jz .found
+.next:
+    inc ebx
+    jmp .scan
+.found:
+    mov eax,ebx
+    jmp .out
+.miss:
+    mov eax,-1
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; Shared bounded blob seam. RDI=blob pointer, RSI=exact byte length.
@@ -3874,6 +3936,28 @@ form_arg_copy:
     mov  byte [rax + rcx], 0
     ret
 
+; Registered FORMLOAD retains its native authority gates. The exact baked
+; Settings declaration is kernel-owned spec=v2; external/replaced declarations
+; retain their admitted forms level. Preserve title/focus and restore the level
+; across both loader success and refusal.
+form_load_registry_index:
+    cmp  edi, FORM_SETTINGS_INDEX
+    jne  .ordinary
+    lea  rax, [rel form_blob_settings]
+    cmp  [rel forms_table + FORM_SETTINGS_INDEX*FORM_ENT_SZ + FORM_BLOB_PTR], rax
+    jne  .ordinary
+    cmp  qword [rel forms_table + FORM_SETTINGS_INDEX*FORM_ENT_SZ + FORM_LEN], form_blob_settings_end-form_blob_settings
+    jne  .ordinary
+    movzx eax, byte [rel form_forms_level]
+    push rax                            ; same call-stack parity as a tail call
+    mov  byte [rel form_forms_level], 2
+    call form_load_index
+    pop  r11
+    mov  [rel form_forms_level], r11b     ; keep EAX/ECX/EDX result ABI
+    ret
+.ordinary:
+    jmp  form_load_index
+
 form_cmd_verb_formload:
     call form_verb_unlocked             ; RCQ-16 F2b-1: refused under the lock, first
     test eax, eax
@@ -3942,7 +4026,7 @@ form_cmd_verb_formload:
     mov  edi, ebx
     mov  rsi, [rel form_arg_title]
     mov  edx, r14d
-    call form_load_index
+    call form_load_registry_index
     mov  byte [rel form_relaunch_focuses], 0
     test eax, eax
     jnz  .load_error
@@ -4300,6 +4384,12 @@ form_build_sysprops:
     call form_live_put_str
     movzx edi, byte [rel boot_crashes_observed]
     call form_live_put_dec
+    cmp  qword [rel fb_base], 0
+    je   .no_display
+    cmp  dword [rel fb_width], 0
+    je   .no_display
+    cmp  dword [rel fb_height], 0
+    je   .no_display
     lea  rdi, [rel live_native]
     call form_live_put_str
     mov  edi, [rel res_native_w]
@@ -4316,6 +4406,11 @@ form_build_sysprops:
     call form_live_put_str
     mov  edi, [rel fb_height]
     call form_live_put_dec
+    jmp  .display_source
+.no_display:
+    lea  rdi, [rel live_no_display]
+    call form_live_put_str
+.display_source:
     lea  rdi, [rel live_source]
     call form_live_put_str
     lea  rdi, [rel form_val_none]
@@ -4512,6 +4607,12 @@ form_widget_tree_text_ptr:
     xor  eax, eax
     jmp  .out
 .text_binding:
+    mov edi, r12d
+    call recovery_notice_tree_text
+    test rax, rax
+    jnz .out
+    mov edi, r12d
+    call wgt_slot_ptr
     mov  ebx, [rax + WGI_BIND]
     cmp ebx,FORM_BIND_TERMINAL_NETWORK
     je .terminal_network
@@ -8686,7 +8787,11 @@ form_netmon_refresh_draw:
     cmp ecx,FORM_BIND_NET_MEMBERS
     jne .out
 .bound:
-    cmp dword [rax+WGI_TYPE],11
+    mov ecx,[rel wgt_listview_type]
+    cmp ecx,WTYPE_MAX
+    jae .out
+    inc ecx
+    cmp [rax+WGI_TYPE],ecx
     jne .out
     mov ecx,[rax+WGI_WIN]
     cmp ecx,WM_MAX
@@ -9937,6 +10042,7 @@ live_version: db ",version=",0
 live_boot_session: db ",boot_session=",0
 live_uptime: db ",uptime_s=",0
 live_heap: db ",heap_mb=",0
+live_no_display: db ",display=none report=no_display",0
 live_native: db ",native=",0
 live_active: db ",active=",0
 live_source: db ",source=",0

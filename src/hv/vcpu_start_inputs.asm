@@ -91,8 +91,8 @@ vst_inputs_check:
     VSI_RECORD 12, [rbx + 0x7000], 4096
     VSI_RECORD 13, [rbx + VST_IDT0], 4096
     VSI_RECORD 14, [rbx + VST_IDT1], 4096
-    VSI_RECORD 15, [rel vcs_bsp_caps], 72
-    VSI_RECORD 16, [rel vcs_ap_caps], 72
+    VSI_RECORD 15, [rel vcs_bsp_caps], 80
+    VSI_RECORD 16, [rel vcs_ap_caps], 80
     VSI_RECORD 17, [rel vcg_idtr_bsp], 10
     VSI_RECORD 18, [rel vcg_idtr_ap], 10
     VSI_RECORD 19, [rel vca_vmx], 32

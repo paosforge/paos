@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE fs/data_crypto_store
 ;; LAYER 4
 ;; EXPORTS data_crypto_block_read, data_crypto_block_write, data_crypto_write_permitted, data_crypto_block_name, data_crypto_fallback_boot_probe, data_crypto_boot_migrate, data_crypto_backend, data_crypto_backend_is_nvram
@@ -914,7 +915,9 @@ dcb_nv_get:
     sub  rsp, 48
     lea  rbx, [rel dcb_nv_verify]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 39, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 39, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .check
@@ -971,7 +974,9 @@ dcb_nv_commit:
     and  rsp, -16
     sub  rsp, 48
     mov  [rsp + 32], r14
+    RUNTIME_PROGRESS 40, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable (PaOSDataRecord)
+    RUNTIME_PROGRESS 40, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .fail

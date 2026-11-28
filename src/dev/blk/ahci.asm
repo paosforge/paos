@@ -193,6 +193,7 @@ ahci_blk_create:
     call ahci_vmd_owner_reset              ; original admitted selection lifetime
     mov dword [rel ahci_terminal_selected_id],0 ; passive original selected identity
     mov  byte  [rel ahci_vmd_child], 0
+    mov  qword [rel ahci_vmd_cfg_offset], -1 ; census-only original child address
     mov  byte  [rel ahci_claim_legacy], 0
     mov  qword [rel ahci_bar5], 0
     lea  rdi, [rel ahci_detect_cb]
@@ -221,6 +222,12 @@ ahci_blk_create:
     jz   .no_hba
     mov  [rel ahci_bar5], rax
     mov  byte [rel ahci_vmd_child], 1
+    ; The legacy PCI coordinates still name the legacy scan. Retain the
+    ; actual selected child's ECAM-relative address for block reporting only.
+    ; Preserve RAX/RDX for the original owner capture and all hardware paths.
+    mov  rcx, rdx
+    sub  rcx, [rel vmd_ecam_base]
+    mov  [rel ahci_vmd_cfg_offset], rcx
     call ahci_vmd_owner_capture            ; retain original RAX BAR/RDX child cfg
     or   byte [rel ahci_enum_uncertain], AHCI_UNC_VMD
     jmp  .hba_ready
@@ -2282,6 +2289,8 @@ align 4
 ahci_busno:       dd 0
 ahci_devno:       dd 0
 ahci_fn:          dd 0
+align 8
+ahci_vmd_cfg_offset: dq -1                  ; FSCENSUS only; not legacy PCI authority
 ahci_vmd_child:   db 0                    ; 1 = ABAR came from the Intel VMD child domain
 ahci_present:     db 0
 align 4

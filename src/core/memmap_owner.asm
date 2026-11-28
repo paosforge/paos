@@ -15,7 +15,7 @@
 ; (sec/ucode_preload's microcode pack pool, only while the pack was admitted
 ; to mcb_pack_buf, every other path frees it; boot/pmod_loader's two 4 KiB
 ; preload buffers, HELLO and netmon, never freed), the retained fatal identity
-; page and HP high-page mapping probe. Each page allocation has a zero owner
+; page, HP high-page mapping probe and private screen-capture pair. Each page allocation has a zero owner
 ; on absence and remains LoaderData in the final map. This
 ; census walks that PUBLISHED map (mmap_buffer / mmap_size / mmap_desc_size,
 ; stride = mmap_desc_size, never a hardcoded width) and proves, for every
@@ -41,7 +41,7 @@
 ; failure prints one line and returns; it never halts the boot.
 ; ============================================================================
 
-MMO_REGION_MAX     equ 18                  ; slots below, in this order
+MMO_REGION_MAX     equ 19                  ; slots below, in this order
 MMO_SPAN_BYTES     equ 16                  ; {base:u64, length:u64}
 MMO_NO_INDEX       equ 0xFFFFFFFF          ; region/type field not applicable
 MMO_DESC_MIN       equ 40                  ; EFI_MEMORY_DESCRIPTOR v1 size
@@ -219,6 +219,10 @@ memmap_owner_census:
     MMO_PUT
     mov  rax, [rel hp_mapping_page]         ; 17 retained high-page mapping probe
     mov  edx, MMO_HP_MAPPING
+    MMO_PUT
+
+    mov  rax, [rel gd_stage_region_base]    ; 18 private capture pair (pages)
+    mov  rdx, [rel gd_stage_region_size]
     MMO_PUT
 
     ; --- per region: loader coverage and no foreign type ---

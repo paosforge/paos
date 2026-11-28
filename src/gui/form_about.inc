@@ -215,6 +215,17 @@ about_count:
     lea rdi, [rel about_unavailable]
     jmp about_put
 about_resolution:
+    cmp qword [rel fb_base], 0
+    je .absent
+    cmp dword [rel fb_width], 0
+    je .absent
+    cmp dword [rel fb_height], 0
+    je .absent
+    jmp .resolution
+.absent:
+    lea rdi, [rel about_no_display]
+    jmp about_put
+.resolution:
     push rbx
     mov ebx, esi
     test edi, edi
@@ -948,6 +959,7 @@ about_ram: db 'Installed RAM: ',0
 about_usable_open: db ' (',0
 about_usable_close: db ' usable)',0
 about_system: db 'System type: 64-bit (x86-64)',0
+about_no_display: db 'No display',0
 about_native: db 'Display native: ',0
 about_active: db 'Display active: ',0
 about_x: db ' x ',0

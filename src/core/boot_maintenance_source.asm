@@ -1,8 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/boot_maintenance_source
 ;; LAYER 1
 ;; CONTEXT: bsp_only
 ;; EXPORTS boot_v2_maintenance_events_import
-;; IMPORTS boot/boot_v2_health, boot/boot_v2_handoff, boot/header, core/maintenance_record, core/lib/sha256
+;; IMPORTS boot/boot_v2_health, boot/boot_v2_handoff, boot/header, core/maintenance_record, core/lib/sha256, boot/serial
 ;; CAPS
 ;; OWNER rc-boot-claude
 ; Read-only adapters of canonical retained diagnostic records. Normal BSP once
@@ -79,7 +80,9 @@ boot_v2_maintenance_events_import:
     sub rsp,48
     lea rax,[rel boot_maintenance_sanitized]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 21, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 21, 4 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .out

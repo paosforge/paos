@@ -1,5 +1,4 @@
 ;; MODULE gui/lock_screen
-%include "core/abi/login_trace.inc"
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
 ;; PURPOSE Stock sign-in composition; sec/session is the only authority owner.
@@ -200,12 +199,8 @@ lock_screen_register_verbs:
 
 ; Only the sole session owner can call this after a principal bind.
 lock_screen_restore:
-    LOGIN_TRACE 50
     call pwr_m1_restore_on_signin            ; RCQ-27 M1-3: a verified sleep checkpoint (once per boot)
-    LOGIN_TRACE 51
-    LOGIN_TRACE 52
     call lock_screen_show_workspace
-    LOGIN_TRACE 53
     cmp  byte [rel lock_desktop_created], 1
     je   .created
     ; Console startup formats an in-process command reply. Run it only after
@@ -216,7 +211,6 @@ lock_screen_restore:
     mov  rax, [rel lock_restore_op]
     test rax, rax
     jz   .none
-    LOGIN_TRACE 54                ; original GUI restore tail callback
     jmp  rax
 .none:
     mov  eax, -1
@@ -704,10 +698,6 @@ lock_screen_badge_selftest:
 ; rectangle, so bars/alpha can never expose pixels from a previous workspace.
 ; This is presentation only; no session, focus, input or authority state changes.
 lock_wallpaper_bind:
-%ifdef PAOS_IMG_COLD_LOCK
-    cmp byte [rel fb_compose_live],1
-    je .live_bind
-%endif
     ; COVER's cache key is derived from the source, not the current mode.
     ; Repainting a tile must not re-probe the entire encoded source on every
     ; turn. Reuse only a completed, unchanged COVER binding whose exact key
@@ -746,10 +736,6 @@ lock_wallpaper_bind:
 .cold:
     pop r12
     pop rbx
-%ifdef PAOS_IMG_COLD_LOCK
-    cmp byte [rel fb_compose_live],1
-    je .cold_idle                       ; accepting commands: never decode inside paint
-%endif
     mov  edi, [rel lock_widget_first]
     call widget_image_state_ptr
     mov  edx, [rax + WIS_FIT]
@@ -778,30 +764,6 @@ lock_wallpaper_bind:
     cmovnz edx, ecx
     mov  edi, [rel lock_widget_first]
     jmp  widget_image_bind
-%ifdef PAOS_IMG_COLD_LOCK
-.live_bind:
-    call img_cold_lock_cached
-    jc .cold_idle
-    mov edi,[rel lock_widget_first]
-    jmp widget_image_draw
-.cold_idle:
-    mov edi,[rel lock_widget_first]
-    call widget_image_state_ptr
-    mov edx,[rax+WIS_FIT]
-    mov ecx,[rel lock_wallpaper_fit_choice]
-    test ecx,ecx
-    cmovnz edx,ecx
-    mov [rax+WIS_FIT],edx
-    mov dword [rax+WIS_LOAD],WIMG_LOAD_MISSING
-    mov byte [rax+WIS_REBIND],1
-    mov rsi,[rax+WIS_SRC]
-    mov edi,[rel lock_widget_first]
-    call img_cold_queue_lock
-    ; While queued, or on refusal, opaque chrome remains the honest fallback.
-    ; draw sees MISSING and performs only the current bounded compose tile.
-    mov edi,[rel lock_widget_first]
-    jmp widget_image_draw
-%endif
 
 ; Rebind at a session/presentation boundary: a workspace can evict the bitmap.
 ; This runs in normal context, never in a damage painter.

@@ -1,12 +1,14 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/sched
 ;; LAYER 1
-;; EXPORTS sched_interactive_set_class, sched_interactive_set_pressure, sched_interactive_begin, sched_interactive_end, sched_interactive_epoch, sched_init, sched_spawn, sched_yield, sched_selftest, sched_unified_context_init, sched_unified_cpu_local_init, sched_unified_bench_begin, sched_unified_run_one, sched_unified_soak_bsp_service, sched_unified_bench_drive, sched_unified_seen_count, sched_balance_boot_selftest, sched_preempt_irq, sched_resched_ipi_irq, sched_idle_wake_ipi_irq, sched_affinity_probe_execute, sched_affinity_probe_latency, sched_preempt_boot_selftest, sched_preempt_post_pmod_selftest, sched_preempt_post_pmod_request, sched_preempt_post_pmod_tick, sched_preempt_post_pmod_poll, sched_preempt_post_pmod_last_ok, sched_watchdog_checkpoint, sched_watchdog_claim_expiry, sched_watchdog_deferred_reap, sched_watchdog_safe_frame, usched_job_faults_contained, usched_job_stale_mapping, usched_job_cpu_units, job_submit, job_bind_owner_lookup, job_set_dispatch_hook, sched_smp_policy_init, sched_smp_policy_apply, sched_smp_policy_rollback, sched_xstate_avx_ready, sched_preempt_post_pmod_settle_state
+;; EXPORTS sched_cur, sched_service_progress, sched_interactive_set_class, sched_interactive_set_pressure, sched_interactive_begin, sched_interactive_end, sched_interactive_epoch, sched_init, sched_spawn, sched_yield, sched_yield_service, sched_selftest, sched_unified_context_init, sched_unified_cpu_local_init, sched_unified_bench_begin, sched_unified_run_one, sched_unified_soak_bsp_service, sched_unified_bench_drive, sched_unified_seen_count, sched_balance_boot_selftest, sched_preempt_irq, sched_resched_ipi_irq, sched_idle_wake_ipi_irq, sched_affinity_probe_execute, sched_affinity_probe_latency, sched_preempt_boot_selftest, sched_preempt_post_pmod_selftest, sched_preempt_post_pmod_request, sched_preempt_post_pmod_tick, sched_preempt_post_pmod_poll, sched_preempt_post_pmod_last_ok, sched_watchdog_checkpoint, sched_watchdog_claim_expiry, sched_watchdog_deferred_reap, sched_watchdog_safe_frame, usched_job_faults_contained, usched_job_stale_mapping, usched_job_cpu_units, job_submit, job_bind_owner_lookup, job_set_dispatch_hook, sched_smp_policy_init, sched_smp_policy_apply, sched_smp_policy_rollback, sched_xstate_avx_ready, sched_preempt_post_pmod_settle_state
 ;; IMPORTS boot/serial, core/heap, core/time, core/capability, core/lock, core/smp topology counters
 ;; CAPS
 ;; OWNER saga:core
-;; LOCK: sched_task_lock PROTECTS sched_tasks, sched_interactive_fair_at
+;; LOCK: sched_task_lock PROTECTS sched_tasks, sched_interactive_fair_at, sched_service_resume
 ; Input producers atomically increment sched_interactive_epoch after queue publication.
 ; Remaining sched_interactive_* fields have one serialized BSP desktop writer.
+; sched_service_pending has one BSP writer and is consumed by the locked picker.
 ;; LOCK: sched_smp_policy_lock PROTECTS sched_smp_policy_profile, sched_smp_policy_previous_profile, sched_smp_policy_rollback_from_profile, sched_smp_policy_last_valid, sched_smp_policy_last_operation, sched_smp_policy_last_requested_profile, sched_smp_policy_auto_rollback, sched_smp_policy_last_rolled_back, sched_smp_policy_generation, sched_smp_policy_previous_generation, sched_smp_policy_rollback_from_generation, sched_smp_policy_last_requested_generation, sched_smp_policy_audit_seq, sched_smp_policy_last_audit, sched_smp_policy_online_before, sched_smp_policy_online_after, sched_smp_policy_last_request
 ;; LOCK: usched_task_lock PROTECTS usched_task_policy, usched_task_generation, usched_task_deferred_reap, usched_task_last_cpu, usched_task_deadline, usched_task_deadline_mirror, usched_task_checkpoint, usched_task_checkpoint_mirror, usched_task_expiry_claim, usched_task_signature, usched_task_mirror, usched_task_pinned_cpu, usched_task_class
 ;; LOCK: usched_context_lock PROTECTS usched_context_xstate, usched_context_expected
@@ -1078,6 +1080,22 @@ sched_pick_next:
     push r12
     push r13
     push r14
+    ; A BSP guest host turn owes the permanent service context an admission.
+    ; Consume the request under the existing task lock. Remember the ordinary
+    ; cursor so the next service yield does not starve later background slots.
+    cmp byte [rel sched_service_pending], 0
+    je .ordinary
+    mov byte [rel sched_service_pending], 0
+    cmp dword [rel sched_tasks + task.state], TASK_READY
+    jne .ordinary
+    mov ecx, [rel sched_cur]
+    test ecx, ecx
+    jz .service
+    mov [rel sched_service_resume], ecx
+.service:
+    xor ecx, ecx
+    jmp .found
+.ordinary:
     xor r12d, r12d
     cmp byte [rel sched_interactive_live], 1
     jne .scan                          ; boot selftests retain their original picker
@@ -1123,6 +1141,13 @@ sched_pick_next:
     mov qword [rel sched_interactive_fair_at], 0
 .scan:
     mov ecx, [rel sched_cur]
+    test ecx, ecx
+    jnz .cursor_ready
+    cmp dword [rel sched_service_resume], TASK_MAX
+    jae .cursor_ready
+    mov ecx, [rel sched_service_resume]
+    mov dword [rel sched_service_resume], -1
+.cursor_ready:
     xor ebx, ebx
 .l:
     inc ecx
@@ -1153,6 +1178,7 @@ sched_pick_next:
     lea rax, [r12 + r14]
     mov [rel sched_interactive_fair_at], rax
 .found:
+    RUNTIME_PROGRESS rcx,12 ; passive CPU0 residency boundary
     mov [rel sched_cur], ecx
     pop r14
     pop r13
@@ -1407,6 +1433,24 @@ sched_request_local_revoke:
 .clear:
     mov  qword [rel sched_request_local], 0
     ret
+
+; BSP-only sequential observation; no lock, wait or scheduling effect.
+; RDI=24-byte private destination: current slot, service state, service stack.
+sched_service_progress:
+    mov eax,[rel sched_cur]
+    mov [rdi],rax
+    mov eax,[rel sched_tasks+task.state]
+    mov [rdi+8],rax
+    mov eax,[rel sched_tasks+TASK_STACK_IN_USE]
+    mov [rdi+16],rax
+    ret
+
+; BSP only: ask the locked picker for task 0, using the complete ordinary
+; context switch below. MOV/JMP preserve incoming flags, including IF. IRQs do
+; not dispatch this cooperative picker; no command handler runs in a VM exit.
+sched_yield_service:
+    mov byte [rel sched_service_pending], 1
+    jmp sched_yield
 
 ; sched_yield — complete cooperative context switch. pushfq MUST precede cli.
 sched_yield:
@@ -4146,6 +4190,9 @@ sched_kat_arm_guard:
 %macro WDATA_sched 0
 align 64
 sched_cur:    dd 0
+sched_service_resume: dd -1
+sched_service_pending: db 0
+align 4
 align 8
 sched_request_local: dq 0               ; T5-15.4: generation plus low authority bit
 sched_request_local_epoch: dq 0         ; even monotone revocation generation

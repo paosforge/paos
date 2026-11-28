@@ -1,6 +1,6 @@
 ;; MODULE svc/app_script
 ;; LAYER 5
-;; EXPORTS app_script_observe, app_script_stage_installed, app_script_stage, app_script_descriptor, app_script_native_descriptor, app_script_copy, app_script_retire, app_script_members, app_script_icon_copy
+;; EXPORTS app_script_observe, app_script_stage_installed, app_script_stage_refusal, app_script_refusal_descriptor, app_script_stage, app_script_descriptor, app_script_native_descriptor, app_script_copy, app_script_retire, app_script_members, app_script_icon_copy
 ;; IMPORTS svc/app_store, svc/app_execution_state, svc/command, svc/app_package, svc/app_bundle, core/lib/sha256, bootmgr/rsa2048_verify, core/heap, sec/session, core/smp, gui/img/img_png_surface_decode
 ;; CAPS
 ;; OWNER saga:command
@@ -22,6 +22,19 @@ AS_PIXELS equ AS_ICON48+AS_ICON96
 AS_FLAGS equ AS_MAX+AS_PIXELS
 AS_SLOT equ AS_FLAGS+16
 
+; A refusal snapshot is a third private class. It has no session, owner or
+; copy/ordinary-descriptor authority. Only the deny-only VM entry observes it.
+app_script_stage_refusal:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13,rsi
+    mov r14d,2
+    jmp app_script_stage.enter
+
 ; RDI native bytes, RSI exact length -> RAX fresh snapshot handle, or zero.
 ; Two private heap buffers: failed verify/parse cannot replace a valid snapshot.
 app_script_stage:
@@ -34,6 +47,11 @@ app_script_stage:
     mov r13,rsi
     xor r14d,r14d                  ; public stage never supplies owner authority
 .enter:
+    cmp r14d,2
+    jne .cpu
+    cmp qword [rel as_handle],0      ; never replace another staged object
+    jne .refuse
+.cpu:
     call smp_current_logical
     test eax,eax
     jnz .refuse
@@ -56,12 +74,16 @@ app_script_stage:
     ja .fail
     cmp r13,656                     ; header + manifest + two rows + signature
     jb .fail
+    xor r15d,r15d
+    cmp r14d,2
+    je .sequence
     call session_shell_require_unlocked
     test eax,eax
     jnz .fail
     mov r15,[rel session_authority_epoch]
     test r15,r15
     jz .fail
+ .sequence:
     cmp qword [rel as_sequence],-1
     je .fail
     cmp qword [rel as_stage],0
@@ -87,6 +109,8 @@ app_script_stage:
     test eax,eax
     jz .fail
     ; Trust/epoch still current at publication. No callbacks or yields below.
+    cmp byte [rel as_stage_kind],2
+    je .signed_publication
     call session_shell_require_unlocked
     test eax,eax
     jnz .fail
@@ -110,8 +134,8 @@ app_script_stage:
     mov rsi,r12
     mov rdx,r13
     call sha256_hash
-    cmp byte [rel as_stage_kind],0
-    je .publish
+    cmp byte [rel as_stage_kind],1
+    jne .publish
     cmp r13,[rel assi_row+ASL_LENGTH]
     jne .fail
     lea rdi,[rel as_stage_digest]
@@ -138,8 +162,8 @@ app_script_stage:
     mov qword [rel as_owner_serial],0
     mov al,[rel as_stage_kind]
     mov [rel as_owner_kind],al
-    test al,al
-    jz .swap
+    cmp al,1
+    jne .swap
     lea rdi,[rel as_owner_row]
     lea rsi,[rel assi_row]
     mov ecx,ASL_SLOT_BYTES/8
@@ -154,7 +178,11 @@ app_script_stage:
     mov rax,[rel as_sequence]
     mov [rel as_handle],rax
     mov [rel as_epoch],r15
+    xor edx,edx
+    cmp byte [rel as_owner_kind],2
+    je .owner_ready
     mov rdx,[rel session_bound_pid]
+.owner_ready:
     mov [rel as_owner],rdx          ; native session owner, never ambient request PID
     mov [rel as_length],r13
     call as_wipe_stage
@@ -446,6 +474,8 @@ as_private_output:
 ; R12 private stage, R13 exact bounded size -> EAX boolean.
 ; Only header/bounds/trusted key are touched before the strict RSA check.
 as_verify:
+    cmp byte [rel as_stage_kind],2
+    je .signed
     cmp byte [rel as_stage_kind],0
     je .signed
     cmp byte [rel as_stage_kind],1
@@ -1068,6 +1098,8 @@ as_text:
 
 ; RDI handle -> EAX bool. Revoked trust/session synchronously wipes snapshot.
 as_current:
+    cmp byte [rel as_owner_kind],2
+    je .bad
     test rdi,rdi
     jz .bad
     cmp rdi,[rel as_handle]
@@ -1118,6 +1150,45 @@ app_script_descriptor:
     pop rbx
     ret
 
+
+; Native deny-only getter. It neither grants a session nor exports bytes.
+; Exact trusted signed-public class2 can only reach isolation refusal.
+app_script_refusal_descriptor:
+    push rbx
+    push r12
+    sub rsp,8
+    mov r12,rsi
+    cmp rdx,AS_DESC
+    jne .bad
+    cmp byte [rel as_owner_kind],2
+    jne .bad
+    cmp byte [rel as_busy],0
+    jne .bad
+    test rdi,rdi
+    jz .bad
+    cmp rdi,[rel as_handle]
+    jne .bad
+    call smp_current_logical
+    test eax,eax
+    jnz .bad
+    call as_output
+    test eax,eax
+    jz .bad
+    mov rbx,[rel as_resident]
+    lea rdi,[rbx+48]
+    call app_trust_find
+    test rax,rax
+    jz .bad
+    call as_descriptor_write
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
 ; Native VM/resolver observation only, including inside an active GUES frame.
 ; Same exact ABI/output discipline, but never borrows the request's principal.
 ; Does not stage/copy bytes, authorize a verb, install grants or expose an API
@@ -1149,6 +1220,8 @@ app_script_native_descriptor:
 ; remote ticket or injected-input provenance. This is observation, not authority
 ; to act as OWNER. Local stage/copy/descriptor keep their existing session gate.
 as_native_current:
+    cmp byte [rel as_owner_kind],2
+    je .bad
     test rdi,rdi
     jz .bad
     cmp rdi,[rel as_handle]

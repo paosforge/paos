@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/wifi_store
 ;; LAYER 5
 ;; EXPORTS wifi_owner_context_snapshot, wifi_store_replace_local, wifi_store_open_local, wifi_store_reconcile_local, wifi_store_wipe, wifi_store_owner_change_begin
-;; IMPORTS sec/session, sec/owner_store, sec/principal, sec/node_identity, core/lib/aes256_gcm, core/lib/hkdf_sha256, core/lib/sha256, core/lib/mem, core/csprng, fs/storage_access, boot/header, svc/command, core/reset_wipe
+;; IMPORTS sec/session, sec/owner_store, sec/principal, sec/node_identity, core/lib/aes256_gcm, core/lib/hkdf_sha256, core/lib/sha256, core/lib/mem, core/csprng, fs/storage_access, boot/header, svc/command, core/reset_wipe, boot/serial
 ;; CAPS
 ;; OWNER saga:sec
 ;; CONTEXT: bsp_only
@@ -667,7 +668,9 @@ ws_read_firmware:
     lea r9, [rel ws_size]
     lea rax, [rel ws_read]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 80, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 80, 4 ; EFI after; original status preserved
     test rax, rax
     jz .check
     mov rdx, WS_NOT_FOUND
@@ -749,7 +752,9 @@ ws_write_firmware:
     mov r9d, WS_RECORD
     lea rax, [rel ws_next]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 81, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 81, 2 ; EFI after; original status preserved
     test rax, rax
     jnz .uncertain
     xor eax, eax

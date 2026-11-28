@@ -42,8 +42,10 @@ VCG_KICK_VECTOR   equ SMP_IDLE_WAKE_VECTOR
     test dword [rel vcg_abort], VCG_ABORT_BIT
     jnz  vcg_bsp_abort_seen
     mov  r8d, [rel vcg_go]
-    ; Publish DOWN even when the AP has already ACKed this GO generation.
-    ; The closed cycle must retain GO == DOWN == ACK for vcl_check.
+    ; DOWN is stored even when vCPU1's ACK already equals GO: with the
+    ; rendezvous an armed idle/refused AP can ACK before the BSP lands, and
+    ; vcl_check requires GO == DOWN == ACK (read249 B1; SVM stores it too,
+    ; vcpu_svm_start.asm "also when AP ACK preceded DOWN").
     mov  [rel vcg_down], r8d
     cmp  r8d, [rel vcg_ack]
     je   %%down

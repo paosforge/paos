@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE gui/kbd_prefs
 ;; LAYER 6
 ;; EXPORTS kbd_prefs_load, kbd_prefs_select, kbd_prefs_state, kbd_prefs_key, kbd_prefs_data_choice, kbd_prefs_data_apply
@@ -432,7 +433,9 @@ kbd_prefs_getvar:
     sub rsp, 48
     lea rax, [rbx+KBP_STAGE]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 46, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 46, 4 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jz .read
@@ -493,7 +496,9 @@ kbd_prefs_setvar:
     sub rsp, 48
     lea rax, [rbx+KBP_STAGE]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 47, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 47, 2 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jnz .bad
@@ -507,7 +512,9 @@ kbd_prefs_setvar:
     sub rsp, 48
     lea rax, [rbx+KBP_VERIFY]
     mov [rsp+32], rax
+    RUNTIME_PROGRESS 48, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 48, 4 ; EFI after; original status preserved
     mov rsp, r13
     test rax, rax
     jnz .bad

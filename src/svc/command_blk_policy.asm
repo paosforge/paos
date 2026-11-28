@@ -50,6 +50,8 @@ cmd_verb_blkpolicy:
     cmp dword [rel blk_tok_len+8],16
     jne .bad
     mov rdi,[rel blk_tok_ptr+16]
+    cmp byte [rdi+16],0                  ; the nonce ends the line (as BLKGEOM): blk_out_str echoes to NUL
+    jne .bad
     mov ecx,16
 .nonce:
     mov al,[rdi]

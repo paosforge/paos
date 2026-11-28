@@ -1126,22 +1126,11 @@ cmd_verb_wallpaper:
     inc  edx
     jmp  .path_len
 .acquire:
-%ifdef PAOS_IMG_COLD_LIVE
-    mov ecx,255
-    call img_cold_queue_file
-    test eax,eax
-    jnz .source_refused
-    call img_out_reset
-    lea rdi,[rel str_wallpaper_queued]
-    call img_out_str
-    jmp .ok                             ; admission only; old frame is still live
-%else
     call img_source_acquire
     test rax, rax
     jz   .source_refused
     mov  rbp, rax
     jmp  .bind
-%endif
 .asset:
     mov  rdi, r14
     call img_asset_find
@@ -1522,7 +1511,6 @@ str_wallpaper_none: db "none",0
 str_wallpaper_default: db "default",0
 str_wallpaper_desktop: db "desktop",0
 str_wallpaper_plain: db "taskbar_normal",0
-str_wallpaper_queued: db "QUEUED; current wallpaper kept until ready",0
 str_wallpaper_ok: db " wallpaper=ok",0
 str_wallpaper_read: db " WALLPAPER",0
 str_wallpaper_mode_token: db " mode=token",0

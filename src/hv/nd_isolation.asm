@@ -1,6 +1,6 @@
 ;; MODULE hv/nd_isolation
 ;; LAYER 5
-;; EXPORTS ndiso_group_snapshot, ndiso_group_capture, nd_group_refusal_page, ndiso_capture, ndiso_render, ndiso_valid, ndiso_text_rows, nd_iso_page, nd_iso_scope_page, ndiso_short_text
+;; EXPORTS ndiso_group_snapshot, ndiso_group_capture, nd_group_refusal_page, ndiso_capture, ndiso_capture_admitted, ndiso_render, ndiso_valid, ndiso_text_rows, nd_iso_page, nd_iso_scope_page, ndiso_short_text
 ;; IMPORTS hv/pci_assign, hv/amdvi, hv/amdvi_hda, hv/vtd, bus/pci_bdf, net/netdev, dev/net/ax88179, dev/net/ax88179b, dev/net/cdc_ecm, dev/net/cdc_ncm, svc/command_netcheck, boot/header
 ;; CAPS
 ;; OWNER saga:device_assignment_portability
@@ -22,7 +22,10 @@
 ;        (0xFFFF none)  +10 u8 member kind DA_K_* (0xFF none)  +11 u8 member flags DA_F_*
 ;   +12 u16 group category mask (every DMA/protected member except the target)
 ;   +14 u16 the PROTECTED subset of that mask (VT-d lifelines; never set on AMD)
-;   +16 u64 boot_ms at capture   +24 u32 target vendor|device<<16   +28 zero
+;   +16 u64 boot_ms at capture   +24 u32 target vendor|device<<16
+;   +28 u8 disposition: 0 refused; 1 admitted with disclosure (A1 C1: the
+;        selector captured this ISO_SHARED_DMA target under the signed A1P1;
+;        the page then discloses the sharing, it records no refusal)  +29 zero
 ; Categories (bit): 0 storage (class 01), 1 USB (0c03), 2 network (02),
 ;   3 display (03), 4 audio/multimedia (04), 5 other.
 ; The page only names facts from the host's own snapshot: no DMI/model, no
@@ -31,6 +34,7 @@
 %include "hv/pcia_grp.inc"
 
 NDISO_PAGE_BYTES   equ 32
+NDISO_ADMITTED_8   equ 0x108             ; ndiso_capture ESI: A1 C1 admitted ISO8 disclosure
 NDISO_ROW_GLYPHS   equ 58              ; FS110048: Connection listview, (480-12)/8
 NDISO_ROWS         equ 7               ; FS110048: (156-30)/18 visible rows
 NDISO_TEXT_MAX     equ NDISO_ROWS * NDISO_ROW_GLYPHS + NDISO_ROWS - 1 ; 412: line 1 + LF + line 2, no NUL
@@ -165,6 +169,8 @@ ndiso_group_snapshot:
 ; the target's ID dword and of each member's class dword. Preserves RBX, RBP,
 ; R12-R15.
 ndiso_capture:
+    cmp  esi, NDISO_ADMITTED_8
+    je   ndiso_capture_admitted          ; A1 C1: disclosure of an admitted ISO8 target
     push rbx
     push rbp
     push r12
@@ -397,6 +403,47 @@ ndiso_category:
 .done:
     ret
 
+; ndiso_capture(EDI, ESI=NDISO_ADMITTED_8, RDX) == ndiso_capture_admitted(EDI=target
+; BDF, ESI ignored, RDX=W3 record or 0): A1 C1. nd_boot_start passes it only after
+; nic_select_snapshot CAPTURED the target with ISOreason@28 == ISO_SHARED_DMA, so
+; pcia_iso_record is still this target's
+; ISO8 record. Writes the same once-per-boot page as a refusal would, then marks
+; it admitted (+28 = 1) iff the page is exactly this ISO8 target. Nothing is
+; written unless pcia_group_record_peek still names this target's completed
+; ISO8 record, so an admitted page always carries its group facts. An earlier
+; record already on the page is kept unchanged (once). Evidence and words only.
+ndiso_capture_admitted:
+    push rbx
+    push rbp
+    sub  rsp, 8
+    mov  ebx, edi
+    mov  rbp, rdx
+    cmp  byte [rel nd_iso_page], 0
+    jne  .out                            ; once: an earlier record stays as written
+    cmp  byte [rel pcia_iso_reason], ISO_SHARED_DMA
+    jne  .out                            ; the peek also accepts ISO7; disclose only 8
+    mov  edi, ebx
+    call pcia_group_record_peek          ; clobbers RAX, RCX only
+    test rax, rax
+    jz   .out                            ; no current ISO8 facts: no disclosure page
+    mov  edi, ebx
+    mov  rdx, rbp
+    mov  esi, ISO_SHARED_DMA
+    call ndiso_capture
+    cmp  byte [rel nd_iso_page], 1
+    jne  .out
+    cmp  byte [rel nd_iso_page + 1], ISO_SHARED_DMA
+    jne  .out
+    movzx eax, word [rel nd_iso_page + 4]
+    cmp  eax, ebx
+    jne  .out
+    mov  byte [rel nd_iso_page + 28], 1
+.out:
+    add  rsp, 8
+    pop  rbp
+    pop  rbx
+    ret
+
 ; ndiso_valid -> EAX 1 when this boot's isolation refusal has a record, else 0.
 ndiso_valid:
     movzx eax, byte [rel nd_iso_page]
@@ -494,6 +541,10 @@ ndiso_render:
     call ndiso_put
 .final:
     lea  rsi, [rel ndiso_s_final]
+    cmp  byte [rbx + 28], 1              ; A1 C1: admitted with this disclosure
+    jne  .final_put
+    lea  rsi, [rel ndiso_s_final_admitted]
+.final_put:
     call ndiso_put
     mov  al, 10
     call ndiso_put_char
@@ -851,6 +902,7 @@ ndiso_s_acs_absent: db 'has no ACS', 0
 ndiso_s_acs_not_enabled: db 'has no proven ACS isolation', 0
 ndiso_s_acs_unobserved: db 'could not be checked for ACS', 0
 ndiso_s_final: db ' PaOS will not give it to the network domain.', 0
+ndiso_s_final_admitted: db ' PaOS gives it to the network domain anyway.', 0
 ndiso_s_semi: db '; ', 0
 ndiso_s_cat_storage: db 'a storage controller', 0
 ndiso_s_cat_usb: db 'a USB controller', 0

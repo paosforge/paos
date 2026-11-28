@@ -1,6 +1,6 @@
 ;; MODULE gui/l10n_paint
 ;; LAYER 6
-;; EXPORTS l10n_native_wrap, l10n_paint, l10n_paint_center, l10n_paint_wrap, l10n_help_paint, l10n_help_rows
+;; EXPORTS l10n_native_wrap, l10n_paint, l10n_paint_center, l10n_paint_wrap, l10n_wrap_copy, l10n_help_paint, l10n_help_rows
 ;; IMPORTS gui/res_pack_boot, gui/chat_app, core/unicode_edit, core/lib/str, boot/serial
 ;; CAPS
 ;; OWNER rc-boot-claude
@@ -50,6 +50,7 @@ L10N_PAINT_ESC equ 4 * L10N_ENGLISH_MAX + 4 ; its escaped copy: every byte is at
 L10N_ROW_PX    equ 16                   ; one text row: an 8x16 cell
 L10N_WRAP_DRAW equ 1                    ; l10n_wrap paints (else it only measures)
 L10N_WRAP_HARD equ 2                    ; the English fallback: break at a row's edge, stop at its last row
+L10N_FMT_COPY  equ 4                    ; internal bounded text copy after the SAME trusted composition
 L10N_FMT_MAX   equ 1024                 ; a help record composed with its values (the build allows 255 B)
 L10N_VALUE_MAX equ 64                   ; a static value (the build's HELP_VALUE_MAX); longer: the record is refused
 L10N_VALUE_ESC equ 4 * L10N_VALUE_MAX + 4 ; its escaped copy: whole, never cut
@@ -262,6 +263,92 @@ l10n_paint_wrap:
     pop  rdi
     pop  rdx
     pop  rcx
+    ret
+
+; Read-only projection of the same whole text l10n_paint_wrap selects.
+; EDI=id, RSI=native English, R8=destination, R9D=capacity including NUL,
+; R10D=cells/row, R11D=rows -> RAX=destination or 0 (nothing copied).
+; Catalog trust, scalar and whole-layout checks stay local to this module.
+; No drawing, catalog trust flag, defect counter or catalog pointer escapes.
+; An incomplete text is never presented as a complete read.
+l10n_wrap_copy:
+    push rbx
+    push rcx
+    push rdx
+    push rdi
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, L10N_PAINT_ESC
+    mov r12, r8
+    mov r13d, r9d
+    mov r14, rsi
+    mov r15d, r10d
+    mov ebx, r11d
+    test r12, r12
+    jz .missing
+    test r13d, r13d
+    jz .missing
+    call l10n_text
+    test eax, eax
+    jz .english
+    call l10n_trusted
+    test eax, eax
+    jz .english
+    mov r10d, r15d
+    mov r11d, ebx
+    xor edi, edi
+    call l10n_wrap
+    test eax, eax
+    jns .copy
+.english:
+    test r14, r14
+    jz .missing
+    mov rdi, rsp
+    mov rsi, r14
+    call l10n_escape
+    test eax, eax
+    js .missing
+    mov edx, eax
+    mov rsi, rsp
+    mov r10d, r15d
+    mov r11d, ebx
+    xor edi, edi
+    call l10n_wrap
+    test eax, eax
+    js .missing
+.copy:
+    cmp edx, r13d
+    jae .missing
+    mov ecx, edx
+    mov rdi, r12
+    rep movsb
+    mov byte [rdi], 0
+    mov rax, r12
+    jmp .out
+.missing:
+    xor eax, eax
+.out:
+    add rsp, L10N_PAINT_ESC
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdi
+    pop rdx
+    pop rcx
+    pop rbx
     ret
 
 ; l10n_trusted(RSI text, EDX bytes) -> EAX 1 when the whole span lies in the
@@ -976,6 +1063,17 @@ l10n_help_rows:
     pop  rdx
     ret
 
+; l10n_help_copy(EDI page, ESI block or -1 title, R8 destination, ECX capacity)
+; -> EAX composed bytes (excluding NUL), or -1 with destination unchanged.
+; The exact public Help record and escaped static values used by the painter;
+; no catalog pointer escapes. Capacity includes NUL. Preserves every other GPR.
+l10n_help_copy:
+    push rdx
+    mov  edx, L10N_FMT_COPY
+    call l10n_paint_fmt
+    pop  rdx
+    ret
+
 ; l10n_paint_fmt(EDI page, ESI block k or -1 for the title, R8D x, R9D y, EBX fg,
 ;   ECX bg, R10D cells a row, R11D rows, EDX 0 or L10N_WRAP_DRAW) -> EAX the rows
 ;   the composed record takes inside R10D x R11D cells (painted with DRAW), or
@@ -1007,6 +1105,7 @@ l10n_paint_fmt:
     mov  [rbp - 32], r8d                ; x
     mov  [rbp - 36], r9d                ; y
     mov  [rbp - 40], ebx                ; fg
+    mov  [rbp - 48], r8                 ; bounded-copy destination (COPY only)
     mov  r12d, -1                       ; the result: refused until it fits
     cmp  esi, -1
     jne  .block
@@ -1111,6 +1210,8 @@ l10n_paint_fmt:
 .composed:
     test r9d, r9d
     jz   .out                           ; nothing to show
+    test dword [rbp - 12], L10N_FMT_COPY
+    jnz  .copy_result
     mov  rsi, r15
     mov  edx, r9d
     mov  r8d, [rbp - 32]
@@ -1128,6 +1229,24 @@ l10n_paint_fmt:
     jz   .out
     mov  edi, L10N_WRAP_DRAW
     call l10n_wrap
+    jmp  .out
+.copy_result:
+    cmp  r9d, [rbp - 20]                ; whole record plus NUL must fit
+    jae  .out
+    mov  rdi, [rbp - 48]
+    test rdi, rdi
+    jz   .out
+    xor  ecx, ecx
+.copy_byte:
+    cmp  ecx, r9d
+    jae  .copy_done
+    mov  al, [r15 + rcx]
+    mov  [rdi + rcx], al
+    inc  ecx
+    jmp  .copy_byte
+.copy_done:
+    mov  byte [rdi + rcx], 0
+    mov  r12d, r9d
 .out:
     mov  eax, r12d
     mov  rsp, rbp

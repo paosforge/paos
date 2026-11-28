@@ -1,3 +1,14 @@
+%include "core/abi/runtime_progress.inc"
+%macro RSA_RUNTIME_LOCK 1
+%ifdef PAOS_RUNTIME_PROGRESS_DIAG
+ pushfq
+ push rdi
+ lea rdi,[rel rsa_verify_lock]
+ RUNTIME_LOCK %1
+ pop rdi
+ popfq
+%endif
+%endmacro
 ;; MODULE bootmgr/rsa2048_verify
 ;; LAYER 0
 ;; EXPORTS rsa2048_verify_sha256, rsa2048_verify_pss_sha256, rsa4096_verify_sha256, rsa_verify_reentrancy_selftest
@@ -23,21 +34,32 @@ RSA_BYTES equ 256
 ; bit-lock is local to the crypto module. Entry arguments are first copied to
 ; callee-saved registers. The release store leaves the verifier verdict intact.
 rsa_verify_lock_acquire:
+    RSA_RUNTIME_LOCK 5
 .spin:
     lock bts qword [rel rsa_verify_lock], 0
     jnc  .acquired
     pause
     jmp  .spin
 .acquired:
+    RSA_RUNTIME_LOCK 6
     ret
 
 rsa_verify_lock_try_acquire:
     xor  eax, eax
     lock bts qword [rel rsa_verify_lock], 0
     setnc al
+%ifdef PAOS_RUNTIME_PROGRESS_DIAG
+    pushfq
+    test al, al
+    jz .not_observed
+    RSA_RUNTIME_LOCK 6
+.not_observed:
+    popfq
+%endif
     ret
 
 rsa_verify_lock_release:
+    RSA_RUNTIME_LOCK 7
     mov  qword [rel rsa_verify_lock], 0
     ret
 
@@ -397,7 +419,9 @@ rsa4096_verify_sha256:
     mov  r13, rsi
     mov  r14, rdx
     mov  r15, rcx
+    RUNTIME_PROGRESS 3,8 ; diagnostic entry before lock wait
     call rsa_verify_lock_acquire
+    RUNTIME_PROGRESS 3,15 ; diagnostic acquired, no crypto inputs
     test r12, r12
     jz   .bad
     test r15, r15
@@ -477,6 +501,7 @@ rsa4096_verify_sha256:
 .bad:
     mov  eax, 1
 .out:
+    RUNTIME_PROGRESS 3,9 ; diagnostic exit, verdict preserved
     call rsa_verify_lock_release
     pop  r15
     pop  r14
@@ -499,7 +524,9 @@ rsa2048_verify_sha256:
     mov  r13, rsi
     mov  r14, rdx
     mov  r15, rcx
+    RUNTIME_PROGRESS 1,8 ; diagnostic entry before lock wait
     call rsa_verify_lock_acquire
+    RUNTIME_PROGRESS 1,15 ; diagnostic acquired, no crypto inputs
     test r12, r12                      ; detached signature is mandatory
     jz   .bad
     test r15, r15                      ; enrolled modulus is mandatory
@@ -585,6 +612,7 @@ rsa2048_verify_sha256:
 .bad:
     mov  eax, 1
 .out:
+    RUNTIME_PROGRESS 1,9 ; diagnostic exit, verdict preserved
     call rsa_verify_lock_release
     pop  r15
     pop  r14
@@ -608,7 +636,9 @@ rsa2048_verify_pss_sha256:
     mov  r13, rsi
     mov  r14, rdx
     mov  r15, rcx
+    RUNTIME_PROGRESS 2,8 ; diagnostic entry before lock wait
     call rsa_verify_lock_acquire
+    RUNTIME_PROGRESS 2,15 ; diagnostic acquired, no crypto inputs
     test r12, r12
     jz   .bad
     test r15, r15
@@ -745,6 +775,7 @@ rsa2048_verify_pss_sha256:
 .bad:
     mov  eax, 1
 .out:
+    RUNTIME_PROGRESS 2,9 ; diagnostic exit, verdict preserved
     call rsa_verify_lock_release
     pop  r15
     pop  r14

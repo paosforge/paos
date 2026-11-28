@@ -1,9 +1,9 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/command_udp
-%include "core/abi/login_trace.inc"
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
-;; EXPORTS command_udp_login_trace, command_udp_dhcp_accept, cmd_verb_bootlog, command_udp_progress_enter, command_udp_progress_complete, command_udp_progress_snapshot, udp_audit_redacted, udp_net_is_credential_verb, command_udp_init, command_udp_poll, command_udp_reset_request_state, command_udp_bind_domain, command_udp_unbind_domain, command_udp_domain_arp_probe, command_udp_capture_reply, command_udp_gres_reply_take, command_udp_gres_reply_retire, udp_boot_beacon_tick, udp_boot_beacon_observe, arp_frame_view, udp_parse_u64, hp_perf_declare, fault_verb_declare, hp_upload_arena_init, hp_upload_canaries_intact, hp_upload_bounds_selftest, ephform_bind_loader, ephform_transport_discard, ephform_selftest, udp_our_mac, udp_our_ip2, udp_our_ip3, udp_ingress_handle, command_udp_status_snapshot, command_acpi_public_observation, udp_primary_mac, netlist_buf, netlist_ready, netlist_cur, udp_display_probe_op, udp_display_serial, command_udp_arp_observation_current
-;; IMPORTS net/usb_command_member, svc/command_parser_census, hv/driver_domain, svc/command_hp_serial, svc/driver_domain_return, core/runtime_failure_record, svc/runtime_failure_sources, svc/device_reconnect_request, svc/device_reconnect, core/maintenance_record, svc/native_fault, svc/command_memory_consumer, svc/service_progress, svc/aer_poll, core/failure_record, core/idle_prof, svc/command_uac1_input_probe, svc/command_uac1_capture, svc/command_wav_playback, boot/serial, boot/gop, boot/header, boot/beacon, boot/pmod_loader, core/idt, core/diag, core/log, core/time, core/build_id, core/lib/fmt, core/lib/cksum, core/lib/crc32, core/csprng, lib/safe_buffer, net/netdev, net/dhcp, net/dns, net/ntp, net/icmp, net/tcp, net/tls13, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8125, boot/smbios, dev/blk/nvme, dev/blk/ahci, dev/net/virtio_domain, sec/job_receipt, svc/command, svc/command_pci_mmio, svc/command_cons, svc/command_auth, svc/clipboard, svc/command_ssh, svc/ssh, svc/command_web, svc/command_dns, svc/command_ntp, svc/command_netcheck, svc/command_tls13, svc/command_net_diag, svc/hotpatch, svc/command_blk, svc/command_scap, svc/command_filmstrip, svc/command_bootmenu, svc/command_guestfile, svc/command_datacrypto, svc/command_fs, svc/command_backup, svc/command_software_stop, fs/vfs, data/crypto_envelope, data/kvstore, hv/amdvi, hv/vtd, dev/blk/vmd, hv/guest_surface, hv/cdp_bridge, svc/command_privacy, svc/command_srvstat, svc/command_compat, bus/acpi, bus/superio, core/lib/sha256, net/arp_cache, svc/command_audit, svc/ssh_channel, dev/power/ec_power, svc/command_shutdown, sec/principal, svc/boot_gates, core/reset_wipe, boot/paging, sec/replay_floor, boot/boot_v2_handoff, boot/boot_v2_health, sec/ucode_preload, sec/cpu_microcode_boot
+;; EXPORTS command_udp_hook_reply, command_udp_dhcp_accept, cmd_verb_bootlog, command_udp_progress_enter, command_udp_progress_complete, command_udp_progress_snapshot, udp_audit_redacted, udp_net_is_credential_verb, command_udp_init, command_udp_poll, command_udp_reset_request_state, command_udp_bind_domain, command_udp_unbind_domain, command_udp_domain_arp_probe, command_udp_capture_reply, command_udp_gres_reply_take, command_udp_gres_reply_retire, udp_boot_beacon_tick, udp_boot_beacon_observe, arp_frame_view, udp_parse_u64, hp_perf_declare, fault_verb_declare, hp_upload_arena_init, hp_upload_canaries_intact, hp_upload_bounds_selftest, ephform_bind_loader, ephform_transport_discard, ephform_selftest, udp_our_mac, udp_our_ip2, udp_our_ip3, udp_ingress_handle, command_udp_status_snapshot, command_acpi_public_observation, udp_primary_mac, netlist_buf, netlist_ready, netlist_cur, udp_display_probe_op, udp_display_serial, command_udp_arp_observation_current
+;; IMPORTS net/usb_command_member, svc/command_parser_census, hv/driver_domain, svc/command_hp_serial, svc/driver_domain_return, core/runtime_failure_record, svc/runtime_failure_sources, svc/device_reconnect_request, svc/device_reconnect, core/maintenance_record, svc/native_fault, svc/command_memory_consumer, svc/service_progress, svc/aer_poll, core/failure_record, core/idle_prof, svc/command_uac1_input_probe, svc/command_uac1_capture, svc/command_wav_playback, boot/serial, boot/gop, boot/header, boot/beacon, boot/pmod_loader, core/idt, core/diag, core/log, core/time, core/build_id, core/lib/fmt, core/lib/cksum, core/lib/crc32, core/csprng, lib/safe_buffer, net/netdev, net/dhcp, net/dns, net/ntp, net/icmp, net/tcp, net/tls13, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/rtl8125, boot/smbios, dev/blk/nvme, dev/blk/ahci, dev/net/virtio_domain, sec/job_receipt, svc/command, svc/command_pci_mmio, svc/command_cons, svc/command_auth, svc/clipboard, svc/command_ssh, svc/ssh, svc/command_web, svc/command_dns, svc/command_ntp, svc/command_netcheck, svc/command_tls13, svc/command_net_diag, svc/hotpatch, svc/command_blk, svc/command_scap, svc/command_filmstrip, svc/command_bootmenu, svc/command_guestfile, svc/command_datacrypto, svc/command_fs, svc/command_backup, svc/command_software_stop, fs/vfs, data/crypto_envelope, data/kvstore, hv/amdvi, hv/vtd, dev/blk/vmd, hv/guest_surface, hv/cdp_bridge, svc/command_privacy, svc/command_srvstat, svc/command_compat, bus/acpi, bus/superio, core/lib/sha256, net/arp_cache, svc/command_audit, svc/ssh_channel, dev/power/ec_power, svc/command_shutdown, sec/principal, svc/boot_gates, core/reset_wipe, boot/paging, sec/replay_floor, boot/boot_v2_handoff, boot/boot_v2_health, sec/ucode_preload, sec/cpu_microcode_boot, svc/runtime_progress
 ;; CAPS
 ;; OWNER saga:command
 
@@ -588,15 +588,6 @@ command_udp_public_tcp_clear:
     jz   .out
     cmp  dword [rel udp_public_tcp_retire_ip], 0
     jne  .out                                  ; preserve original pending owner
-%ifdef PAOS_LAB_CHANNEL
-    ; The lab pulse's 100ms sampler may trail this genuine link-loss path.
-    ; Take a fresh exact-generation down witness and queue its owned flight
-    ; before unbind retires it. No waiting, extra cut or change to retirement.
-    push rsi
-    mov  rdi, [rel udp_public_tcp_bound_handle]
-    call tcpprobe_link_before_retire
-    pop  rsi
-%endif
     mov  [rel udp_public_tcp_retire_ip], esi
     mov  eax, [rel udp_public_tcp_bound_mac]
     mov  [rel udp_public_tcp_retire_mac], eax
@@ -990,9 +981,12 @@ command_udp_dhcp_accept:
 ;   control transfer per packet, and no AX88179 link-up read that would re-promote a
 ;   DEGRADED NIC. e1000e keeps the shared e1000e_link_up byte. rtl8168 reports its
 ;   memory-only live value (ROOT120117): the shared byte is a one-way latch for
-;   that backend, so a silent rtl8168 read NIC_LINK=1. Any other command NIC reports the bit the
+;   that backend, so a silent rtl8168 read NIC_LINK=1. rtl8126 (the MSI Killer) reports
+;   its memory-only live value the same way (td-row5 11-21): a fleet sample up to
+;   UDP_PUBLIC_LINK_MS old read 0 on a reply the restored link carried (MSI a26fc8c2).
+;   Any other command NIC reports the bit the
 ;   rate-limited public DHCP tick last sampled for it (command_udp_public_tick,
-;   UDP_PUBLIC_LINK_MS). In fleet mode (RCQ-10, admin 12:38: the MSI Killer) the
+;   UDP_PUBLIC_LINK_MS). In fleet mode (RCQ-10, admin 12:38) the
 ;   static owner reports the bit command_udp_fleet_link_tick last sampled for it,
 ;   once per UDP_PUBLIC_LINK_MS. With no sample (a domain NIC, a GONE device) it
 ;   reports 0.
@@ -1006,6 +1000,9 @@ udp_nic_link_value:
     lea  rax, [rel rtl8168_dev]
     cmp  rdi, rax
     je   rtl8168_link_live                      ; memory only: phase 1 and the last PHYSTS LinkSts
+    lea  rax, [rel e5000b_dev]
+    cmp  rdi, rax
+    je   rtl8126_link_live                      ; memory only: phase 1 and the last PHYSTAT link bit
     cmp  dword [rdi + dev.health], HEALTH_DEAD
     je   .down
     cmp  byte [rel udp_public_dhcp], 1
@@ -2507,6 +2504,7 @@ udp_put_arp_dump:
 ; ---------------------------------------------------------------------------
 CMD_UDP_RXBUDGET  equ 16
 command_udp_poll:
+    call runtime_progress_poll
     call aer_poll_tick                       ; BSP bounded poll, even without NIC
 %ifidn RCQ_NET_RETURN_DIAG,1
     call netreturn_poll_enter
@@ -2552,9 +2550,7 @@ command_udp_poll:
     pop  rax
     popfq
     call command_udp_linktest_tick             ; restore runs even while RX is silent
-%ifdef PAOS_LAB_CHANNEL
     call tcpprobe_link_tick                     ; finite TCP-owned PHY restoration
-%endif
     call command_udp_public_tick
     pushfq
     push rax
@@ -3069,6 +3065,7 @@ command_udp_poll:
     call command_udp_progress_complete
     pop  rax
     popfq
+    RUNTIME_PROGRESS 0,13 ; original pump return, no extra call or RX
     ret
 
 ; RCQ-11: passive BSP command/health progress. No policy consumes this record.
@@ -3345,6 +3342,7 @@ command_udp_poll_one:
     call command_udp_progress_rx_end
     test rax, rax
     jle  .one_out
+    RUNTIME_PROGRESS 0,10 ; positive original RX result; never frame bytes
     mov  r14, rax                             ; frame length (the MAC ptr is dead after copy6)
     cmp  byte [rel udp_usb_receiving], 0
     je   .one_current
@@ -3547,6 +3545,7 @@ arp_frame_view:
 ;   clobbers: caller-saved.
 ; ---------------------------------------------------------------------------
 udp_handle_arp:
+    RUNTIME_PROGRESS 1,11 ; public protocol class ARP
     push rbx
     push r12
     mov  rbx, rdi                              ; frame
@@ -3744,6 +3743,7 @@ udp_handle_arp:
 ;   against len; a truncated frame is dropped without crash. clobbers: c-saved.
 ; ---------------------------------------------------------------------------
 udp_handle_ipv4:
+    RUNTIME_PROGRESS 2,11 ; public protocol class IPv4
     push rbx
     push r12
     push r13
@@ -3783,7 +3783,14 @@ udp_handle_ipv4:
     mov  esi, r13d
     call net_cksum16                           ; a valid header re-sums to 0
     test eax, eax
-    jnz  .out                                  ; bad IPv4 header checksum
+    jz   .ipv4_cksum_ok
+    ; Bad IPv4 header checksum: discarded. Record it passively (net/ipv4_drop_observation.inc)
+    ; and leave exactly as before. Five pushes keep RSP 16-aligned for the call.
+    mov  rdi, rbx
+    mov  rsi, r15
+    call ipv4_drop_observe
+    jmp  .out
+.ipv4_cksum_ok:
     cmp  byte [rel udp_usb_receiving], 0
     jne  .usb_ipv4
     ; Protocol demux: TCP shares this one RX owner; it never installs a competing
@@ -3818,6 +3825,7 @@ udp_handle_ipv4:
     mov  eax, [r12 + 16]
     jmp  .ip_mine
 .tcp:
+    RUNTIME_PROGRESS 4,11
     ; bee023 metal-proven guest TCP NAT: a live, exact tuple owns only its
     ; translated port. Foreign/host TCP still falls through to PaOS TCP.
     mov  rdi, rbx
@@ -3830,6 +3838,7 @@ udp_handle_ipv4:
     call tcp4_ingress
     jmp  .out
 .icmp:
+    RUNTIME_PROGRESS 3,11
     ; ICMP answers ONLY an address owned by this exact ingress handle. This gate
     ; precedes ARP learning/building, so a raw frame to our MAC with foreign dst
     ; cannot provoke a reply or mutate the cache.
@@ -3902,6 +3911,7 @@ udp_handle_ipv4:
     call serial_string
     jmp  .out
 .udp:
+    RUNTIME_PROGRESS 5,11
     ; 1109 guest NAT hook: inspect replies for the private guest BEFORE normal
     ; host-port dispatch. It self-gates on .50 + ports 40000..40015 + a live
     ; tuple, so command/screenshot traffic falls through byte-identically.
@@ -4369,6 +4379,7 @@ command_udp_udp_cksum_ok:
 ;   before a new verb line (UDP here; the 2143 SSH exec projection calls the
 ;   same routine so both transports format from identical starting state).
 command_udp_reset_request_state:
+    mov qword [rel hook_command_reply_name],0 ; generic HOOK reply belongs to this request
     mov  byte [rel memcon_out_ready], 0        ; MEMCON response belongs to one request
     call command_freq_reply_retire             ; RCQ-15 abandoned explicit measurement
     call virtio_domain_reply_retire             ; non-clean RCQ-10 callee staging owns one request
@@ -4475,6 +4486,10 @@ UDP_WIPE_HP_OUT   equ 192                      ; svc/command_udp hp_out_buf
 UDP_WIPE_COG_OUT  equ 384                      ; cognition/gpt2_engine cog_out_buf
 UDP_WIPE_PRIN_OUT equ 640                      ; sec/principal prin_out_buf
 command_udp_wipe_request_buffers:
+    lea rdi,[rel hook_command_reply_arg]
+    xor esi,esi
+    mov edx,4096                            ; same bounded native HOOK argument store
+    call memset
     xor  esi, esi
     lea  rdi, [rel memcon_text]
     mov  edx, 256
@@ -5333,13 +5348,13 @@ udp_net_is_credential_verb:
     ret
 
 udp_dispatch_line:
+    RUNTIME_PROGRESS 6,11 ; command-port dispatch, no verb/content
     ; A synchronous packet train owns the one request/body/route until return.
     cmp byte [rel control_reply_sending], 0
     jne control_reply_busy_return
     push rbx
     push r12
     push r13
-    LOGIN_TRACE 0                  ; retire the previous diagnostic request
     call command_udp_reset_request_state
     call vtd_data_drop                          ; RCQ-10: hv/vtd's staged line is request-scoped too
     call command_udp_wipe_request_buffers       ; RCQ-10: no prior request's text stays in a reply buffer
@@ -5671,10 +5686,7 @@ udp_dispatch_line:
 %endif
 %endif
 
-    LOGIN_TRACE 11                 ; original result is ready, not yet sent
     call udp_send_reply
-    LOGIN_TRACE 12                 ; send returned; not proof of delivery
-    LOGIN_TRACE 0
     ; GUI registers this post-reply callback; the transport owns no presentation state.
     ; The sync may consume a credential typed at the LOCAL lock screen; mark the
     ; window so sec/session judges that unlock as local, never as this remote
@@ -5765,11 +5777,13 @@ udp_dispatch_line:
     mov  ebx, 3
 .reboot_fire:
     ; One acknowledged return; stopping the guest can retire our sole endpoint.
-    ; Refuse unsafe retirement before key wipe, DMA teardown or reset.
+    ; BOOT WIN commits its preflighted bounded stop/block before the key wipe.
     mov  byte [rel udp_reboot_pending], 0
     mov  byte [rel kv_reboot_pending], 0
     mov  byte [rel bm_reboot_pending], 0
-    call driver_domain_return_prepare_contained
+    call driver_domain_return_commit_reset
+    cmp  eax, 6
+    je   .reboot_admitted
     cmp  eax, 5
     je   .reboot_admitted
     cmp  eax, 3
@@ -5792,7 +5806,7 @@ udp_dispatch_line:
     ; PaOS never resumes (a reset that returns halts below).
     call reset_wipe_all
     cmp  r12d, 5
-    je   .reboot_contained
+    jae  .reboot_contained
     ; Use firmware reset only when its exact target lies in covered executable
     ; runtime code. Other runtime functions being callable does not prove this
     ; pointer is executable. CF9 remains the bounded fallback.
@@ -5815,12 +5829,21 @@ udp_dispatch_line:
     call [rax + 0x68]                  ; EFI_RUNTIME_SERVICES.ResetSystem
     mov  rsp, [rsp + 40]
 .reboot_cf9:
-    mov  al, 0x06
+    ; As on the contained path, firmware may leave RST_CPU high. Ensure
+    ; a rising edge while asserting SYS_RST; never request CPU-only reset.
     mov  dx, 0x0cf9
+    in   al, dx
+    test al, 4
+    jz   .reboot_cf9_fire
+    mov  al, 0x02
+    out  dx, al
+.reboot_cf9_fire:
+    mov  al, 0x06
     out  dx, al
     jmp  reset_wipe_halt               ; the keys are gone: never resume
 .reboot_contained:
-    ; SEC110010/110015: the poisoned DID 17 stays installed until PLTRST#.
+    ; Outcome5 keeps the proved contained domain; reset-only6 keeps its verified
+    ; requester block. Translation remains enabled until PLTRST#.
     ; State 6 blocks nd_begin/profile/reuse; there is no yield or restart here.
     ; RST_CPU must rise: firmware can have left it high. Clear it first only
     ; then, and always assert SYS_RST|RST_CPU. Never CPU-only reset (0x04).
@@ -7958,6 +7981,7 @@ udp_hook_take:
 udp_send_reply:
     push rbx
     push r12
+    call udp_hook_command_reply_take          ; formatting only; native dispatch already returned
     mov  byte [rel udp_status_core_done], 0
     cmp  byte [rel udp_capture_only], 1
     je   .capture_begin
@@ -8537,6 +8561,17 @@ udp_send_reply:
     cmp byte [rel udp_line+6], 0
     je .base_typed_status
 .base_not_keygen:
+%ifdef PAOS_LAB_CHANNEL
+    ; D4 runtime arm (rc-root 11-21 13:02 (d)): D4ARM's refusal must reach the
+    ; wire; a generic OK would let a refused arm pass as armed. Lab profile only.
+    cmp  dword [rel udp_line], 'D4AR'
+    jne  .base_not_d4arm
+    cmp  byte [rel udp_line + 4], 'M'
+    jne  .base_not_d4arm
+    cmp  byte [rel udp_line + 5], 0
+    je   .base_typed_status
+.base_not_d4arm:
+%endif
     lea  rdi, [rel udp_line]
     lea  rsi, [rel str_verb_diagring]
     call strcmp
@@ -11344,6 +11379,61 @@ command_udp_capture_reply:
     pop  r13
     pop  r12
     pop  rbx
+    ret
+
+; Select the existing native reply projection after a generic typed command
+; has actually succeeded. No reply is formatted recursively, no staged native
+; producer is copied early, and no request/ticket/authority field is changed.
+; Called only by the command edge's post filter, after command_dispatch.
+; RDI=registered verb name, RSI=the already bounded native argument text.
+command_udp_hook_reply:
+    mov r8,rdi
+    lea rdi,[rel hook_command_reply_arg]
+    xor ecx,ecx
+.copy:
+    mov al,[rsi+rcx]
+    mov [rdi+rcx],al
+    test al,al
+    jz .copied
+    inc ecx
+    cmp ecx,4095
+    jb .copy
+    mov byte [rdi+rcx],0
+.copied:
+    mov [rel hook_command_reply_name],r8
+    ret
+
+; Consume once, only for this successful exact HOOK reply. The ordinary UDP,
+; console and SSH capture paths now see the same native name/arguments and
+; staged producer they would have seen for a direct native invocation. Audit
+; admission has already recorded the original HOOK; its secret classification
+; and the normal post-reply retirement stay in force.
+udp_hook_command_reply_take:
+    mov r8,[rel hook_command_reply_name]
+    mov qword [rel hook_command_reply_name],0
+    test r8,r8
+    jz .out
+    cmp dword [rel udp_line],'HOOK'
+    jne .out
+    cmp byte [rel udp_line+4],0
+    jne .out
+    cmp qword [rel udp_rsp+RSP_CODE],CMDE_OK
+    jne .out
+    lea rdi,[rel udp_line]
+    xor ecx,ecx
+.copy:
+    mov al,[r8+rcx]
+    mov [rdi+rcx],al
+    test al,al
+    jz .copied
+    inc ecx
+    cmp ecx,CMD_UDP_LINEMAX-1
+    jb .copy
+    mov byte [rdi+rcx],0
+.copied:
+    lea rax,[rel hook_command_reply_arg]
+    mov [rel udp_arg_ptr],rax
+.out:
     ret
 
 ; bootlog_full_send(EDI=body length) — START/DATA/COMMIT over the request's
@@ -15992,6 +16082,8 @@ cmd_verb_hpperf:
 ; follows on the serialized command poll. This does not advance a due deadline.
 %include "svc/command_dhcp_probe.inc"
 %include "svc/command_usb_endpoint.inc"
+%include "net/ipv4_drop_observation.inc"
+WDATA_BSS_DEFER WDATA_ipv4_drop_observation       ; zero-fill: no file bytes
 
 str_dhcp_probe_prefix: db "DHCPTEST ",0
 
@@ -18286,6 +18378,9 @@ udp_numeric_limit: dq 0                           ; preserves lean's historical 
 udp_status_core_done: db 0                    ; per-reply core already rendered
 udp_truncated:    db 0                            ; current reply dropped source bytes at its bound
 udp_capture_only: db 0                            ; local formatter reuse; never assembles/transmits
+align 8
+hook_command_reply_name: dq 0
+hook_command_reply_arg: times 4096 db 0
 udp_capture_len:  dd 0
 control_reply_active: db 0
 control_reply_sending: db 0
@@ -18870,7 +18965,7 @@ str_udp_r_bid:      db " bid=", 0
 str_udp_r_uptime:   db " UPTIME_S=", 0               ; 1018 live uptime (patch-continuity grade)
 ; RCQ-19: the verbs whose handlers stage blk_out_buf / vtd_out_buf (udp_line_in_list)
 udp_principal_line_verbs: db "PRINREAD", 0, "PRINWRITE", 0, 0
-udp_blk_line_verbs: db "BLKGEOMFILE", 0, "BLKGEOM", 0, "BLKPOLICY", 0, "BLKID", 0, "BLKINFO", 0, "BLKREAD", 0, "BLKWRITE", 0, "BLKFLUSH", 0, "BLK_RW", 0, 0
+udp_blk_line_verbs: db "BLKGEOMFILE", 0, "BLKGEOM", 0, "BLKPOLICY", 0, "BLKINFO", 0, "BLKREAD", 0, "BLKWRITE", 0, "BLKFLUSH", 0, "BLK_RW", 0, 0
 udp_vtd_line_verbs: db "VTD", 0, "DDOM", 0, "DMAVIOL", 0, "DMAVIOL_CHECK", 0, "DMAVIOL4", 0, "DMAVIOL4_CHECK", 0, "DMAVIOLA", 0, "DMAVIOLA_CHECK", 0, "STALEOWNER", 0, 0
 str_udp_r_bootsession: db " BOOT_SESSION=", 0          ; 1316 same-session continuity proof
 str_udp_r_niclink:  db " NIC_LINK=", 0                ; 1029: live link of the command NIC in every reply
@@ -19363,5 +19458,3 @@ str_udp_pciscan_no_node: db "unavailable", 0
 str_verb_wav_info_reply: db "WAVPLAY",0
 
 str_udp_pciscan_bootnonce: db " boot_nonce=",0
-
-%include "svc/login_stage_wire.inc"

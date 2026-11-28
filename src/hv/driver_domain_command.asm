@@ -221,8 +221,31 @@ nd_command:
     ; reply is still the refusal it describes: START 0, boot_error 5, selector
     ; == reason in 1..9, target == the BDF printed above. A later valid NDSTART
     ; of another NIC drops the tail (REVIEW110718).
+    ; NDDSC1 (A1 C1): the same eleven fields when the page is the disclosure of
+    ; an ADMITTED shared group (+28 == 1, reason 8), while the boot selection it
+    ; describes stands: selector 0, target == the boot BDF AND == the BDF printed
+    ; above (nd_bdf once a START exists). boot_error is whatever the start reached.
     cmp byte [rel nd_iso_page],1
     jne .ready
+    cmp byte [rel nd_iso_page+28],0
+    je .refusal_tail
+    cmp byte [rel nd_iso_page+28],1
+    jne .ready
+    cmp byte [rel nd_iso_page+1],8     ; ISO_SHARED_DMA
+    jne .ready
+    cmp dword [rel nd_boot_select_error],0
+    jne .ready
+    movzx eax,word [rel nd_iso_page+4]   ; target
+    cmp eax,[rel nd_boot_bdf]
+    jne .ready
+    cmp qword [rel nd_generation],0
+    je .disclosed
+    cmp eax,[rel nd_bdf]
+    jne .ready
+.disclosed:
+    lea rdi,[rel nd_dsc_tag]
+    jmp .iso_fields
+.refusal_tail:
     cmp qword [rel nd_generation],0
     jne .ready
     cmp dword [rel nd_boot_error],5
@@ -237,6 +260,7 @@ nd_command:
     cmp eax,[rel nd_boot_bdf]
     jne .ready
     lea rdi,[rel nd_iso_tag]
+.iso_fields:
     call hv_out_str
     movzx edi,byte [rel nd_iso_page+1]   ; reason
     call nd_info_number
@@ -460,6 +484,7 @@ nd_stop_ok: db 'NDSTOP1 ',0
 nd_stat_ok: db 'NDSTAT1 ',0
 nd_info_ok: db 'NDINFO2 ',0
 nd_iso_tag: db ' NDISO1',0
+nd_dsc_tag: db ' NDDSC1',0
 nd_scope_tag: db ' NAS1 ',0
 nd_zero_nonce: db '0000000000000000',0
 nd_error: db 'NDERR ',0

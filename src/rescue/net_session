@@ -1,7 +1,7 @@
 #!/bin/busybox sh
 # One bounded connection. The challenge is public. Exactly one fixed 512-byte
-# owner-signed request selects return, bounded inactive-slot update, rollback or the
-# hardware-suspicion clear.
+# owner-signed request selects return, bounded inactive-slot update, rollback, the
+# hardware-suspicion clear or the return to an installed OS.
 umask 077
 set -f
 # nc executes this only after accepting a connection. Keep fixed progress on
@@ -136,6 +136,26 @@ if /sbin/paos-rescue-controller --verify-clear-request /mnt/esp \
         exit 0
     fi
     printf 'PAOS_RESCUE_CLEAR_REFUSED inspect-local-log\n'
+    exit 2
+fi
+
+# rc-root 11-21: the owner's signed return to the installed Windows (op 6) or
+# Linux (op 7) firmware option; the local choice's resolver and BootNext writer.
+if /sbin/paos-rescue-controller --verify-os-return-request /mnt/esp \
+    /sys/firmware/efi/efivars /sys/class/block \
+    >/run/paos-rescue.os-return-check.log 2>&1; then
+    dd bs=1 count=1 of=/run/paos-rescue.extra 2>/run/paos-rescue.extra.log || exit 2
+    if [ -s /run/paos-rescue.extra ]; then
+        printf 'PAOS_RESCUE_OS_RETURN_REFUSED framing\n'
+        exit 2
+    fi
+    /sbin/paos-rescue-controller --return-os /mnt/esp \
+        /sys/firmware/efi/efivars /sys/class/block \
+        >/run/paos-rescue.os-return.log 2>&1
+    # A successful return reboots and never reaches this line.
+    printf 'PAOS_RESCUE_OS_RETURN_REFUSED inspect-local-log\n'
+    dd if=/run/paos-rescue.os-return.log bs=4096 count=1 2>/dev/null |
+        grep '^PAOS_RESCUE_OS_RETURN_REFUSED ' | head -n 1 | cut -c 1-256
     exit 2
 fi
 

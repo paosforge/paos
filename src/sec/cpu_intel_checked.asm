@@ -442,10 +442,16 @@ cpu_boundary_policy_select_intel:
     je .custody
     bt r15,17                          ; explicit updated FB_CLEAR mechanism
     jc .mmio_control
-    ; Older implicit MD_CLEAR path requires an updated-microcode override;
-    ; the existence of an old MDS/SRBDS patch alone does not prove that update.
+    ; Intel's MMIO guidance: MDS_NO=0 plus L1D_FLUSH and MD_CLEAR
+    ; implicitly enumerates FB_CLEAR. This is independent of vendor overrides
+    ; for other vulnerabilities; MD_CLEAR alone is not sufficient proof.
     test ebx,ebx
-    jz .mmio_unknown
+    jnz .mmio_md_clear
+    bt r15,5                          ; an MDS-unaffected CPU needs FB_CLEAR
+    jc .mmio_unknown
+    bt dword [r12 + CSS_EDX7],28        ; L1D_FLUSH
+    jnc .mmio_unknown
+.mmio_md_clear:
     bt dword [r12 + CSS_EDX7],10
     jnc .mmio_unknown
 .mmio_control:

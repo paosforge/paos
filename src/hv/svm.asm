@@ -1,7 +1,7 @@
 ;; MODULE hv/svm
 ;; LAYER 5
-;; EXPORTS hv_svm_rec, hv_svm_detect, hv_svm_cpuid_supported, hv_svm_cpuid_read, hv_svm_detect_kat, hv_svm_enable, hv_svm_setup, hv_svm_map, hv_svm_launch, hv_svm_exit_dispatch, hv_svm_selftest, hv_svm_can_inject_extint, hv_svm_inject_extint, hv_svm_intr_window, hv_svm_slat_flush, hv_svm_slat_bits, hv_svm_guest_cr3, hv_svm_guest_read, hv_svm_guest_write, hv_svm_floor, hv_svm_floor_classify, hv_svm_linux_enter, hv_svm_msr_read, hv_svm_efer_write, hv_svm_cpuid_mask, hv_svm_cur_vmcb, hv_svm_exitcode, hv_svm_refuse, hv_svm_floor_in, hv_svm_stat_text, hv_svm_host_release, hv_svm_boundary_frame
-;; IMPORTS hv/boundary_execution, hv/vcpu_svm_start, hv/vcpu_svm_record, hv/boundary, boot/serial, core/time, hv/vmx, hv/hv_ops, hv/guest_surface, hv/cdp_bridge
+;; EXPORTS hv_svm_fault_capture, hv_svm_fault_snapshot, hv_svm_rec, hv_svm_detect, hv_svm_cpuid_supported, hv_svm_cpuid_read, hv_svm_detect_kat, hv_svm_enable, hv_svm_setup, hv_svm_map, hv_svm_launch, hv_svm_exit_dispatch, hv_svm_selftest, hv_svm_can_inject_extint, hv_svm_inject_extint, hv_svm_intr_window, hv_svm_slat_flush, hv_svm_slat_bits, hv_svm_guest_cr3, hv_svm_guest_read, hv_svm_guest_write, hv_svm_floor, hv_svm_floor_classify, hv_svm_linux_enter, hv_svm_msr_read, hv_svm_efer_write, hv_svm_cpuid_mask, hv_svm_cur_vmcb, hv_svm_exitcode, hv_svm_refuse, hv_svm_floor_in, hv_svm_stat_text, hv_svm_host_release, hv_svm_boundary_frame
+;; IMPORTS hv/boundary_execution, core/dma, hv/vcpu_ap_run, hv/vcpu_svm_start, hv/vcpu_svm_record, hv/boundary, boot/serial, core/time, hv/vmx, hv/hv_ops, hv/guest_surface, hv/cdp_bridge
 ;; CAPS
 ;; OWNER saga:hv
 %include "hv/boundary_transition.inc"
@@ -31,6 +31,18 @@ HV_SVM_MSRPM        equ 0x1E000             ; 8 KiB, all ones except the passthr
 %if (HV_GUESTSND_PAGE < HV_SVM_HOST + 0x1000 && HV_GUESTSND_PAGE + 0x1000 > HV_SVM_HOST) || (HV_GUESTRNG_PAGE < HV_SVM_HOST + 0x1000 && HV_GUESTRNG_PAGE + 0x1000 > HV_SVM_HOST) || (HV_GUESTSND_PAGE < HV_SVM_IOPM + 0x3000 && HV_GUESTSND_PAGE + 0x1000 > HV_SVM_IOPM) || (HV_GUESTRNG_PAGE < HV_SVM_IOPM + 0x3000 && HV_GUESTRNG_PAGE + 0x1000 > HV_SVM_IOPM) || (HV_GUESTSND_PAGE < HV_SVM_MSRPM + 0x2000 && HV_GUESTSND_PAGE + 0x1000 > HV_SVM_MSRPM) || (HV_GUESTRNG_PAGE < HV_SVM_MSRPM + 0x2000 && HV_GUESTRNG_PAGE + 0x1000 > HV_SVM_MSRPM)
     %error "guest register pages overlap SVM control state"
 %endif
+
+; The HLT VM's own region (mode 0), dma_alloc'd once: page-aligned, phys == virt.
+HV_SVM_HLT_VMCB     equ 0x0000
+HV_SVM_HLT_HOST     equ 0x1000              ; host VMSAVE/VMLOAD area
+HV_SVM_HLT_HSAVE    equ 0x2000              ; VM_HSAVE_PA, processor-owned
+HV_SVM_HLT_STACK_TOP equ 0x4000             ; top of the stack page 0x3000
+HV_SVM_HLT_IOPM     equ 0x4000              ; 12 KiB, all ones
+HV_SVM_HLT_MSRPM    equ 0x7000              ; 8 KiB, all ones
+HV_SVM_HLT_BYTES    equ 0x9000
+VMCB_DR_ICPT        equ 0x004               ; DR read intercepts 0-15, writes 16-31
+VMCB_GDTR           equ 0x460
+VMCB_IDTR           equ 0x480
 
 HV_SVM_REASON_STOP  equ 0xFFFF              ; no VMX row: the shared dispatch stops (load_err 7)
 HV_SVM_REASON_INVALID equ 0x80000021        ; VMEXIT_INVALID as a VM-entry failure (load_err 6)
@@ -327,19 +339,323 @@ hv_svm_map:
     mov  rax, -1
     ret
 
-; hv_ops LAUNCH. Only the thin Linux guest (launch mode 1) runs on SVM; the
-; VMX-only bounded HLT launch has no SVM form, and GUESTVM STAT says so
-; (RCQ-18 S2-2: last_launch=REFUSED field=svm_mode0).
+; hv_ops LAUNCH. Mode 1 is the thin Linux guest. Mode 0 is the bounded HLT VM,
+; the SVM twin of vmx.asm hv_guest_launch (T1-6 X4 "other VM", rc-root 11-21
+; 17:42 (2), 19:12). Any other mode keeps RCQ-18 S2-2's refusal (field=svm_mode0).
 hv_svm_launch:
     cmp  byte [rel hv_launch_mode], 1
-    jne  .none
+    jne  .not_linux
     mov  edi, 1                           ; the SVM floor and hv_svm_linux_enter
     jmp  hv_guest_linux_start
+.not_linux:
+    cmp  byte [rel hv_launch_mode], 0
+    je   hv_svm_hlt_launch
 .none:
     mov  byte [rel hv_launch_refused], 1
     lea  rax, [rel str_svm_mode0]
     mov  [rel hv_val_field], rax
     mov  rax, -1
+    ret
+
+; Bounded HLT VM on SVM (mode 0). Its own lazily allocated region, never
+; hv_linux_region; no nested paging, exactly as VMX's HLT tier has no EPT. The
+; guest is a 64-bit twin of the host (host CR0/CR3/CR4-denied/EFER, GDT/IDT,
+; and VMSAVE's FS/GS/TR/LDTR/syscall MSRs) at the in-image hv_guest_code
+; stub (hlt; jmp). Every CR/DR access, exception, port, MSR and ICPT1 event
+; exits; ICPT2 is VSM_ICPT2's allow-list. Only an HLT at the stub resumes, below
+; HV_LAUNCH_HLT_TARGET. Every real #VMEXIT lands through the same SVM boundary
+; sequence as hv_svm_linux_enter; only an HLT exit at the stub publishes
+; BOUNDEXEC path 1 on this CPU. No NPT: the guest has host CR3 at CPL 0, so the
+; fixed stub, not this VMCB, is what confines it (VMX's HLT tier likewise).
+; IF stays 0 for the whole excursion (no STI): with V_INTR_MASKING a physical
+; interrupt waits for the host. -> RAX 0.
+hv_svm_hlt_launch:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub  rsp, HVB_SIZE
+    mov  qword [rsp + HVB_ACTIVE], 0
+    mov  qword [rsp + HVB_GUARD], 0
+    mov  qword [rsp + HVB_REQUEST], 0
+    mov  qword [rsp + HVB_LEASE], 0
+    mov  qword [rsp + HVB_FRONTIER], 0
+    mov  byte [rel hv_launch_refused], 0
+    ; The verb already refused a running/starting Linux guest. Also never
+    ; beside a live S7 gang or a resident SVM frame.
+    lea  rax, [rel str_svm_hlt_busy]
+    cmp  qword [rel vca_ready], 0
+    jne  .refuse
+    cmp  qword [rel hv_svm_cur_vmcb], 0
+    jne  .refuse
+    cmp  qword [rel hv_svm_boundary_frame], 0
+    jne  .refuse
+    ; START's own fail-closed floor. Its load_err and accepted-at-START latch
+    ; belong to START, so this LAUNCH keeps both as they were.
+    movzx ebx, byte [rel hv_linux_load_err]
+    movzx ebp, byte [rel hv_svm_floor_ok]
+    call hv_svm_floor
+    mov  [rel hv_linux_load_err], bl
+    mov  [rel hv_svm_floor_ok], bpl
+    test eax, eax
+    lea  rax, [rel str_svm_hlt_floor]
+    jnz  .refuse
+    mov  rax, [rel hv_svm_hlt_base]
+    test rax, rax
+    jnz  .have_base
+    mov  edi, HV_SVM_HLT_BYTES
+    call dma_alloc
+    test rax, rax
+    jnz  .allocated
+    lea  rax, [rel str_svm_hlt_alloc]
+    jmp  .refuse
+.allocated:
+    mov  [rel hv_svm_hlt_base], rax
+.have_base:
+    mov  r15, rax
+    mov  rdi, r15
+    xor  eax, eax
+    mov  ecx, HV_SVM_HLT_IOPM / 8
+    rep  stosq                            ; VMCB, host area, HSAVE, stack
+    dec  rax
+    mov  ecx, (HV_SVM_HLT_BYTES - HV_SVM_HLT_IOPM) / 8
+    rep  stosq                            ; every port and every MSR exits
+    pushfq
+    pop  rax
+    mov  [rel hv_launch_rflags], rax
+    cli
+    mov  rdi, rsp
+    call hv_boundary_arm
+    test rax, rax
+    jnz  .guard_refused
+    ; The host state this tier changes, restored at teardown: VM_HSAVE_PA, EFER.
+    mov  ecx, 0xC0010117
+    rdmsr
+    mov  [rel hv_svm_hlt_saved_hsave], eax
+    mov  [rel hv_svm_hlt_saved_hsave + 4], edx
+    mov  ecx, 0xC0000080
+    rdmsr
+    mov  [rel hv_svm_hlt_saved_efer], eax
+    mov  [rel hv_svm_hlt_saved_efer + 4], edx
+    mov  byte [rel hv_svm_hlt_live], 1    ; teardown owes HSAVE and EFER from here
+    lea  rax, [r15 + HV_SVM_HLT_HSAVE]
+    mov  ecx, 0xC0010117
+    call hv_linux_wrmsr_rax
+    mov  ecx, 0xC0000080
+    rdmsr
+    or   eax, SVM_EFER_SVME
+    wrmsr
+    mov  rdi, rsp
+    call hv_boundary_svm_acquire
+    test eax, eax
+    jnz  .boundary_refused
+    call hv_svm_hlt_vmcb_build
+    inc  dword [rel hv_launches]          ; counted once the VMCB is complete (VMX parity)
+.run:
+    cli
+    mov  rdi, rsp
+    call hv_boundary_svm_prepare          ; HOST->PREPARED, CLGI inside provider
+    mov  rdi, rsp
+    call hv_boundary_enter
+    test rax, rax
+    jnz  .boundary_refused
+    mov  rdi, rsp
+    call hv_boundary_svm_transfer
+    mov  r15, [rel hv_svm_hlt_base]
+    lea  rax, [r15 + HV_SVM_HLT_HOST]
+    vmsave
+    lea  rax, [r15 + HV_SVM_HLT_VMCB]
+    vmload
+    HV_BOUNDARY_FINAL
+    mov  rax, [rel hv_svm_hlt_base]       ; frontier clobbers scratch; VMRUN needs PA
+    add  rax, HV_SVM_HLT_VMCB
+    vmrun
+    ; #VMEXIT restored host RAX (the VMCB PA), RSP and RIP; GIF is 0.
+    mov  byte [rax + VMCB_TLB], 0         ; the launch's flush is spent
+    vmsave                                ; the guest's hidden state back into its VMCB
+    mov  r15, [rel hv_svm_hlt_base]
+    lea  rax, [r15 + HV_SVM_HLT_HOST]
+    vmload
+    cli
+    HV_BOUNDARY_LAND
+    mov  rdi, rsp
+    call hv_boundary_svm_land
+    mov  rdi, rsp
+    call hv_boundary_exit
+    test rax,rax
+    jnz .boundary_refused
+    mov  r15, [rel hv_svm_hlt_base]
+    ; BOUNDEXEC path 1 is this VM's own exit only: an HLT intercept (0x78) at
+    ; the stub. Any other #VMEXIT, or an HLT anywhere else, lands and stops
+    ; with no record (td-read257 B1).
+    mov  rcx, [r15 + HV_SVM_HLT_VMCB + VMCB_EXITCODE]
+    cmp  rcx, 0x78
+    jne  .unpublished
+    lea  rax, [rel hv_guest_code]
+    cmp  [r15 + HV_SVM_HLT_VMCB + VMCB_RIP], rax
+    jne  .unpublished
+    mov  rdi, rsp
+    mov  edx, 1                           ; BOUNDEXEC path 1: the HLT VM
+    call hv_boundary_exec_svm
+.unpublished:
+    mov  rdi, rsp
+    call hv_boundary_svm_host             ; LANDED->HOST, STGI only after executor
+    mov  rdi, [rel hv_svm_hlt_base]
+    add  rdi, HV_SVM_HLT_VMCB
+    call hv_svm_hlt_dispatch
+    test eax, eax
+    jnz  .run
+.teardown:
+    cli
+    cmp  byte [rel hv_svm_hlt_live], 0
+    je   .finish
+    mov  eax, [rel hv_svm_hlt_saved_hsave]
+    mov  edx, [rel hv_svm_hlt_saved_hsave + 4]
+    mov  ecx, 0xC0010117
+    wrmsr
+    mov  eax, [rel hv_svm_hlt_saved_efer] ; SVME back to its pre-launch value
+    mov  edx, [rel hv_svm_hlt_saved_efer + 4]
+    mov  ecx, 0xC0000080
+    wrmsr
+    mov  byte [rel hv_svm_hlt_live], 0
+.finish:
+    mov  rdi, rsp
+    call hv_boundary_finish
+    push qword [rel hv_launch_rflags]
+    popfq
+    ; Earned marker, as VMX: only a decoded HLT exit with >=1 HLT exit lights it.
+    cmp  byte [rel hv_launch_refused], 0
+    jne  .out
+    cmp  dword [rel hv_exit_reason], 12
+    jne  .out
+    cmp  dword [rel hv_hlt_exits], 1
+    jb   .out
+    mov  byte [rel hv_hlt_exit_seen], 1
+    lea  rdi, [rel str_hv_hlt_marker]
+    call serial_string
+    jmp  .out
+.boundary_refused:
+    ; Selection or exact HP control refused; the provider retires
+    ; PREPARED GIF or the clean acquire refusal, exactly as hv_svm_linux_enter.
+    cli
+    mov  rdi, rsp
+    call hv_boundary_svm_host
+    lea  rax, [rel str_svm_boundary_refused]
+    mov  [rel hv_val_field], rax
+    mov  byte [rel hv_launch_refused], 1
+    jmp  .teardown
+.guard_refused:
+    lea  rax, [rel str_svm_guard_refused]
+    mov  [rel hv_val_field], rax
+    mov  byte [rel hv_launch_refused], 1
+    push qword [rel hv_launch_rflags]
+    popfq
+    jmp  .out
+.refuse:
+    mov  [rel hv_val_field], rax
+    mov  byte [rel hv_launch_refused], 1
+.out:
+    xor  eax, eax
+    add  rsp, HVB_SIZE
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    pop  rbx
+    ret
+
+; R15 = the HLT region, zeroed with all-ones IOPM/MSRPM, EFER.SVME set.
+; Clobbers RAX, RCX, RDX, RDI.
+hv_svm_hlt_vmcb_build:
+    lea  rdi, [r15 + HV_SVM_HLT_VMCB]
+    mov  dword [rdi + VMCB_CR_ICPT], 0xFFFFFFFF   ; every CR read and write exits
+    mov  dword [rdi + VMCB_DR_ICPT], 0xFFFFFFFF   ; every DR read and write exits
+    mov  dword [rdi + VMCB_EXC], 0xFFFFFFFF       ; every exception exits
+    mov  dword [rdi + VMCB_ICPT1], 0xFFFFFFFF     ; every ICPT1 event exits (td-read257 Q1)
+    mov  dword [rdi + VMCB_ICPT2], VSM_ICPT2      ; an allow-list, as the S7 vCPU's
+    lea  rax, [r15 + HV_SVM_HLT_IOPM]
+    mov  [rdi + VMCB_IOPM], rax
+    lea  rax, [r15 + HV_SVM_HLT_MSRPM]
+    mov  [rdi + VMCB_MSRPM], rax
+    mov  dword [rdi + VMCB_ASID], 1
+    mov  byte [rdi + VMCB_TLB], 1         ; flush all of ASID 1's past (the Linux guest's too)
+    mov  dword [rdi + VMCB_VINTR], SVM_VINTR_MASKING
+    ; VMCB_NP stays 0: no nested paging for this tier (VMX: no EPT for the HLT stub).
+    mov  rax, rdi
+    vmsave                                ; FS/GS/TR/LDTR and syscall MSRs: the host's
+    mov  rax, 0xFFFFFFFF0C930010          ; selector 0x10, data RW, 4 GiB
+    mov  [rdi + VMCB_ES], rax
+    mov  [rdi + VMCB_SS], rax
+    mov  [rdi + VMCB_DS], rax
+    mov  rax, 0xFFFFFFFF0A9B0008          ; selector 0x08, 64-bit code
+    mov  [rdi + VMCB_CS], rax
+    sgdt [rel hv_svm_hlt_dtr]
+    movzx eax, word [rel hv_svm_hlt_dtr]
+    mov  [rdi + VMCB_GDTR + 4], eax
+    mov  rax, [rel hv_svm_hlt_dtr + 2]
+    mov  [rdi + VMCB_GDTR + 8], rax
+    sidt [rel hv_svm_hlt_dtr]
+    movzx eax, word [rel hv_svm_hlt_dtr]
+    mov  [rdi + VMCB_IDTR + 4], eax
+    mov  rax, [rel hv_svm_hlt_dtr + 2]
+    mov  [rdi + VMCB_IDTR + 8], rax
+    mov  rax, cr0
+    mov  [rdi + VMCB_CR0], rax
+    mov  rax, cr3
+    mov  [rdi + VMCB_CR3], rax
+    mov  rax, cr4
+    and  rax, ~HV_CR4_GUEST_DENIED        ; V5: a host PKE/KL never leaks in
+    mov  [rdi + VMCB_CR4], rax
+    mov  ecx, 0xC0000080                  ; host EFER, SVME set: VMRUN requires it
+    rdmsr
+    mov  [rdi + VMCB_EFER], eax
+    mov  [rdi + VMCB_EFER + 4], edx
+    mov  ecx, 0x277                       ; G_PAT = host PAT
+    rdmsr
+    mov  [rdi + VMCB_GPAT], eax
+    mov  [rdi + VMCB_GPAT + 4], edx
+    mov  qword [rdi + VMCB_DR7], 0x400
+    mov  dword [rdi + VMCB_DR6], 0xFFFF0FF0
+    mov  qword [rdi + VMCB_RFLAGS], 2     ; IF 0
+    lea  rax, [rel hv_guest_code]
+    mov  [rdi + VMCB_RIP], rax
+    lea  rax, [r15 + HV_SVM_HLT_STACK_TOP]
+    mov  [rdi + VMCB_RSP], rax
+    ret
+
+; Mode-0 decoder, the SVM twin of hv_vmx_exit_dispatch's HLT branch.
+; RDI = the HLT VMCB. EAX 1 resumes, 0 stops. Pure: VMCB and counters only.
+; Only an HLT exit at the stub counts and resumes, only below HV_LAUNCH_HLT_TARGET.
+; STAT keeps VMX numbering (12 = HLT); any other exit, an off-stub HLT included,
+; is HV_SVM_REASON_STOP,
+; with the raw EXITCODE in hv_svm_exitcode. Clobbers RAX.
+hv_svm_hlt_dispatch:
+    mov  rax, [rdi + VMCB_EXITCODE]
+    mov  [rel hv_svm_exitcode], rax
+    cmp  rax, 0x78                        ; HLT
+    jne  .other
+    lea  rax, [rel hv_guest_code]
+    cmp  [rdi + VMCB_RIP], rax
+    jne  .other                           ; an HLT anywhere but the stub: stop, uncounted
+    mov  dword [rel hv_exit_reason], 12
+    inc  dword [rel hv_hlt_exits]
+    inc  qword [rel hv_guestcpu_halt_wakes]
+    mov  eax, [rel hv_hlt_exits]
+    cmp  eax, HV_LAUNCH_HLT_TARGET
+    jae  .stop
+    lea  rax, [rel hv_guest_code]
+    inc  rax                              ; HLT is one byte (F4)
+    mov  [rdi + VMCB_RIP], rax
+    mov  qword [rdi + VMCB_SHADOW], 0     ; no interrupt shadow on resume (VMX E3)
+    mov  eax, 1
+    ret
+.other:
+    mov  dword [rel hv_exit_reason], HV_SVM_REASON_STOP
+.stop:
+    xor  eax, eax
     ret
 
 ; Called by hv_guest_linux_start after the floor accepted and hv_linux_prepare
@@ -515,6 +831,12 @@ hv_svm_linux_enter:
     call hv_boundary_svm_land            ; after protection, GPR and XCR0 custody
     mov  rdi, rsp
     call hv_boundary_exit
+    test rax,rax
+    jz .boundary_exit_ready
+    mov rdi,rsp
+    call hv_boundary_observe
+    jmp .boundary_refused
+.boundary_exit_ready:
     mov rax,[rel hv_svm_cur_vmcb]
     mov rcx,[rax+VMCB_EXITCODE]
     mov rdi,rsp
@@ -564,6 +886,7 @@ hv_svm_linux_enter:
     test eax, eax
     jnz  .run
 .teardown:
+    call hv_svm_fault_capture           ; passive error7 latch, before VMCB/revoke teardown
     ; Teardown: the revokes flush through hv_slat_flush, so the VMCB stays
     ; current until both are done.
     call guest_surface_revoke_ept
@@ -575,7 +898,7 @@ hv_svm_linux_enter:
     popfq
     jmp  .out
 .boundary_refused:
-    ; Selection refused before an executor/guest entry. Host XCR0 is live,
+    ; Selection or exact HP control refused. Host XCR0 is live,
     ; no paired context is active. Provider retires PREPARED GIF, if held.
     cli
     mov  rdi, rsp
@@ -601,6 +924,62 @@ hv_svm_linux_enter:
     pop  r12
     pop  rbp
     pop  rbx
+    ret
+
+; DUDZ: fixed-size diagnostic only. The unknown-exit branch bypasses the
+; ordinary decoder's hv_svm_exitcode update, so read the CURRENT VMCB here.
+; No VM entry, host service, authority, STOP or retirement decision uses this.
+; Preserve registers; only the first error7 of the consumed START is retained.
+hv_svm_fault_capture:
+    push rax
+    push rcx
+    push rdx
+    cmp byte [rel hv_linux_load_err],7
+    jne .out
+    mov rax,[rel hv_svm_cur_vmcb]
+    test rax,rax
+    jz .out
+    mov ecx,[rel hv_linux_start_consumed]
+    test ecx,ecx
+    jz .out
+    cmp rcx,[rel hv_svm_fault_latch]
+    je .out
+    mov qword [rel hv_svm_fault_latch],0
+    mov qword [rel hv_svm_fault_latch+8],7
+    mov rdx,[rax+VMCB_EXITCODE]
+    mov [rel hv_svm_fault_latch+16],rdx
+    mov rdx,[rax+VMCB_EXITINFO1]
+    mov [rel hv_svm_fault_latch+24],rdx
+    mov rdx,[rax+VMCB_EXITINFO2]
+    mov [rel hv_svm_fault_latch+32],rdx
+    mov rdx,[rax+VMCB_RIP]
+    mov [rel hv_svm_fault_latch+40],rdx
+    mov [rel hv_svm_fault_latch],rcx     ; publish exact generation last
+.out:
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+; RDI ->48 bytes: START,error,EXITCODE,EXITINFO1,EXITINFO2,RIP.
+; A stale generation is unavailable (all zero), never a current fault cause.
+; BSP-only sequential sample; no retained VMCB pointer is dereferenced here.
+hv_svm_fault_snapshot:
+    mov eax,[rel hv_linux_start_consumed]
+    test eax,eax
+    jz .unavailable
+    cmp rax,[rel hv_svm_fault_latch]
+    jne .unavailable
+    lea rsi,[rel hv_svm_fault_latch]
+    mov ecx,6
+    cld
+    rep movsq
+    ret
+.unavailable:
+    xor eax,eax
+    mov ecx,6
+    cld
+    rep stosq
     ret
 
 ; The shared VMX/SVM host scheduler calls this only at an exited boundary,
@@ -1126,6 +1505,9 @@ str_svm_guard_refused: db "svm_guard", 0
 str_svm_boundary_refused: db "svm_boundary", 0
 str_svm_stat_floor:  db " svm_floor=", 0
 str_svm_stat_ok:     db "ok", 0
+str_svm_hlt_busy:    db "svm_hlt_busy", 0
+str_svm_hlt_floor:   db "svm_floor", 0
+str_svm_hlt_alloc:   db "svm_hlt_alloc", 0
 
 %include "core/abi/wdata.inc" ; WDATA_BSS_DEFER; standalone assemblies expand blocks in place
 ; Zero-initialised state with no file bytes (core/abi/wdata.inc WDATA_BSS_DEFER).
@@ -1133,6 +1515,7 @@ str_svm_stat_ok:     db "ok", 0
 alignb 8
 hv_svm_cur_vmcb:    resq 1                ; C2: the VMCB's PA while an SVM guest is launched, else 0
 hv_svm_host_pa:     resq 1                ; host VMSAVE/VMLOAD area
+hv_svm_fault_latch: resq 6                ; passive first error7, generation published last
 hv_svm_exitcode:    resq 1                ; raw EXITCODE of the last #VMEXIT
 hv_svm_slice_tsc:   resq 1                ; TSC of the last host slice
 hv_svm_boundary_frame: resq 1              ; trusted single-vCPU frame, zero outside resident SVM
@@ -1145,5 +1528,11 @@ hv_svm_insn:        resb 3                ; the guest bytes hv_svm_fixed_len com
 hv_svm_floor_ok:    resb 1                ; 1 once the floor accepted at a START
 hv_svm_line:        resb 128              ; the one floor line
 hv_svm_stat_buf:    resb 96               ; hv_svm_stat_text's tokens (at most 75 bytes)
+alignb 8
+hv_svm_hlt_base:    resq 1                ; the HLT VM's region (mode 0), 0 until first LAUNCH
+hv_svm_hlt_saved_hsave: resq 1            ; VM_HSAVE_PA before the HLT VM
+hv_svm_hlt_saved_efer: resq 1             ; EFER before the HLT VM (SVME restored from it)
+hv_svm_hlt_dtr:     resb 10               ; SGDT/SIDT scratch for the HLT VMCB
+hv_svm_hlt_live:    resb 1                ; 1 while HSAVE/EFER are the HLT VM's
 %endmacro
 WDATA_BSS_DEFER WDATA_BSS_hv_svm

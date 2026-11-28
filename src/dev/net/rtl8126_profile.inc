@@ -9,6 +9,9 @@
     %ifdef PAOS_A1_SERVICE_SELECTION_INC
         %error signed A1 selection requires the maintained candidate-level PCI fences
     %endif
+    %ifdef PAOS_A1_SOLE_SELECTION_INC
+        %error signed A1 selection requires the maintained candidate-level PCI fences
+    %endif
     %ifndef PAOS_PUBLIC_BUILD
         %error lab RTL8126 selection requires explicit non-public build
     %elif PAOS_PUBLIC_BUILD != 0

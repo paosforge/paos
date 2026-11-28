@@ -3447,6 +3447,11 @@ wgt_textfield_get:
     call strcmp
     test rax, rax
     jz   .ok
+    lea  rdi, [rel str_wf_caret]
+    mov  rsi, r14
+    call strcmp
+    test rax, rax
+    jz   .get_caret
     lea  rdi, [rel str_wf_submits]
     mov  rsi, r14
     call strcmp
@@ -3465,10 +3470,21 @@ wgt_textfield_get:
     call wgt_slot_ptr
     call wgt_tf_buf                     ; RCQ-38 L3c
     jmp  .out
+.get_caret:
+    ; Same native GET dispatch and secret-value guard; read the exact byte
+    ; position used by the stock keyboard editor, without moving it. Labels
+    ; share this getter but do not own a textfield caret.
+    mov  edi, r12d
+    call wgt_slot_ptr
+    cmp  dword [rax + WGI_TYPE], WGT_TYPE_TEXTFIELD
+    jne  .bad
+    mov  edi, [rax + WGI_CARET]
+    jmp  .format_u32
 .get_submits:
     mov  edi, r12d
     call wgt_slot_ptr
     mov  edi, [rax + WGI_SUBMITS]
+.format_u32:
     lea  rsi, [rel wgt_sel_buf]
     push rsi
     call fmt_dec
@@ -5108,6 +5124,14 @@ cmd_verb_widgetget:
     call strcmp
     test eax, eax
     jz   .get_census
+    ; A public editor page stays on the original content/identity authority path.
+    mov rdi,r13
+    call wgt_editor_page_selector
+    test eax,eax
+    jz .legacy_content_selector
+    mov edx,eax                       ; 3 + exact bounded byte offset
+    jmp .content_dispatch
+.legacy_content_selector:
     lea  rdi, [rel str_wf_content]
     mov  rsi, r13
     call strcmp
@@ -5692,6 +5716,12 @@ wgt_content_emit:
     test rax, rax
     jz   .bad
 .existing_content:
+    cmp ebp,3
+    jb .legacy_content_mode
+    cmp r15d,17                       ; page selectors admit only public editor
+    jne .bad
+    jmp .emit_identity
+.legacy_content_mode:
     test ebp, ebp
     jz   .emit_identity
     cmp  r15d, 4                       ; only the exact registered chart seam
@@ -5803,6 +5833,13 @@ wgt_content_emit:
     cmp r15d,17
     jne .legacy_content
     mov edi,r12d
+    cmp ebp,3
+    jb .editor_legacy_content
+    mov esi,ebp
+    sub esi,3
+    call wgt_editor_content_page
+    jmp .out
+.editor_legacy_content:
     call wgt_editor_content
     jmp .out
 .legacy_content:
@@ -7041,6 +7078,7 @@ str_wc_end: db " content=withheld read=census set=unchecked end=1", 0
 str_wc_digits: db "0123456789abcdef", 0
 str_wc_absent: db "-", 0
 str_wf_submits:   db "submits", 0
+str_wf_caret:     db "caret", 0
 str_wt_demo_ok:   db "OK", 0
 str_wt_demo_ready: db "ready", 0
 

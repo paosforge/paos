@@ -1,6 +1,6 @@
 ;; MODULE hv/vcpu_ap_run
 ;; LAYER 5
-;; EXPORTS vcpu_ap_run, vca_stop, vca_ready, vca_reset, vca_vmx, vca_go_desc, vca_xstate, vca_gpr, vca_guest_msrs, vca_host_msrs, vca_exit, vca_deferred, vca_status, vca_debug, vca_guest_cr2
+;; EXPORTS vcpu_ap_run, vca_stop, vca_armed, vca_lost_down, vca_lost_deadline, vca_ready, vca_reset, vca_vmx, vca_go_desc, vca_xstate, vca_gpr, vca_guest_msrs, vca_host_msrs, vca_exit, vca_deferred, vca_status, vca_debug, vca_guest_cr2
 ;; IMPORTS hv/boundary_execution, hv/vcpu_observe, hv/vcpu_start_inputs, hv/vcpu_ap, hv/vcpu_ap_vmx, hv/vcpu_ap_host, hv/vcpu_ap_go, hv/vcpu_ap_msrs, hv/vcpu_ap_xstate, hv/boundary, core/smp, core/time, sec/cpu_boundary_fault
 ;; CAPS
 ;; OWNER saga:hv
@@ -11,7 +11,6 @@
 ; Caller EDI currentGO, IF0, park guard, epoch IDT, kind4 vcg_frame bound.
 %include "hv/vcpu_ap.inc"
 %include "hv/vcpu_ap_xstate.inc"
-%include "hv/vmx_cache.inc"
 
 %macro VCA_SAVE_GPRS 0
     mov  [rel vca_gpr + 0], rax
@@ -129,14 +128,14 @@ vcpu_ap_run:
     jnz  vca_stop
     mov  eax, [rel vca_cycle]
     cmp  eax, [rel vcg_down]
-    je   .clear
+    je   .lost_down
     cmp  eax, [rel vcg_go]
     jne  vca_stop
     rdtsc
     shl  rdx, 32
     or   rax, rdx
     cmp  rax, [rel vca_deadline]
-    jae  .clear
+    jae  .lost_deadline
     lea  rdi, [rel vca_go_desc]
     mov  rsi, [rel vcg_token]
     mov  edx, [rel vca_cycle]
@@ -258,14 +257,19 @@ vcpu_ap_run:
     jnz  .failed_pre
     mov  eax, [rel vca_cycle]
     cmp  eax, [rel vcg_down]
-    je   .skip
+    je   .skip_down
     cmp  eax, [rel vcg_go]
     jne  .failed_pre
     rdtsc
     shl  rdx, 32
     or   rax, rdx
     cmp  rax, [rel vca_deadline]
-    jae  .skip
+    jae  .skip_deadline
+    ; S7 rendezvous: armed for this exact GO. vcb_go enters vCPU0 only after
+    ; this store (or a closed cycle's), so vCPU1 runs for all of vCPU0's run.
+    ; A plain store of a value the BSP only compares; it grants nothing.
+    mov  eax, [rel vca_cycle]
+    mov  [rel vca_armed], eax
     mov  byte [rel vcg_root + 1], 0
     ; Scoped stop redirect: malformed LAND/FINAL never reaches a RET before
     ; an unconditional RSB stop floor on this AP.
@@ -281,6 +285,18 @@ vcpu_ap_run:
     VCA_LOAD_GPRS
     vmresume
     jmp  vca_entry_failed
+.skip_down:
+    mov  eax, [rel vca_cycle]
+    cmp  eax, [rel vca_armed]
+    je   .skip                          ; already entered this GO: not a lost race
+    inc  qword [rel vca_lost_down]
+    jmp  .skip
+.skip_deadline:
+    mov  eax, [rel vca_cycle]
+    cmp  eax, [rel vca_armed]
+    je   .skip
+    inc  qword [rel vca_lost_deadline]
+    jmp  .skip
 .failed_pre:
     mov  dword [rel vca_failed], 1
 .skip:
@@ -295,9 +311,24 @@ vcpu_ap_run:
     lea  rdi, [rel vca_xstate]
     call vcpu_ap_xstate_host
     jmp  .clear
+; S7 counters: a cycle that reached DOWN or its deadline before it ever armed
+; for this GO lost the race to vCPU0 (local re-entries have already armed).
+.lost_down:
+    cmp  eax, [rel vca_armed]           ; EAX = vca_cycle
+    je   .clear
+    inc  qword [rel vca_lost_down]
+    jmp  .clear
+.lost_deadline:
+    mov  eax, [rel vca_cycle]
+    cmp  eax, [rel vca_armed]
+    je   .clear
+    inc  qword [rel vca_lost_deadline]
+    jmp  .clear
 .idle:
     mov  dword [rel vca_status], 1
 .clear:
+    mov  eax, [rel vca_cycle]
+    mov  [rel vca_armed], eax           ; closed for this GO: the BSP need not wait
     lea  rdi, [rel vca_vmx]
     call vcpu_ap_vmx_clear
     ; Only a known closed pair and cleared VMCS may reach the hook's ack.
@@ -345,7 +376,6 @@ vca_land:
 %define cpu_boundary_fail_stop vca_stop
     HV_BOUNDARY_LAND
 %undef cpu_boundary_fail_stop
-    HV_VMX_CACHE_LAND
     VAX_LAND vca_xstate
     mov  rax, [rel vca_host_cr2]
     mov  cr2, rax
@@ -454,6 +484,10 @@ vca_launched: dd 0
 vca_cancel_flag: dd 0
 vca_deferred: dd 0
 vca_status: dd 0                      ;0 closed,1 idle,2 deferred,3 refused
+vca_armed: dd 0                       ;S7 rendezvous: last GO armed or closed
+align 8, db 0
+vca_lost_down: dq 0                   ;cycles DOWN reached before arming (since boot)
+vca_lost_deadline: dq 0               ;cycles the AP deadline closed before arming
 align 16, db 0
 vca_vmx: times VAP_SIZE db 0
 vca_go_desc: times 64 db 0

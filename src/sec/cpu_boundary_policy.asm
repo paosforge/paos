@@ -24,8 +24,9 @@
 ; Intel: IBRS1, IBPB2, STIBP4, SSBD8, MD_CLEAR16, L1D32, ARCH_CAPS64, BHI128.
 ; AMD v1: IBRS1, IBPB2, STIBP4 only. AMD v2 additionally accepts SSBD8 and
 ; patched memory-VERW16 from the versioned native executor's exact scope.
-; Version3 is the exact HP LS_CFG host-only variant, normalized SSBD8|IBPB2,
-; floor4/actions9. It grants no guest interfaces. See cpu_hp_policy_v3.md.
+; Versions3/8 are the exact HP LS_CFG host-only variants, normalized SSBD8|IBPB2,
+; floor4/actions9. They grant no guest interfaces. See cpu_hp_policy_v3.md
+; and cpu_hp_full_v8.md; this pure ABI cannot prove either custody contract.
 ; Version4 retains version2 planning semantics and zero guest interfaces;
 ; its separate checked SRSO evidence is described in amd_srso_discovery_v4.md.
 ; The pure validator cannot establish those facts. Version2 requires AMD;
@@ -71,7 +72,7 @@
 ; transitions. Microcode load/AP-wide state, eIBRS/BHI/SRSO/Downfall and other
 ; vendor/model-specific mitigation selection remain separate required work.
 
-CBI_VERSION      equ 0                  ; u32, 1 legacy, 2 AMD, 3 HP, 4 checked SRSO
+CBI_VERSION      equ 0                  ; u32, 1 legacy, 2 AMD, 3/8 HP, 4 checked SRSO, 6/7 full
 CBI_VENDOR       equ 4                  ; u32: Intel1, AMD2
 CBI_FLAGS        equ 8                  ; u64: caps valid1,native host2,ctrl valid4
 CBI_CAPS         equ 16                 ; current normalized hardware enumeration
@@ -154,8 +155,11 @@ cpu_boundary_policy_plan:
     je   .amd_version
     cmp  dword [r12 + CBI_VERSION], 4
     je   .amd_version
+    cmp  dword [r12 + CBI_VERSION], 8
+    je   .hp_version
     cmp  dword [r12 + CBI_VERSION], 3
     jne  .bad_capture
+.hp_version:
     cmp  qword [r12 + CBI_CAPS], 2 | 8
     jne  .bad_capture
     cmp  qword [r12 + CBI_FLOOR], 4
@@ -201,6 +205,8 @@ cpu_boundary_policy_plan:
     jnz  .bad_capture
     jmp  .caps_ok
 .amd_caps:
+    cmp  dword [r12 + CBI_VERSION], 8
+    je   .amd_v2_caps
     cmp  dword [r12 + CBI_VERSION], 7
     je   .amd_v2_caps
     cmp  dword [r12 + CBI_VERSION], 4

@@ -304,6 +304,7 @@ app_vm_amd_turn:
     call hv_boundary_svm_land
     mov rdi,rsp
     call hv_boundary_exit
+    mov ebx,eax                       ; callee-saved through host restoration
     lea rdi,[rel avm_xstate]
     call vcpu_ap_xstate_host
     mov rdi,rsp
@@ -317,6 +318,8 @@ app_vm_amd_turn:
     ; again without TLB_CONTROL=flush-all. Driver ASID1 is never relabeled.
     mov qword [rel avm_cpu_live],0
     mov qword [rel avm_roots_retired],1
+    test ebx,ebx
+    jnz .refuse_finish                 ; retire without pull/credit/resume
     mov rax,[rel avm_svm+VSP_VMCB]
     mov rcx,[rax+VMCB_EXITCODE]
     mov rdi,rsp

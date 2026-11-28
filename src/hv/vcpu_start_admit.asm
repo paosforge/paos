@@ -17,17 +17,17 @@
 vst_admit:
     xor  edx, edx                       ; reason0: legacy/private admission succeeds
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e0014
     cmp  qword [rel vst_native_restore], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e0016
     cmp  qword [rel vst_base], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e0018
     cmp  qword [rel vst_initialized], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e001a
     cmp  dword [rel vcb_handoff_active], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e001c
     cmp  qword [rel vcb_context_loaded], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e001e
     mov  rdi, [rel vm_profile_active]
     test rdi, rdi
     jz   .legacy
@@ -47,9 +47,9 @@ vst_admit:
     mov  edx, 2
     jne  .refused
     cmp  qword [rel vsr_enabled], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e0032
     cmp  qword [rel vsm_base], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e0034
 .vendor:
     cmp  byte [rel gsn_resume_live], 0
     mov  edx, 3
@@ -143,6 +143,8 @@ vst_select:
 
 ; RDI exact retained guarded BSP frame, VMCS0 controls/state/HOST/deadline
 ; already initialized, IF0. Returns1 or completed refusal0 (take vst_close).
+; On completed refusal EDX keeps preparation predicate0x101..0x117, or
+; 0x200 for canonical sealed-input recheck. It grants no execution authority.
 ; Preparation seals both vCPUs under retained closed custody. Recheck all
 ; canonical inputs/hashes before publishing; no AP GO is issued here.
 vst_activate:
@@ -154,15 +156,46 @@ vst_activate:
     mov  rdi, [rel vst_sealed]
     call vst_inputs_check
     cmp  eax, 1
-    jne  .bad
+    jne  .inputs_bad
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_000e009f
     mov  qword [rel vca_ready], 1          ; sole grant, after complete seal
     call vcd_ops_check                    ; finite accessor targets before entry
     mov  eax, 1
     pop  rbx
     ret
+.inputs_bad:
+    mov  edx, 0x200                     ; sealed canonical-input recheck refused
 .bad:
     xor  eax, eax
     pop  rbx
     ret
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_000e0014:
+    mov esi, 0x000E0014
+    jmp vcb_fail_stop_detail
+vcb_pred_000e0016:
+    mov esi, 0x000E0016
+    jmp vcb_fail_stop_detail
+vcb_pred_000e0018:
+    mov esi, 0x000E0018
+    jmp vcb_fail_stop_detail
+vcb_pred_000e001a:
+    mov esi, 0x000E001A
+    jmp vcb_fail_stop_detail
+vcb_pred_000e001c:
+    mov esi, 0x000E001C
+    jmp vcb_fail_stop_detail
+vcb_pred_000e001e:
+    mov esi, 0x000E001E
+    jmp vcb_fail_stop_detail
+vcb_pred_000e0032:
+    mov esi, 0x000E0032
+    jmp vcb_fail_stop_detail
+vcb_pred_000e0034:
+    mov esi, 0x000E0034
+    jmp vcb_fail_stop_detail
+vcb_pred_000e009f:
+    mov esi, 0x000E009F
+    jmp vcb_fail_stop_detail

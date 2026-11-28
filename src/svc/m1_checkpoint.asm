@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/m1_checkpoint
 ;; LAYER 5
 ;; EXPORTS m1_push_record_present, m1_commit, m1_restore_candidate, m1_next_generation, m1_var_get, m1_seal, m1_open, m1_ckpt_check, m1_pair_plan, m1_restore_decide, m1_ledger_init, m1_ledger_append, m1_ledger_verify, m1_history_append, m1_history_status
-;; IMPORTS core/lib/sha256, core/lib/mem, core/lib/aes256_gcm, core/lib/auth_derive, core/csprng, sec/principal, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access, fs/storage_access
+;; IMPORTS core/lib/sha256, core/lib/mem, core/lib/aes256_gcm, core/lib/auth_derive, core/csprng, sec/principal, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access, fs/storage_access, boot/serial
 ;; CAPS
 ;; OWNER saga:rc_power
 ; ============================================================================
@@ -786,7 +787,9 @@ m1_var_get:
     lea  r8, [rel m1_var_attr]
     lea  r9, [rel m1_var_size]
     mov  [rsp + 32], r12
+    RUNTIME_PROGRESS 144, 3 ; EFI before; scalar site only
     call [r14 + M1_RT_GETVAR]
+    RUNTIME_PROGRESS 144, 4 ; EFI after; original status preserved
     mov  rsp, rbp
     test rax, rax
     jz   .got
@@ -876,7 +879,9 @@ m1_var_set:
     mov  r8d, M1_VAR_ATTRS
     mov  r9d, r13d
     mov  [rsp + 32], r12
+    RUNTIME_PROGRESS 145, 1 ; EFI before; scalar site only
     call [r14 + M1_RT_SETVAR]
+    RUNTIME_PROGRESS 145, 2 ; EFI after; original status preserved
     mov  rsp, rbp
     test rax, rax
     jz   .readback

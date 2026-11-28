@@ -940,9 +940,18 @@ wgt_listview_get:
     mov rsi,r13
     call strcmp
     test rax,rax
-    jnz .ordinary_field
+    jnz .network_members_field
     mov edi,r12d
     call netmon_observe_widget
+    jmp .out
+.network_members_field:
+    lea rdi,[rel str_lv_network_members]
+    mov rsi,r13
+    call strcmp
+    test rax,rax
+    jnz .ordinary_field
+    mov edi,r12d
+    call netmon_observe_full_widget
     jmp .out
 .ordinary_field:
     lea  rdi, [rel str_lv_mode]
@@ -2178,6 +2187,7 @@ str_lv_value:     db "value",0
 str_lv_policy: db "policy",0
 str_lv_guest_policy: db "guest_policy",0
 str_lv_network: db "network",0
+str_lv_network_members: db "network_members",0
 str_lv_diagnostics: db "diagnostics",0
 str_lv_mode:      db "mode",0
 str_lv_open:      db "open",0

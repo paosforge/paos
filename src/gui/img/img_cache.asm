@@ -60,7 +60,7 @@ img_cache_forget:
     mov  rcx, [rdx + ICE_BYTES]
     xor  eax, eax
     cld
-    IMG_COLD_MEMORY stosb              ; worker retirement yields outside cache metadata
+    rep  stosb
     pop  rcx
     pop  rdi
     mov  qword [rdx + ICE_ASSET], 0
@@ -291,7 +291,6 @@ img_cache_bind:
     call img_cache_lookup
     test eax, eax
     jz   .success_return
-    IMG_COLD_BUSY_JUMP .oom
     inc  qword [rel img_cache_misses]
     cmp  qword [rel img_cache_base], 0
     je   .oom

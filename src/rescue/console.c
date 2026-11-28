@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include <ctype.h>
+#include "manager_anchor.h"
 #include "qr.h"
 
 static volatile sig_atomic_t stopping;
@@ -296,8 +297,10 @@ static int recovery_action(int fd, unsigned selected) {
     if (!child) {
         int log = open("/run/paos-rescue-local.log",
                        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-        /* The update child also writes the bounded full image, not just its log. */
-        rlim_t cap = selected == 5 ? 67109888 : 65536;
+        /* The update child also writes the bounded full image, not just its log.
+         * Roll back first verifies the signed Manager, through a whole scratch copy. */
+        rlim_t cap = selected == 5 ? 67109888 :
+                     selected == 3 ? PRC_MANAGER_MAX_BYTES : 65536;
         struct rlimit limit = { cap, cap };
         if (log < 0 || setrlimit(RLIMIT_FSIZE, &limit) ||
             dup2(fd, STDIN_FILENO) < 0 || dup2(log, STDOUT_FILENO) < 0 ||
@@ -317,10 +320,14 @@ static int recovery_action(int fd, unsigned selected) {
 static int recovery_dispatched;
 
 /* The menu closes after 30 seconds, and a failed machine is often found later than that.
- * Only the report stays reachable: this waits for one key and has no recovery effect. */
+ * R opens the report. When nothing was changed, any other key reopens the menu (rc-root
+ * 11-21) and is itself consumed: the reopened menu starts on Repair PaOS with its input
+ * flushed, so no key typed at this screen can select or confirm a choice. After a failed
+ * choice only the report stays reachable. This screen itself has no recovery effect. */
+enum { REPORT_WAIT_REOPEN = 3 };
 static int report_wait(const char *device, int nothing_changed) {
     static const char quiet[] = "\033[2J\033[HPaOS Rescue\r\n\r\nRescue is still running. Nothing was changed.\r\n\r\n"
-        "R: report a problem\r\n";
+        "Press any key for the recovery choices.\r\nR: report a problem\r\n";
     /* A choice that failed may have committed something first, so this makes no claim about it. */
     static const char failed[] = "\033[2J\033[HPaOS Rescue\r\n\r\nAction unavailable; staying in Rescue.\r\n\r\n"
         "R: report a problem\r\n";
@@ -346,7 +353,10 @@ static int report_wait(const char *device, int nothing_changed) {
         ssize_t n = read(fd, &key, 1);
         if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
         if (n <= 0) { result = 2; break; }
-        if (key != 'r' && key != 'R') continue;
+        if (key != 'r' && key != 'R') {
+            if (nothing_changed) { result = REPORT_WAIT_REOPEN; break; }
+            continue;
+        }
         if (report_view(fd) || write_view(fd, text, length)) result = 2;
     }
     if (tcsetattr(fd, TCSANOW, &saved)) result = 2;
@@ -354,7 +364,7 @@ static int report_wait(const char *device, int nothing_changed) {
     return result;
 }
 
-static int recovery_main(const char *device) {
+static int recovery_main(const char *device, int reopened) {
     int fd = open(device, O_RDWR | O_NONBLOCK | O_NOCTTY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return 2;
     struct stat st;
@@ -370,7 +380,11 @@ static int recovery_main(const char *device) {
     cfmakeraw(&raw);
     raw.c_cc[VMIN] = 0;
     raw.c_cc[VTIME] = 0;
-    if (tcsetattr(fd, TCSANOW, &raw)) { close(fd); return 2; }
+    if (tcsetattr(fd, TCSANOW, &raw) || (reopened && tcflush(fd, TCIFLUSH))) {
+        tcsetattr(fd, TCSANOW, &saved);
+        close(fd);
+        return 2;
+    }
     unsigned selected = 2, escape = 0, confirmed = 0;
     int result = 0;
     int64_t start = now_ms(), escape_time = 0;
@@ -444,14 +458,17 @@ static int recovery_main(const char *device) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--recovery-session")) {
-        int menu = recovery_main(argv[2]);
-        /* A choice that succeeded is leaving Rescue; nothing is left to wait for here. */
-        if (stopping || (recovery_dispatched && !menu)) return menu;
-        return report_wait(argv[2], !recovery_dispatched && !menu);
+        for (int reopened = 0;; reopened = 1) {
+            int menu = recovery_main(argv[2], reopened);
+            /* A choice that succeeded is leaving Rescue; nothing is left to wait for here. */
+            if (stopping || (recovery_dispatched && !menu)) return menu;
+            int wait = report_wait(argv[2], !recovery_dispatched && !menu);
+            if (wait != REPORT_WAIT_REOPEN || stopping) return wait;
+        }
     }
     if (argc >= 2 && !strcmp(argv[1], "--recovery-choices")) {
         if (argc > 3) return 2;
-        return recovery_main(argc == 3 ? argv[2] : "/dev/tty1");
+        return recovery_main(argc == 3 ? argv[2] : "/dev/tty1", 0);
     }
     if (argc > 2) return 2;
     const char *device = argc == 2 ? argv[1] : "/dev/tty1";

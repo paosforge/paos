@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/node_identity_store
 ;; LAYER 6
 ;; EXPORTS node_identity_store_preebs, node_identity_store_activate, node_identity_store_retire, node_identity_store_screen_sign, node_identity_store_state, node_identity_store_generation
-;; IMPORTS boot/header, boot/smbios, sec/principal, sec/system_secret, sec/node_identity, svc/command_auth, core/lib/mem, core/lib/hmac_sha256, core/reset_wipe
+;; IMPORTS boot/header, boot/smbios, sec/principal, sec/system_secret, sec/node_identity, svc/command_auth, core/lib/mem, core/lib/hmac_sha256, core/reset_wipe, boot/serial
 ;; CAPS
 ;; OWNER saga:sec
 ;; CONTEXT: bsp_only
@@ -149,7 +150,9 @@ nis_read:
     lea rdx,[rel prin_record_guid]
     lea r8,[rel nis_io_attrs]
     lea r9,[rel nis_io_size]
+    RUNTIME_PROGRESS 57, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 57, 4 ; EFI after; original status preserved
     mov rsp,rbp
     pop rbp
     ret

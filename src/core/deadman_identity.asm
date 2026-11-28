@@ -1,7 +1,8 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/deadman_identity
 ;; LAYER 1
 ;; EXPORTS deadman_identity_capture, deadman_identity_project, deadman_identity_valid, deadman_identity_status
-;; IMPORTS core/crash_identity, core/normal_deadman, core/build_id, boot/paging, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access
+;; IMPORTS core/crash_identity, core/normal_deadman, core/build_id, boot/paging, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
 ; Actual first-fatal D4 expiry only. Fixed retained memory, no alloc/locks/EFI.
@@ -237,7 +238,9 @@ deadman_identity_project:
     sub rsp,48
     lea rax,[rel deadman_identity_record]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 24, 1 ; EFI before; scalar site only
     call [r12+0x58]
+    RUNTIME_PROGRESS 24, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .out
@@ -271,7 +274,9 @@ deadman_identity_read:
     sub rsp,40
     lea rax,[rel deadman_identity_verify]
     mov [rsp+32],rax
+    RUNTIME_PROGRESS 25, 3 ; EFI before; scalar site only
     call [r12+0x48]
+    RUNTIME_PROGRESS 25, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 

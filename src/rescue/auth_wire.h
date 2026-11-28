@@ -63,6 +63,17 @@ int prc_verify_clear_request(
                        const uint8_t *public_pem, size_t public_pem_size,
                        uint64_t *accepted_sequence);
 
+/* PRQ1 op=6 (Windows) / op=7 (Linux): signed return to an installed OS. */
+int prc_verify_os_return_request(
+                       const uint8_t expected_challenge[PRC_CHALLENGE_SIZE],
+                       const uint8_t *request, size_t request_size,
+                       const uint8_t key_id[32], const uint8_t target_id[32],
+                       uint64_t boot_nonce, uint64_t replay_floor,
+                       uint64_t monotonic_now,
+                       const uint8_t manifest_sha[32],
+                       const uint8_t *public_pem, size_t public_pem_size,
+                       uint64_t *accepted_sequence, int *windows);
+
 int prc_verify_update_request(
     const uint8_t expected_challenge[PRC_CHALLENGE_SIZE],
     const uint8_t *request, size_t request_size,

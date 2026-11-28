@@ -18,6 +18,8 @@ FD_DATA_DAILY_MAX equ 256
 FD_DATA_UPDATES_MAX equ 256              ; dedicated local Updates consent only
 FD_DATA_TERMINAL_CLASS equ 4193         ; independent provider-policy purpose
 FD_DATA_TERMINAL_MAX equ 4192           ; exact record size on writes
+FD_DATA_SESSION_CLASS equ 345             ; fixed 344-byte session record only
+FD_DATA_SESSION_MAX equ 344
 FD_DATA_DOC_MAX equ 4224                 ; native public-documents aggregate only
 
 ; RDI=registered exact read-only selected mount handle, RSI=descriptor[56],
@@ -300,6 +302,18 @@ data_config_current:
 fd_data_policy:
     push rbx
     mov rbx, rdi
+    lea rsi,[rel fd_data_session]
+    mov edx,11
+    call memcmp
+    test rax,rax
+    jz .session
+    mov rdi,rbx
+    lea rsi,[rel fd_data_session_tmp]
+    mov edx,11
+    call memcmp
+    test rax,rax
+    jz .session
+    mov rdi,rbx
     lea rsi, [rel fd_data_cfg]
     mov edx, 11
     call memcmp
@@ -355,6 +369,9 @@ fd_data_policy:
     jnz .bad
     mov eax, FD_DATA_DOC_MAX
     jmp .out
+.session:
+    mov eax, FD_DATA_SESSION_CLASS
+    jmp .out
 .apps:
     mov eax, FD_DATA_APP_MAX
     jmp .out
@@ -381,6 +398,11 @@ fd_data_policy:
 
 ; EAX=purpose class -> EAX actual byte maximum. Not an admission checker.
 fd_data_size_limit:
+    cmp eax,FD_DATA_SESSION_CLASS
+    jne .not_session
+    mov eax,FD_DATA_SESSION_MAX
+    ret
+.not_session:
     cmp eax, FD_DATA_TERMINAL_CLASS
     jne .daily
     mov eax, FD_DATA_TERMINAL_MAX
@@ -413,6 +435,14 @@ fd_data_name_gate:
     call fd_data_policy
     test eax, eax
     jz .no
+    cmp dword [rel fd_data_mode],8
+    jne .not_session
+    cmp eax,FD_DATA_SESSION_CLASS
+    jne .no
+    jmp .allowed
+.not_session:
+    cmp eax,FD_DATA_SESSION_CLASS
+    je .no
     cmp dword [rel fd_data_mode], 7
     jne .not_terminal
     cmp eax, FD_DATA_TERMINAL_CLASS
@@ -603,7 +633,7 @@ data_config_write:                     ; ordinary request authority only
     jmp fd_data_write_common
 
 ; R10D mode: 0 request, 1 learned, 2 local CFG, 3 app, 4 docs, 5 Updates,
-; 6 daily, 7 Terminal provider policy (exact4192, independent native checker).
+; 6 daily, 7 Terminal provider policy, 8 fixed session record (private checker).
 fd_data_write_common:
     push rbx
     push rbp
@@ -638,6 +668,11 @@ fd_data_write_common:
     call fd_data_policy
     test eax, eax
     jz .refuse
+    cmp eax,FD_DATA_SESSION_CLASS
+    jne .not_session_size
+    cmp r15,FD_DATA_SESSION_MAX
+    jne .refuse
+.not_session_size:
     cmp eax,FD_DATA_TERMINAL_CLASS
     jne .size_limit
     cmp r15,FD_DATA_TERMINAL_MAX
@@ -1273,6 +1308,8 @@ fd_data_learn0: db 'DDLEARN0BIN'
 fd_data_learn1: db 'DDLEARN1BIN'
 fd_data_apps: db 'PAOSAPPSBIN'
 fd_data_terminal: db 'TERMNET CFG'
+fd_data_session: db 'SESSION BIN'
+fd_data_session_tmp: db 'SESSTMP BIN'
 fd_data_docs: db 'PAOSDOCSBIN'
 %macro WDATA_BSS_fs_data_config 0
 alignb 8

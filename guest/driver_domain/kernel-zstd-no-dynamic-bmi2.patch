@@ -1,0 +1,12 @@
+--- a/lib/zstd/common/portability_macros.h
++++ b/lib/zstd/common/portability_macros.h
+@@ -58,6 +58,9 @@
+ /* Enable runtime BMI2 dispatch based on the CPU.
+  * Enabled for clang & gcc >=4.8 on x86 when BMI2 isn't enabled by default.
+  */
++/* PaOS driver domain: none. On this !SMP kernel the target("bmi2") copies read
++ * their stack canary from a fixed gs:0x28 and fault with GS base 0. */
++#define DYNAMIC_BMI2 0
+ #ifndef DYNAMIC_BMI2
+ #  if ((defined(__clang__) && __has_attribute(__target__)) \
+       || (defined(__GNUC__) \

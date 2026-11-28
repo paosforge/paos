@@ -781,7 +781,7 @@ GD_ST_BEGIN       equ 8     ; complete immutable S; begin on a later tick
 %error "the zero-fill tail must start the staging owner EMPTY"
 %endif
 
-GD_WHY_NO_HEAP    equ 1     ; kmalloc refused the pair (disabled)
+GD_WHY_NO_HEAP    equ 1     ; historical heap refusal (encoding retained)
 GD_WHY_OWED       equ 2     ; another caller's generation is owed (defer)
 GD_WHY_PAIR       equ 3     ; the pair is not provably this owner's (disabled)
 GD_WHY_SPAN       equ 4     ; VM's capture predicate refused (dropped)
@@ -789,6 +789,7 @@ GD_WHY_GUEST      equ 5     ; the pair overlaps the guest reservation (disabled)
 GD_WHY_REENTRY    equ 6     ; entered RUNNING/READY (dropped)
 GD_WHY_STALE      equ 7     ; revalidation failed after CF=0 (dropped)
 GD_WHY_CF1        equ 8     ; the lane refused or timed out (quarantined)
+GD_WHY_NO_STORAGE equ 9     ; boot page reservation unavailable (disabled)
 ; gd_stage_still_ours: the predicate it was testing. Append only, never renumber.
 GD_CHK_CAPTURE       equ 1
 GD_CHK_SLOT          equ 2
@@ -860,10 +861,11 @@ gd_stage_tick:
     mov  r13d, ecx
     cmp  byte [rel gd_stage_state], GD_ST_EMPTY
     jne  .snapshot
-    mov  edi, GD_STAGE_BYTES
-    call kmalloc                            ; existing once-only bump; no memset
+    mov  rax, [rel gd_stage_region_base]
     test rax, rax
-    jz   .no_heap
+    jz   .no_storage
+    cmp  qword [rel gd_stage_region_size], GD_STAGE_BYTES
+    jb   .no_storage
     mov  [rel gd_stage_blk], rax
     lea  rdx, [rax + GD_STAGE_S_OFF]
     mov  [rel gd_stage_s], rdx
@@ -1012,8 +1014,8 @@ gd_stage_tick:
 .discard:
     call gd_stage_discard
     jmp  .out
-.no_heap:
-    mov  byte [rel gd_stage_why], GD_WHY_NO_HEAP
+.no_storage:
+    mov  byte [rel gd_stage_why], GD_WHY_NO_STORAGE
     jmp  .disable
 .poisoned:
     mov  byte [rel gd_stage_why], GD_WHY_PAIR
@@ -1451,11 +1453,10 @@ gd_stage_surface_span:
     xor  eax, eax
     ret
 
-; gd_stage_pair_ok -> EAX=1 while the pair is still the one block kmalloc gave
-; this owner: S and D at their fixed offsets, the whole block inside the native
-; heap, all four canaries intact, and apart from the framebuffer and its shadow
-; region. (Other heap owners, the GWS slab among them, hold other kmalloc
-; blocks, which the bump allocator never overlaps.)
+; gd_stage_pair_ok -> EAX=1 while the pair belongs to its boot page reservation:
+; S and D at fixed offsets, the whole block inside those pages, all canaries
+; intact, and apart from the framebuffer and its shadow region. Firmware keeps
+; this allocation disjoint from the heap and every other page owner.
 gd_stage_pair_ok:
     call gd_stage_pair_span
     test eax, eax
@@ -1484,7 +1485,7 @@ gd_stage_pair_ok:
     ret
 
 ; Full64 bounds BEFORE any dereference, including guard initialization.
-; Native heap custody is trusted bump allocation; geometry alone is not a grant.
+; Exact boot reservation custody; geometry alone is not a grant.
 gd_stage_pair_span:
     xor  eax, eax
     mov  rdx, [rel gd_stage_blk]
@@ -1496,13 +1497,15 @@ gd_stage_pair_span:
     lea  rcx, [rdx + GD_STAGE_D_OFF]
     cmp  rcx, [rel gd_stage_d]
     jne  .no
-    cmp  rdx, [rel heap_base]
-    jb   .no
+    cmp  rdx, [rel gd_stage_region_base]
+    jne  .no
+    test edx, 4095
+    jnz  .no
     mov  rcx, rdx
     add  rcx, GD_STAGE_BYTES
     jc   .no
-    mov  r8, [rel heap_base]
-    add  r8, [rel heap_size]                ; reject extent wrap before using its end
+    mov  r8, [rel gd_stage_region_base]
+    add  r8, [rel gd_stage_region_size]     ; reject extent wrap before using its end
     jc   .no
     cmp  rcx, r8
     ja   .no
@@ -1650,42 +1653,8 @@ gd_stage_housekeep:
     call gd_stage_still_ours                 ; all leaf checks through the read: no yield
     test eax, eax
     jz   gd_stage_discard
-    mov  r8, [rel gd_stage_cursor]           ; packed byte offset, full64
-    cmp  r8, [rel gd_stage_len]
-    jae  gd_stage_discard
-    mov  rcx, [rel gd_stage_pitch]           ; independently checked positive row bytes
-    test rcx, rcx
-    jz   gd_stage_discard
-    mov  rax, r8
-    xor  edx, edx
-    div  rcx
-    test rdx, rdx
-    jnz  gd_stage_discard                   ; cursor must begin an exact packed row
-    cmp  rax, [rel gd_stage_view + GV_SH]
-    jae  gd_stage_discard
-    add  rax, [rel gd_stage_sy]
-    imul rax, VP_FB_STRIDE
-    mov  rdx, [rel gd_stage_sx]
-    lea  rsi, [rax + rdx*4]                 ; full source row pitch stays3200B
-    lea  rax, [rsi + rcx]
-    cmp  rax, GD_STAGE_LEN
-    ja   gd_stage_discard
-    add  rsi, [rel gd_stage_src]            ; full source mapping proven every tick
-    mov  rdi, [rel gd_stage_s]
-    add  rdi, r8
-    add  r8, rcx
-    cmp  r8, [rel gd_stage_len]
-    ja   gd_stage_discard
-    mov  [rel gd_stage_cursor], r8
-    shr  rcx, 2
-    cld
-    rep  movsd                              ; one packed row <=3200B, no tiny-row loop
-    mov  byte [rel gd_stage_dirty], 1
-    mov  rax, [rel gd_stage_cursor]
-    cmp  rax, [rel gd_stage_len]
-    jne  .out
-    mov  byte [rel gd_stage_state], GD_ST_BEGIN  ; freeze S, no COPY on this tick
-    ret
+    jmp  gd_stage_capture_row
+
 .begin:
     mov  byte [rel gd_stage_worked], 1
     mov  edi, [rel gd_stage_slot]
@@ -1765,6 +1734,50 @@ gd_stage_housekeep:
     test eax, eax
     jz   .out
     jmp  gd_stage_discard                   ; actual retirement precedes any scrub
+
+; One bounded row after the caller validates the complete capture binding.
+; Ordinary capture also requires the publication epoch; FRAMECOPY owns a private
+; temporal sample and validates every other gate before calling this helper.
+gd_stage_capture_row:
+    mov  byte [rel gd_stage_worked], 1
+    mov  r8, [rel gd_stage_cursor]           ; packed byte offset, full64
+    cmp  r8, [rel gd_stage_len]
+    jae  gd_stage_discard
+    mov  rcx, [rel gd_stage_pitch]           ; independently checked positive row bytes
+    test rcx, rcx
+    jz   gd_stage_discard
+    mov  rax, r8
+    xor  edx, edx
+    div  rcx
+    test rdx, rdx
+    jnz  gd_stage_discard                   ; cursor must begin an exact packed row
+    cmp  rax, [rel gd_stage_view + GV_SH]
+    jae  gd_stage_discard
+    add  rax, [rel gd_stage_sy]
+    imul rax, VP_FB_STRIDE
+    mov  rdx, [rel gd_stage_sx]
+    lea  rsi, [rax + rdx*4]                 ; full source row pitch stays3200B
+    lea  rax, [rsi + rcx]
+    cmp  rax, GD_STAGE_LEN
+    ja   gd_stage_discard
+    add  rsi, [rel gd_stage_src]            ; full source mapping proven every tick
+    mov  rdi, [rel gd_stage_s]
+    add  rdi, r8
+    add  r8, rcx
+    cmp  r8, [rel gd_stage_len]
+    ja   gd_stage_discard
+    mov  [rel gd_stage_cursor], r8
+    shr  rcx, 2
+    cld
+    rep  movsd                              ; one packed row <=3200B, no tiny-row loop
+    mov  byte [rel gd_stage_dirty], 1
+    mov  rax, [rel gd_stage_cursor]
+    cmp  rax, [rel gd_stage_len]
+    jne  .out
+    mov  byte [rel gd_stage_state], GD_ST_BEGIN  ; freeze S, no COPY on this tick
+    ret
+.out:
+    ret
 
 ; No outstanding owned job may enter this transition. Caller cancels/releases
 ; RUNNING first. Invalidating capture/READY/IDLE never writes a private byte.
@@ -2419,10 +2432,10 @@ gd_pause_owner: dq 0
 WDATA_DEFER WDATA_gui_guest_desktop_0
 
 ; RCQ-12 staging owner: zero-fill tail, never reset by a GUI, session or guest
-; path. The pair itself is one kmalloc block that is never freed.
+; path. The pair itself is a boot page reservation that is never freed.
 %macro WDATA_gui_guest_desktop_stage 0
 alignb 8
-gd_stage_blk:       resq 1              ; the kmalloc block (0 until allocated)
+gd_stage_blk:       resq 1              ; the reserved page block (0 until adopted)
 gd_stage_s:         resq 1              ; S = blk + GD_STAGE_S_OFF
 gd_stage_d:         resq 1              ; D = blk + GD_STAGE_D_OFF
 gd_stage_src:       resq 1              ; captured DISPLAY base

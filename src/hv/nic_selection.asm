@@ -1,7 +1,7 @@
 ;; MODULE hv/nic_selection
 ;; LAYER 5
 ;; EXPORTS nic_select_snapshot
-;; IMPORTS hv/amdvi, hv/pci_assign, bus/pci_bdf, bus/pci_claim, bus/acpi
+;; IMPORTS hv/a1_policy, hv/amdvi, hv/amdvi_hda, hv/amdvi_guest, hv/pci_assign, bus/pci_bdf, bus/pci_claim, bus/acpi
 ;; CAPS
 ;; OWNER saga:device_assignment_portability
 ;; CONTEXT: bsp_only
@@ -27,6 +27,20 @@
 ; original standard PCI config256@64; unchanged common group facts272@320.
 ; FLR bit reports PCIe capability only, never tested reset/interrupt support.
 ; An unclaimed function with BME set still owes actual quiesce, not permission.
+; Disclosed shared-group admission (FOR_PETER 23, Track A 116471, rc-root
+; 11-21 A1 C1): ISO_SHARED_DMA (8) alone is captured instead of refused, and
+; only when the image's signed A1P1 descriptor accepts shared-group peer reach
+; (a1_policy_check over the built-in network policy and driver-domain profile)
+; AND the completed common record is exactly this target's. The NIC still gets
+; a private IOMMU domain; host peers keep their ownership. The sharing is
+; recorded, never hidden: ISOreason@28 = 8 and group facts272@320 are the
+; gate's own record. ISO 1..7 and 9 are unchanged; a protected lifeline (7)
+; still refuses. Without PAOS_DRIVER_DOMAIN_PROFILE_INC, or with any A1P1
+; status but OK, 8 refuses exactly as before. td-read242: admission checks
+; every member of that record itself (another segment 9, RMRR 5, protected 7,
+; alias 6), never trusting the gate's reason order, and on AMD first runs
+; amdvi_nic_scope on the target (alias refusal; bounded RTL8125 IVMD), so a
+; refused target is never copied or disclosed as admitted.
 NICS_BYTES equ 592
 NICS_E_ARGUMENT equ 10
 NICS_E_DEVICE equ 11
@@ -89,10 +103,13 @@ nic_select_snapshot:
     mov [rbp+1104],rcx
     jmp .out
 .group_result:
+    cmp eax,ISO_SHARED_DMA
+    je .shared
     cmp eax,1                       ; owner absent != verified hardware absent
     je .backend
     test eax,eax
     jnz .out
+.group_admitted:
     ; Exact function, network class only, ordinary endpoint header.
     xor ebx,ebx
 .config:
@@ -200,6 +217,71 @@ nic_select_snapshot:
     cld
     rep movsq
     xor eax,eax
+    jmp .out
+.shared:
+%ifdef PAOS_DRIVER_DOMAIN_PROFILE_INC
+    lea rdi,[rel a1_policy_network]
+    mov esi,A1P_BYTES
+    lea rdx,[rel vp_driver_domain]
+    mov ecx,VP_BYTES
+    call a1_policy_check
+    test eax,eax
+    jnz .shared_refused             ; no signed shared-peer acceptance
+    ; td-read242: on AMD the target's own requester scope comes first. An alias
+    ; source/range still refuses with 5. A bounded RTL8125 IVMD plan is allowed
+    ; only through the later loader reservation and DID4 mapping checks.
+    cmp byte [rel amdvi_owned],1
+    jne .shared_record
+    mov edi,r12d
+    call amdvi_nic_scope            ; EAX 1 allowed / 0 refused
+    cmp eax,1
+    jne .shared_scope
+.shared_record:
+    mov edi,r12d
+    call pcia_group_record_peek     ; this target's completed ISO8 record, else 0
+    test rax,rax
+    jz .shared_refused
+    movzx r8d,byte [rax+3]          ; n_dev, bounded 1..DA_REC_MAX by the peek
+    ; td-read242: every member, the target included, is checked here directly;
+    ; admission never relies on the gate reporting 7 ahead of 8. Another segment
+    ; refuses 9, RMRR 5, a protected lifeline 7, an ambiguous alias 6.
+    xor ecx,ecx
+.shared_member:
+    cmp word [rax+16+rcx*8],0       ; +0 segment
+    jne .shared_segment
+    mov dl,[rax+16+rcx*8+6]         ; +6 DA_F_* flags
+    test dl,DA_F_RMRR
+    jnz .shared_scope
+    test dl,DA_F_PROTECTED
+    jnz .shared_protected
+    test dl,DA_F_ALIAS
+    jnz .shared_alias
+    inc ecx
+    cmp ecx,r8d
+    jb .shared_member
+    mov r9,rax
+    lea rdi,[rbp+320]
+    mov ecx,DA_REC_BYTES/8
+    xor eax,eax
+    cld
+    rep stosq
+    lea rdi,[rbp+320]
+    mov rsi,r9
+    lea ecx,[r8d+2]                 ; header + exactly the current records
+    rep movsq
+    mov dword [rbp+28],ISO_SHARED_DMA ; the disclosure, carried with the selection
+    jmp .group_admitted
+.shared_scope: mov eax,ISO_RMRR
+    jmp .out
+.shared_protected: mov eax,ISO_PROTECTED
+    jmp .out
+.shared_alias: mov eax,ISO_ALIAS
+    jmp .out
+.shared_segment: mov eax,ISO_SEGMENT
+    jmp .out
+%endif
+.shared_refused:
+    mov eax,ISO_SHARED_DMA
     jmp .out
 .absent: mov eax,1
     jmp .out

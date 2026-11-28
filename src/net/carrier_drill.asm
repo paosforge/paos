@@ -1,6 +1,6 @@
 ;; MODULE net/carrier_drill
 ;; LAYER 4
-;; EXPORTS netdev_carrier_drill_prepare, netdev_carrier_drill_set, netdev_carrier_drill_link, netdev_carrier_drill_finish, netdev_carrier_drill_observe, carrier_drill_prepare, carrier_drill_set, carrier_drill_link, carrier_drill_finish, carrier_drill_observation
+;; EXPORTS netdev_carrier_drill_prepare, netdev_carrier_drill_set, netdev_carrier_drill_link, netdev_carrier_drill_finish, netdev_carrier_drill_observe, netdev_carrier_drill_outage, carrier_drill_outage, carrier_drill_prepare, carrier_drill_set, carrier_drill_link, carrier_drill_finish, carrier_drill_observation
 ;; IMPORTS net/netdev, dev/net/rtl8125, dev/net/rtl8168, dev/net/rtl8126, dev/net/e1000e
 ;; CAPS
 ;; OWNER saga:net
@@ -18,6 +18,11 @@
 ; observation(same, RDX=64-byte trusted output) -> valid, phase, request,
 ; write result, readback, actual raw link status, sequence, final result.
 ; Observation is passive, including after finish. Unknown/foreign yields zeros.
+;
+; outage() -> 1 BMCR power-down, 2 PHY-powered (RTL8126 with autoneg on: every
+; advertised ability withheld, then one AN restart; restore writes the saved
+; advertisement back before its one restart), 0 none prepared. rc-root
+; 21:08:36 (2): a PASS earned with outage 2 is listed separately under G7.
 ;
 ; One active context, one down per prepare, at most three restore attempts.
 ; Failed/ambiguous writes retain restoration debt. New preparation is allowed
@@ -74,6 +79,11 @@ netdev_carrier_drill_finish:
     jmp carrier_drill_finish
 netdev_carrier_drill_observe:
     jmp carrier_drill_observation
+netdev_carrier_drill_outage:
+    jmp carrier_drill_outage
+carrier_drill_outage:
+    mov rax, [rel cd_outage]
+    ret
 
 carrier_drill_prepare:
     push r12
@@ -87,6 +97,7 @@ carrier_drill_prepare:
     cmp r13, -1
     je .bad
     mov qword [rel cd_obs], 0       ; failed new prepare must expose no prior valid record
+    mov qword [rel cd_outage], 0
     mov [rel cd_handle], r12
     mov [rel cd_epoch], r13
     mov rdi, r12
@@ -150,6 +161,25 @@ carrier_drill_prepare:
     test eax, 0xcc00                 ; reset, loopback, isolate or already powered down
     jnz .bad
     mov [rel cd_original], rax
+    cmp qword [rel cd_family], 2
+    jne .power_down
+    test eax, 0x1000                 ; manual policy keeps the power-down outage
+    jz .power_down
+    mov rdi, [rel cd_handle]
+    lea rsi, [rel cd_adv]
+    xor edx, edx                     ; save the advertisement: reads only
+    call rtl8126_carrier_advertise
+    test rax, rax
+    jnz .bad
+    call cd_validate
+    test rax, rax
+    jnz .bad
+    mov qword [rel cd_outage], 2     ; kind set only on a prepare that succeeds
+    jmp .armed
+.power_down:
+    mov qword [rel cd_outage], 1
+.armed:
+    mov rax, [rel cd_original]
     mov qword [rel cd_busy], 1
     mov qword [rel cd_restores], 0
     mov qword [rel cd_obs], 1
@@ -167,12 +197,16 @@ carrier_drill_prepare:
     ret
 
 carrier_drill_set:
+    push rbx
     push r12
     push r13
     push r14
+    push r15
     mov r12, rdi
     mov r13, rsi
     mov r14d, edx
+    mov ebx, edx                     ; 1 down / 0 restore, kept for the phase
+    xor r15d, r15d                   ; advertisement action: 0 none, 1 withhold, 2 restore
     cmp r14d, 1
     ja .bad
     call cd_validate
@@ -184,7 +218,13 @@ carrier_drill_set:
     jne .bad
     mov qword [rel cd_busy], 2       ; debt BEFORE possibly ambiguous write
     mov r14, [rel cd_original]
+    cmp qword [rel cd_outage], 2
+    je .powered
     or r14d, 0x0800
+    jmp .write
+.powered:
+    or r14d, 0x0200                  ; one AN restart with nothing advertised
+    mov r15d, 1
     jmp .write
 .restore:
     cmp qword [rel cd_busy], 2
@@ -193,6 +233,10 @@ carrier_drill_set:
     jae .bad
     inc qword [rel cd_restores]
     mov r14, [rel cd_original]
+    cmp qword [rel cd_outage], 2
+    jne .restore_bmcr
+    mov r15d, 2                      ; saved advertisement back before the restart
+.restore_bmcr:
     test r14d, 0x1000
     jz .write
     or r14d, 0x0200                 ; restart only original autoneg policy
@@ -213,6 +257,19 @@ carrier_drill_set:
     call cd_validate
     test rax, rax
     jnz .bad
+    test r15d, r15d
+    jz .bmcr
+    mov rdi, [rel cd_handle]
+    lea rsi, [rel cd_adv]
+    mov edx, r15d
+    call rtl8126_carrier_advertise
+    mov [rel cd_obs + 24], rax
+    test rax, rax
+    jnz .bad
+    call cd_validate
+    test rax, rax
+    jnz .bad
+.bmcr:
     mov esi, r14d
     call cd_write
     mov [rel cd_obs + 24], rax
@@ -229,8 +286,8 @@ carrier_drill_set:
     xor eax, r14d
     test eax, 0xfdff               ; all persistent bits; AN restart self-clears
     jnz .bad
-    test r14d, 0x0800
-    jnz .ok
+    test ebx, ebx
+    jnz .ok                        ; down: restoration still owed
     mov qword [rel cd_busy], 3     ; verified register restore, carrier unproven
     mov qword [rel cd_obs + 8], 3
 .ok:
@@ -240,9 +297,11 @@ carrier_drill_set:
 .bad:
     mov rax, -1
 .out:
+    pop r15
     pop r14
     pop r13
     pop r12
+    pop rbx
     ret
 
 carrier_drill_link:
@@ -414,6 +473,8 @@ cd_epoch_ptr:  dq 0
 cd_family:     dq 0
 cd_original:   dq 0
 cd_restores:   dq 0
+cd_outage:     dq 0
+cd_adv:        times 3 dq 0
 cd_obs:        times 8 dq 0
 %endmacro
 WDATA_DEFER WDATA_net_carrier_drill_0
@@ -432,6 +493,9 @@ rtl8126_carrier_write:
     ret
 rtl8126_carrier_link:
     mov rdx, -1
+    mov rax, -1
+    ret
+rtl8126_carrier_advertise:
     mov rax, -1
     ret
 %endif

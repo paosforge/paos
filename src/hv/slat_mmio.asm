@@ -48,7 +48,7 @@ HV_SLAT_MMIO_ADDR     equ 0x000FFFFFFFFFF000
 hv_slat_map_mmio:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_00060033
     push rbx
     push rbp
     push r12
@@ -221,3 +221,8 @@ hv_slat_map_mmio:
 .take_none:
     xor  eax, eax
     ret
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_00060033:
+    mov esi, 0x00060033
+    jmp vcb_fail_stop_detail

@@ -6,7 +6,7 @@ This is the plan, not a promise. Things move between versions as we learn. There
 
 ## 0.1 Preview: a solid base you can try
 
-**Done** (14 of 48 required items when this snapshot was made), as tested on our current hardware:
+**Done** (15 of 48 required items when this snapshot was made), as tested on our current hardware:
 - One PaOS image that starts on all six reference machines
 - The core Secure Boot chain: tampered boot files are refused (the full try-and-install journey isn't checked yet)
 - Recovery from a bad start
@@ -17,6 +17,7 @@ This is the plan, not a promise. Things move between versions as we learn. There
 - Cryptography and identity base
 - Disk sector geometry: 512-byte transfers on four machines (not applicable on the Dell and HP); unsupported 4Kn geometry refused before I/O and never reported healthy, checked with emulator equivalents. One transfer result was regraded from its saved original after a grader correction. Broader disk compatibility is planned for 0.2
 - System information, including the measured device name, checked on all six machines
+- Signed modules and bundles: 30 checks on one build across all six machines for signature checking, declared trust anchors, admission permissions, and safe refusal of missing isolation or invalid signatures. Broader app-kit refinements remain in progress
 
 **In progress for 0.1:**
 - Headless boot and operation, with no display attached (new requirement; still open)

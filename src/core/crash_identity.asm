@@ -1,29 +1,28 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE core/crash_identity
 ;; LAYER 1
-;; EXPORTS crash_identity_valid, crash_identity_record, crash_identity_capture, crash_identity_project, crash_identity_status
-;; IMPORTS core/deadman_identity, boot/paging, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access, core/build_id
+;; EXPORTS crash_identity_valid, crash_identity_record, crash_identity_capture, crash_identity_project, crash_identity_fatal, crash_identity_status
+;; IMPORTS core/deadman_identity, boot/paging, boot/boot_v2_handoff, boot/boot_v2_health, boot/header, boot/nvram_access, core/build_id, boot/beacon, boot/serial
 ;; CAPS
 ;; OWNER saga:core
 %include "core/abi/crash_identity.inc"
 ; Actual panic only, after the first-fatal claimant commits the legacy slot.
 ; RDI=legacy slot24, RSI=full ring boot ordinal. No allocation, locks, firmware,
-; or raw addresses retained. Missing fixed reservation is explicitly unavailable.
+; or raw addresses retained. Capture in boot-local storage even when the fixed
+; retained reservation is unavailable; that reservation is only a RAM copy.
 crash_identity_capture:
     push rbp
     mov rbp,rsp
     push rbx
     push r12
-    mov rbx,[rel crash_identity_base]
-    test rbx,rbx
-    jz .out
-    add rbx,CRID_OFFSET
+    lea rbx,[rel crash_identity_current]
     mov dword [rbx+CRID_CRC],0 ; invalidate BEFORE touching a previous snapshot
     clflush [rbx+CRID_CRC]
     mfence
     mov r12,rdi
     mov [rbx+CRID_BOOT],rsi
     mov dword [rbx],CRID_MAGIC
-    mov word [rbx+4],1
+    mov word [rbx+4],2
     mov word [rbx+6],CRID_BYTES
     mov dword [rbx+CRID_PBCR],0x52434250
     mov word [rbx+CRID_PBCR+4],1
@@ -40,7 +39,13 @@ crash_identity_capture:
     xor eax,eax
     mov ecx,9 ; zero both digests + state/flags/reserved[104,112)
     rep stosq
-    mov dword [rbx+120],0
+    mov rax,[rel boot_tsc_start]
+    mov [rbx+CRID_SESSION_LO],eax
+    shr rax,32
+    mov [rbx+CRID_SESSION_LO+4],ax
+    shr rax,16
+    mov [rbx+CRID_SESSION_HI],ax
+    mov word [rbx+122],0
     cmp byte [rel paos_build_state],BID_ST_UNMEASURED
     je .seal
     mov al,[rel paos_build_state]
@@ -67,9 +72,18 @@ crash_identity_capture:
     mov esi,CRID_CRC
     call pbm_crc32
     mov [rbx+CRID_CRC],eax ; publish complete prior-fault source LAST
-    clflush [rbx]
-    clflush [rbx+64]
+    mov rdi,[rel crash_identity_base]
+    test rdi,rdi
+    jz .captured
+    add rdi,CRID_OFFSET
+    mov r12,rdi
+    mov rsi,rbx
+    mov ecx,CRID_BYTES/8
+    rep movsq
+    clflush [r12]
+    clflush [r12+64]
     mfence
+.captured:
     mov rdi,rbx
     call deadman_identity_capture       ; same first-fatal claimant, no firmware
 .out:
@@ -88,7 +102,10 @@ crash_identity_valid:
     cmp dword [rbx],CRID_MAGIC
     jne .bad
     cmp word [rbx+4],1
+    je .version_ok
+    cmp word [rbx+4],2
     jne .bad
+.version_ok:
     cmp word [rbx+6],CRID_BYTES
     jne .bad
     cmp dword [rbx+CRID_PBCR],0x52434250
@@ -130,12 +147,24 @@ crash_identity_valid:
     dec eax
     cmp eax,2
     ja .bad
+    cmp word [rbx+4],2
+    je .session
     cmp word [rbx+106],0
     jne .bad
     cmp dword [rbx+108],0
     jne .bad
     cmp dword [rbx+120],0
     jne .bad
+    jmp .session_ok
+.session:
+    cmp word [rbx+122],0
+    jne .bad
+    mov eax,[rbx+CRID_SESSION_LO]
+    or ax,[rbx+CRID_SESSION_LO+4]
+    or ax,[rbx+CRID_SESSION_HI]
+    test eax,eax
+    jz .bad
+.session_ok:
     mov eax,[rbx+CRID_BOOT]
     cmp eax,[rbx+CRID_PBCR+24]
     jne .bad
@@ -177,20 +206,36 @@ crash_identity_valid:
 ; Exact embedded-PBCR equality is mandatory; NEVER consult this boot's image ID.
 ; Status0 absent/invalid,1saved,2refused,3uncertain,4identical. At most one bounded
 ; SetVariable per boot, no retry/erase, unknown existing variable preserved.
+crash_identity_fatal:
+    mov al,1
+    xchg al,[rel crash_identity_fatal_attempted]
+    test al,al
+    jnz .done
+    lea rsi,[rel crash_identity_current]
+    jmp crash_identity_project.begin
+.done:
+    ret
+
 crash_identity_project:
+    mov al,1
+    xchg al,[rel crash_identity_attempted]
+    test al,al
+    jnz .done
+    mov rsi,[rel crash_identity_base]
+    test rsi,rsi
+    jz .done
+    add rsi,CRID_OFFSET
+.begin:
     push rbp
     mov rbp,rsp
     and rsp,-16
     push rbx
     push r12
-    cmp byte [rel crash_identity_attempted],0
-    jne .out
-    mov byte [rel crash_identity_attempted],1
+    mov al,1
+    xchg al,[rel crash_identity_busy]
+    test al,al
+    jnz .busy_out
     mov rbx,rdi
-    mov rsi,[rel crash_identity_base]
-    test rsi,rsi
-    jz .out
-    add rsi,CRID_OFFSET
     lea rdi,[rel crash_identity_record]
     mov ecx,CRID_BYTES/8
     rep movsq
@@ -250,7 +295,10 @@ crash_identity_project:
     sub rsp,48
     lea rax,[rel crash_identity_record]
     mov [rsp+32],rax
-    call [r12+0x58]
+    RUNTIME_PROGRESS 22, 1 ; EFI before; scalar site only
+    mov r12,[rel runtime_services]
+    call [r12+0x58] ; CONTEXT-UEFI: SetVariable
+    RUNTIME_PROGRESS 22, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
     jnz .out
@@ -268,10 +316,13 @@ crash_identity_project:
     jne .out
     mov byte [rel crash_identity_status],1
 .out:
+    mov byte [rel crash_identity_busy],0
+.busy_out:
     pop r12
     pop rbx
     mov rsp,rbp
     pop rbp
+.done:
     ret
 
 crash_identity_read:
@@ -284,7 +335,10 @@ crash_identity_read:
     sub rsp,40
     lea rax,[rel crash_identity_verify]
     mov [rsp+32],rax
-    call [r12+0x48]
+    RUNTIME_PROGRESS 23, 3 ; EFI before; scalar site only
+    mov r12,[rel runtime_services]
+    call [r12+0x48] ; CONTEXT-UEFI: GetVariable
+    RUNTIME_PROGRESS 23, 4 ; EFI after; original status preserved
     add rsp,40
     ret
 
@@ -292,16 +346,20 @@ crash_identity_guid:
     dd 0x7a965d12
     dw 0xc839,0x4a77
     db 0xb1,0xe2,0x90,0x6e,0xf7,0x24,0x43,0x8c
+align 2
 crash_identity_name: dw 'P','a','O','S','C','r','a','s','h','I','d','e','n','t','i','t','y','R','e','c','o','r','d',0
 crash_identity_tag: db 'diag-crash-identity',0
 %include "core/abi/wdata.inc"
 %macro WDATA_crash_identity 0
 crash_identity_status: db 0
 crash_identity_attempted: db 0
+crash_identity_fatal_attempted: db 0
+crash_identity_busy: db 0
 align 8
 crash_identity_size: dq 0
 crash_identity_attrs: dd 0
 align 8
+crash_identity_current: times CRID_BYTES db 0
 crash_identity_record: times CRID_BYTES db 0
 crash_identity_verify: times CRID_BYTES db 0
 %endmacro

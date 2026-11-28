@@ -1,13 +1,10 @@
 ;; MODULE core/idt
 ;; LAYER 1
-;; EXPORTS idt_handler_matches, idt_machine_check_present, cpu_boundary_fault_check, cpu_boundary_fault_arm, cpu_boundary_fault_disarm, cpu_boundary_fail_stop, cpu_boundary_fail_stop_reason, irq_unexpected_count, irq_unexpected_last, idt_gp_fixup_arm, idt_gp_fixup_disarm, idt_gp_fixup_observe, idt_gp_fixup_cpu, idt_gp_fixup_count, idt_init, idt_machine_check_enable, idt_selftest, wx_selftest, fault_contain_selftest, fault_inject_ud, fault_recover_selftest, fault_df_selftest, idt_set_handler, diag_fault_expect, diag_fault_recover_rip, fault_warmreset_armed, fault_demote_hook, fault_inject_ud_seen, fault_inject_ud_dumped, fault_inject_ud_ok, fault_inject_ud_vector, fault_inject_ud_rip, fault_inject_ud_nonce, idt_m_df
+;; EXPORTS cpu_hp_rdmsr_safe, cpu_hp_wrmsr_safe, idt_handler_matches, idt_machine_check_present, cpu_boundary_fault_check, cpu_boundary_fault_arm, cpu_boundary_fault_disarm, cpu_boundary_fail_stop, cpu_boundary_fail_stop_reason, cpu_boundary_fail_stop_detail, irq_unexpected_count, irq_unexpected_last, idt_gp_fixup_arm, idt_gp_fixup_disarm, idt_gp_fixup_observe, idt_gp_fixup_cpu, idt_gp_fixup_count, idt_init, idt_machine_check_enable, idt_selftest, wx_selftest, fault_contain_selftest, fault_inject_ud, fault_recover_selftest, fault_df_selftest, idt_set_handler, diag_fault_expect, diag_fault_recover_rip, fault_warmreset_armed, fault_demote_hook, fault_inject_ud_seen, fault_inject_ud_dumped, fault_inject_ud_ok, fault_inject_ud_vector, fault_inject_ud_rip, fault_inject_ud_nonce, idt_m_df
 ;; IMPORTS boot/serial, boot/paging, core/diag, core/reset_wipe, core/normal_deadman
 ;; CAPS
 ;; OWNER saga:core
 ; Standalone source harnesses retain the same disabled default as boot/header.
-%ifndef PAOS_NORMAL_DEADMAN_MS
-%define PAOS_NORMAL_DEADMAN_MS 0
-%endif
 ; ============================================================================
 ; core/idt.asm — 64-bit Interrupt Descriptor Table + exception handlers.
 ;
@@ -143,12 +140,50 @@ irq_common:
 ; ---- common handler --------------------------------------------------------
 ; stack: [rsp]=vector [+8]=errcode [+16]=rip [+24]=cs [+32]=rflags [+40]=rsp [+48]=ss
 isr_common:
-    ; Contain uncertain VM/paired-executor state BEFORE any resumable fixup.
+    ; Only the two immutable HP control-MSR entries below may resume before
+    ; the armed guard. Contain all uncertain VM/paired-executor state first.
     ; Preserve the interrupted registers on the ordinary (unarmed) path.
     push rax
     push rcx
     push rdx
     mov  rax, [rsp + 40]               ; interrupted RIP (3 saved GPRs + 16)
+    ; The immutable HP exception table owns ONLY #GP(0), CPL0, at either
+    ; safe MSR opcode with one of its two literal MSR indexes. It cannot
+    ; resume a VM instruction, arbitrary fixup, #MC/#NMI or another fault.
+    cmp qword [rsp+24],13
+    jne .hp_not_owned
+    cmp qword [rsp+32],0
+    jne .hp_not_owned
+    test byte [rsp+48],3
+    jnz .hp_not_owned
+    mov rcx,[rsp+8]                    ; original RCX, not the handler's
+    mov rdx,rcx
+    shr rdx,32
+    jnz .hp_not_owned
+    cmp ecx,0xc0011020
+    je .hp_index
+    cmp ecx,0xc0011029
+    jne .hp_not_owned
+.hp_index:
+    lea rcx,[rel cpu_hp_rdmsr_safe.op]
+    cmp rax,rcx
+    jne .hp_write
+    lea rax,[rel cpu_hp_rdmsr_safe.done]
+    jmp .hp_recover
+.hp_write:
+    lea rcx,[rel cpu_hp_wrmsr_safe.op]
+    cmp rax,rcx
+    jne .hp_not_owned
+    lea rax,[rel cpu_hp_wrmsr_safe.done]
+.hp_recover:
+    mov [rsp+40],rax
+    mov r10d,13                       ; explicit private safe-op completion
+    pop rdx
+    pop rcx
+    pop rax
+    add rsp,16
+    iretq
+.hp_not_owned:
     jmp  cpu_boundary_fault_active     ; no CALL/RET before protected LAND
 .boundary_test:
     test eax, eax
@@ -156,7 +191,7 @@ isr_common:
     pop  rcx
     pop  rax
     jnz  cpu_boundary_fault_stop
-%if PAOS_NORMAL_DEADMAN_MS
+%ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: the lab profile only
     cmp qword [rsp],6
     jne .not_deadman
     push rax
@@ -303,7 +338,7 @@ isr_common:
     ; graded boot. Production uncontained faults leave it clear -> warm-reset path.
     cmp  qword [rsp], 18                ; never return a #MC through the panic KAT
     je   .warmreset_decide
-%if PAOS_NORMAL_DEADMAN_MS
+%ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: the lab profile only
     cmp qword [rsp],6
     jne .not_deadman_kat
     push rax
@@ -338,6 +373,9 @@ isr_common:
     ; the CF9 below resets (DRAM kept) or the CPU halts until someone resets it.
     ; Lock-free and call-free inside, so it is safe in the fault context.
     call reset_wipe_all
+    ; Persist the sanitized first-fatal record before firmware/Windows can
+    ; clear or reuse the RAM ring. Failure never blocks the original reset.
+    call diag_crash_record_fatal
     call serial_fault_flush            ; the CPU stops next: queued output (and the dump above) reaches the wire
     cmp  byte [rel fault_warmreset_armed], 0
     je   .hang                         ; not armed (boot/QEMU): degrade to a safe halt
@@ -580,6 +618,15 @@ cpu_boundary_fail_stop_reason:
     xor r10d, r10d
     xor r11d, r11d
     jmp cpu_boundary_stop_emit
+; EDI public reason, ESI public fixed source-site literal. No dereference,
+; helper or extra UART budget. Only explicitly instrumented direct stops use it.
+cpu_boundary_fail_stop_detail:
+    cli
+    mov r9d, edi
+    mov r8d, 'D'
+    mov r10d, esi
+    xor r11d, r11d
+    jmp cpu_boundary_stop_emit
 cpu_boundary_fault_stop:
     cli
     mov r8d, 'I'
@@ -686,6 +733,36 @@ idt_gp_fixup:
 ; LAPIC globally disabled. Reads IA32_APIC_BASE (as irq_common) because it
 ; runs before smp chooses a LAPIC mode. Hardware adapter: host tests replace
 ; this body. Clobbers RAX, RCX, RDX.
+; Private exception-table operations. RCX is the exact MSR index; EDX:EAX
+; carries WRMSR's value. CF=0 success; CF=1/R10D=13 exact recovered #GP.
+; No failure synthesizes a value, permission or successful mitigation.
+cpu_hp_rdmsr_safe:
+    xor r10d,r10d
+.op:
+    rdmsr
+.done:
+    test r10d,r10d
+    jnz .fault
+    clc
+    ret
+.fault:
+    stc
+    ret
+cpu_hp_wrmsr_safe:
+    xor r10d,r10d
+.op:
+    wrmsr
+.done:
+    test r10d,r10d
+    jnz .fault
+    clc
+    ret
+.fault:
+    stc
+    ret
+
+
+
 idt_gp_fixup_cpu:
     mov  ecx, 0x1B                      ; IA32_APIC_BASE
     rdmsr

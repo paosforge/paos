@@ -1,8 +1,8 @@
 ;; MODULE gui/netmon_form
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
-;; EXPORTS netmon_form_declare, netmon_builtin_query, netmon_members_text, netmon_address_text, netmon_check_click_init, netmon_observe_widget
-;; IMPORTS gui/form_loader, svc/command, svc/command_udp, net/dns, net/netdev, dev/net/e1000e, boot/serial, core/lib/fmt, gui/widget, svc/command_netcheck, gui/window_mgmt, gui/chat_app, sec/session, boot/header, hv/nd_isolation
+;; EXPORTS netmon_form_declare, netmon_builtin_query, netmon_members_text, netmon_address_text, netmon_check_click_init, netmon_observe_widget, netmon_observe_full_widget
+;; IMPORTS gui/form_loader, svc/command, svc/command_udp, net/dns, net/netdev, dev/net/e1000e, boot/serial, core/lib/fmt, gui/widget, gui/widget_listview, svc/command_netcheck, gui/window_mgmt, gui/chat_app, sec/session, boot/header, hv/nd_isolation
 ;; CAPS
 ;; OWNER saga:pmod_first
 

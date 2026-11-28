@@ -1490,6 +1490,13 @@ cmd_verb_resinfo:
     push rdi
     push rsi
     call gres_out_reset
+    ; No linear surface is an honest absence, never a zero-sized mode.
+    cmp  qword [rel fb_base], 0
+    je   .no_display
+    cmp  dword [rel fb_width], 0
+    je   .no_display
+    cmp  dword [rel fb_height], 0
+    je   .no_display
     lea  rdi, [rel str_gres_ri]        ; " RESINFO native="
     call gres_out_str
     mov  edi, [rel res_native_w]
@@ -1523,6 +1530,11 @@ cmd_verb_resinfo:
     call gres_out_str
     mov  edi, [rel gop_mode_count]
     call gres_out_dec
+    jmp  .ready
+.no_display:
+    lea  rdi, [rel str_gres_no_display]
+    call gres_out_str
+.ready:
     mov  byte [rel gres_out_ready], 1
     pop  rsi
     pop  rdi
@@ -1542,6 +1554,12 @@ cmd_verb_resmodes:
     push rbx
     push r12
     call gres_out_reset
+    cmp qword [rel fb_base], 0
+    je .no_display
+    cmp dword [rel fb_width], 0
+    je .no_display
+    cmp dword [rel fb_height], 0
+    je .no_display
     lea  rdi, [rel str_gres_rm]        ; " RESMODES n="
     call gres_out_str
     mov  edi, [rel gop_mode_count]
@@ -1564,6 +1582,9 @@ cmd_verb_resmodes:
     call gres_out_wh
     inc  r12d
     jmp  .mloop
+.no_display:
+    lea rdi, [rel str_gres_modes_no_display]
+    call gres_out_str
 .done:
     mov  byte [rel gres_out_ready], 1
     pop  r12
@@ -2100,6 +2121,8 @@ str_gop_kat_nonce:  db "gop-qemu-kat", 0
 str_gop_kat_prefix: db " GOP nonce=gop-qemu-kat base=0x", 0
 str_gop_kat_pass: db "[PAOS64] L6 gui: GOP mode record registry/lean grammar KAT PASS [gop.mode.record.kat]", 13, 10, 0
 str_gop_kat_fail: db "[PAOS64] L6 gui: GOP mode record registry/lean grammar KAT FAIL", 13, 10, 0
+str_gres_no_display: db " RESINFO display=none report=no_display", 0
+str_gres_modes_no_display: db " RESMODES display=none report=no_display", 0
 str_gres_ri:    db " RESINFO native=", 0
 str_gres_act:   db " active=", 0
 str_gres_src:   db " src=", 0

@@ -18,8 +18,9 @@
 ; MSRs using its own true-control bank. No output before all reads complete.
 ; CPUID gates VMX MSRs; primary allowed-secondary gates the secondary MSR.
 ; MISC[5] is required for saved LMA and hardware ENTRY bit9 updates (SEC E3).
-; RDI mapped output72: five control MSRs, then CR0_FIXED0/FIXED1 and
-; CR4_FIXED0/FIXED1. Return1/0. Never capture one core on another's behalf.
+; RDI mapped output80: five control MSRs, then CR0_FIXED0/FIXED1 and
+; CR4_FIXED0/FIXED1, then full IA32_VMX_MISC. Return1/0.
+; Never capture one core on another's behalf.
 vst_caps_capture:
     cmp  qword [rel vca_ready], 0
     jne  vst_frozen_refuse
@@ -51,6 +52,9 @@ vst_caps_capture:
 .legacy:
     mov  ecx, 0x485
     rdmsr
+    shl  rdx, 32
+    or   rax, rdx
+    mov  [rsp + 72], rax              ; own-core MISC, sealed with capability bank
     bt   eax, 5
     jnc  .bad
     xor  ebx, ebx
@@ -72,7 +76,7 @@ vst_caps_capture:
     jb   .field
     mov  rdi, r12
     mov  rsi, rsp
-    mov  ecx, 9
+    mov  ecx, 10
     rep  movsq
     mov  eax, 1
     jmp  .out

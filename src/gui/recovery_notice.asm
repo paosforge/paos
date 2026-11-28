@@ -1,7 +1,7 @@
 ;; MODULE gui/recovery_notice
 ;; LAYER 6
 ;; PURPOSE Present the accepted public fallback explanation in an ordinary window.
-;; EXPORTS recovery_notice_init
+;; EXPORTS recovery_notice_init, recovery_notice_tree_text
 ;; IMPORTS svc/command_recovery_state, gui/form_loader, gui/widget, gui/window, gui/chat_app, gui/window_mgmt, gui/l10n_paint, sec/session, core/lib/str
 ;; OWNER saga:boot_recovery
 ;; CONTEXT: bsp_only
@@ -59,6 +59,61 @@ recovery_notice_init:
     mov  edi, [rel rn_slot]
     call wmx_draw_one
 .out:
+    ret
+
+; WINTREE's existing public text projection. Match the original notice's
+; exact label/window generation and placeholder, then copy the same trusted
+; localized text selected by its painter. No recovery/provider state changes.
+; EDI=widget id -> RAX=whole current text or 0 (ordinary stock text applies).
+recovery_notice_tree_text:
+    push rbx
+    push r12
+    sub rsp, 8
+    cmp byte [rel session_locked], SESSION_UNLOCKED
+    jne .missing
+    cmp edi, [rel wgt_count]
+    jae .missing
+    call wgt_slot_ptr
+    mov r12, rax
+    cmp rax, [rel rn_row]
+    jne .missing
+    cmp dword [rax + WGI_TYPE], WGT_TYPE_LABEL
+    jne .missing
+    test dword [rax + WGI_FLAGS], 1
+    jz .missing
+    mov ebx, [rax + WGI_WIN]
+    cmp ebx, [rel rn_slot]
+    jne .missing
+    cmp ebx, WM_MAX
+    jae .missing
+    lea rdx, [rel wm_state]
+    cmp dword [rdx + rbx*4], WM_VISIBLE
+    jne .missing
+    lea rdx, [rel wm_gen]
+    mov eax, [rdx + rbx*4]
+    cmp eax, [rel rn_generation]
+    jne .missing
+    lea rdi, [r12 + WGI_VAL]
+    lea rsi, [rel rn_placeholder]
+    call strcmp
+    test eax, eax
+    jnz .missing
+    mov edi, [rel rn_message_id]
+    mov rsi, [rel rn_english]
+    lea r8, [rel rn_tree_text]
+    mov r9d, 1024
+    mov r10d, [r12 + WGI_W]
+    shr r10d, 3
+    mov r11d, [r12 + WGI_H]
+    shr r11d, 4
+    call l10n_wrap_copy
+    jmp .out
+.missing:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r12
+    pop rbx
     ret
 
 ; Stock escaped label callback. Bind the exact row AND the WM generation;
@@ -136,6 +191,7 @@ rn_previous_paint: dq 0
 rn_slot: dd -1
 rn_generation: dd 0
 rn_message_id: dd 0
+rn_tree_text: times 1024 db 0
 
 align 4
 rn_message_ids:

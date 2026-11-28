@@ -1,6 +1,6 @@
 ;; MODULE sec/cpu_boundary_selector
 ;; LAYER 2
-;; EXPORTS cpu_boundary_policy_select, cpu_boundary_policy_select_amd, cpu_boundary_amd_scope, cpu_boundary_hp_scope, cpu_boundary_amd_srso_scope
+;; EXPORTS cpu_boundary_policy_select, cpu_boundary_policy_select_amd, cpu_boundary_amd_scope, cpu_boundary_hp_scope, cpu_boundary_amd_srso_scope, cpu_boundary_amd_tsa_patch_scope
 ;; IMPORTS sec/cpu_security
 ;; CAPS
 ;; OWNER saga:security
@@ -676,6 +676,39 @@ cpu_boundary_amd_scope_common:
     ret
 .unknown:
     mov  eax, 4
+    ret
+
+; AMD TSA rev3 section6: family19h does not enumerate VERW_CLEAR even after
+; patching. Exact 19h/75h/2 loaded patch branch, appendix minimum A705208.
+; This is ONLY updated memory-VERW clearing proof, not SRSO/SSBD/custody or
+; execution. Preserve every register except RAX/flags for full-plan callers.
+cpu_boundary_amd_tsa_patch_scope:
+    cmp dword [rdi+CSS_VENDOR],2
+    jne .unknown
+    cmp dword [rdi+CSS_HV],0
+    jne .unknown
+    cmp dword [rdi+CSS_MAX],1
+    jb .unknown
+    bt dword [rdi+CSS_EDX1],5
+    jnc .unknown
+    cmp dword [rdi+CSS_EXTMAX],0x80000008
+    jb .unknown
+    cmp dword [rdi+CSS_REV_VALID],1
+    jne .unknown
+    cmp dword [rdi+CSS_REV+4],0
+    jne .unknown
+    cmp dword [rdi+CSS_SIG],0x00a70f52
+    jne .unknown
+    mov eax,[rdi+CSS_REV]
+    and eax,0xffffff00
+    cmp eax,0x0a705200
+    jne .unknown
+    cmp dword [rdi+CSS_REV],0x0a705208
+    jb .unknown
+    xor eax,eax
+    ret
+.unknown:
+    mov eax,4
     ret
 
 ; v3 exact HP legacy variant. Pure predicate over unextended native CSS112.

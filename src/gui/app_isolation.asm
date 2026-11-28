@@ -1,8 +1,8 @@
 ;; MODULE gui/app_isolation
 ;; LAYER 6
-;; PURPOSE Local deny-only signed APP VM admission and frozen OWNER observation.
+;; PURPOSE Local or authenticated public deny-only signed APP admission and frozen OWNER observation.
 ;; EXPORTS app_isolation_declare, app_isolation_tick, udp_app_isolation_take
-;; IMPORTS hv/app_vm, hv/app_vm_memory, gui/app_launch_flow, svc/app_script, svc/command, svc/command_udp, sec/session, fs/vfs, core/heap, core/time, core/smp, core/lib/str
+;; IMPORTS hv/app_vm, hv/app_vm_memory, gui/app_launch_flow, svc/app_script, svc/command, svc/command_auth, svc/command_udp, sec/session, fs/vfs, core/heap, core/time, core/smp, core/lib/str
 ;; OWNER saga:app_isolation
 ;; CONTEXT: bsp_only
 ; APPISO <16 lowercase hex nonce> /selected/signed/script queues ONE local OWNER
@@ -16,6 +16,20 @@ AIP_MAX equ 65536
 app_isolation_declare:
     lea rdi,[rel aip_verb]
     lea rsi,[rel cmd_verb_appiso]
+    mov rdx,CMD_AUTH_CAP_EXTENSION
+    mov ecx,ARGT_TEXT
+    xor r8d,r8d
+    mov r9d,1
+    call command_register_verb
+    lea rdi,[rel aid_verb]
+    lea rsi,[rel cmd_verb_appisodeny]
+    mov rdx,CMD_AUTH_CAP_EXTENSION
+    mov ecx,ARGT_TEXT
+    xor r8d,r8d
+    mov r9d,1
+    call command_register_verb
+    lea rdi,[rel aid_obsverb]
+    lea rsi,[rel cmd_verb_appisodenyobs]
     mov rdx,CMD_AUTH_CAP_EXTENSION
     mov ecx,ARGT_TEXT
     xor r8d,r8d
@@ -138,6 +152,118 @@ cmd_verb_appiso:
     inc ecx
     cld
     rep movsb
+    mov byte [rel aip_kind],0
+    mov byte [rel aip_ready],0
+    mov byte [rel aip_pending],1
+    mov qword [r13+RSP_CODE],CMDE_OK
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+
+; Only the existing consumed OWNER AUTH2 UDP frame. LAB1 has no production
+; sequence; SSH, injected/console, unconsumed and another verb never qualify.
+; R12 exact current request, RDI exact command name.
+aid_owner:
+    cmp qword [r12+REQ_SOURCE],CMD_SOURCE_UDP
+    jne .bad
+    cmp qword [r12+REQ_PRINCIPAL],PRIN_OWNER
+    jne .bad
+    call command_auth_owner_consumed_for
+    cmp eax,1
+    jne .bad
+    mov rax,[rel command_auth_remote_ticket]
+    cmp qword [rax+AUTH_T_SEQ],0
+    je .bad
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+
+cmd_verb_appisodeny:
+    call cmd_handler_prologue
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    mov qword [r13+RSP_CODE],CMDE_AUTHDENY
+    mov qword [r13+RSP_VAL],0
+    cmp byte [rel cmd_in_dispatch],1
+    jne .out
+    lea rdi,[rel aid_verb]
+    call aid_owner
+    cmp eax,1
+    jne .out
+    call smp_current_logical
+    test eax,eax
+    jnz .out
+    cmp byte [rel aip_pending],0
+    jne .out
+    cmp qword [rel aip_sequence],0
+    jne .out
+    mov rbx,[r12+REQ_ARG]
+    test rbx,rbx
+    jz .out
+    mov rsi,rbx
+    call aip_nonce_valid
+    cmp eax,1
+    jne .out
+    ; A spent attempt stays frozen for the whole boot, even for a new nonce.
+    cmp byte [rbx+17],'/'
+    jne .out
+    xor ecx,ecx
+.length:
+    mov al,[rbx+rcx+17]
+    test al,al
+    jz .length_ok
+    cmp ecx,255
+    jae .out
+    cmp al,33
+    jb .out
+    cmp al,126
+    ja .out
+    inc ecx
+    jmp .length
+.length_ok:
+    cmp ecx,2
+    jb .out
+    mov [rel aip_length],ecx
+    lea rdi,[rbx+17]
+    lea rsi,[rel aid_public_path]
+    call strcmp
+    test eax,eax
+    jnz .out
+    cmp dword [rel vfs_disk_handle],-1
+    je .out
+    cmp qword [rel tsc_khz],0
+    je .out
+    call time_monotonic_now_us
+    test rax,rax
+    jz .out
+    add rax,30000000
+    jc .out
+    mov [rel aip_deadline],rax
+    mov rax,[rel command_auth_remote_ticket]
+    mov rdx,[rax+AUTH_T_SEQ]
+    mov [rel aip_epoch],rdx         ; remote proof freshness, never local epoch
+    mov qword [rel aip_key],0
+    mov eax,[rel vfs_disk_handle]
+    mov [rel aip_mount],eax
+    mov rax,[rbx]
+    mov [rel aip_nonce],rax
+    mov rax,[rbx+8]
+    mov [rel aip_nonce+8],rax
+    lea rsi,[rbx+17]
+    lea rdi,[rel aip_path]
+    mov ecx,[rel aip_length]
+    inc ecx
+    cld
+    rep movsb
+    mov byte [rel aip_kind],1
     mov byte [rel aip_ready],0
     mov byte [rel aip_pending],1
     mov qword [r13+RSP_CODE],CMDE_OK
@@ -148,6 +274,8 @@ cmd_verb_appiso:
     ret
 
 aip_current:
+    cmp byte [rel aip_kind],1
+    je .public_mount
     call session_shell_local_authority
     cmp rax,PRIN_OWNER
     jne .bad
@@ -156,6 +284,7 @@ aip_current:
     mov rax,[rel session_key_handle]
     cmp rax,[rel aip_key]
     jne .bad
+ .public_mount:
     mov eax,[rel vfs_disk_handle]
     cmp eax,[rel aip_mount]
     jne .bad
@@ -263,14 +392,26 @@ app_isolation_tick:
     jne .done
     mov rdi,[rel aip_bytes]
     mov rsi,[rel aip_result+5*8]
-    call app_script_stage            ; real strict RSA/trust + private snapshot
+    cmp byte [rel aip_kind],1
+    je .public_stage
+    call app_script_stage            ; original local strict RSA/session stage
+    jmp .staged
+.public_stage:
+    call app_script_stage_refusal    ; trusted public negative class, no session
+.staged:
     test rax,rax
     jz .done
     mov [rel aip_result+6*8],rax
     mov rdi,rax
     lea rsi,[rel aip_descriptor]
     mov edx,384
+    cmp byte [rel aip_kind],1
+    je .public_descriptor
     call app_script_descriptor
+    jmp .described
+.public_descriptor:
+    call app_script_refusal_descriptor
+.described:
     cmp eax,1
     jne .retire
     lea rsi,[rel aip_descriptor+32]
@@ -384,12 +525,77 @@ cmd_verb_appisoobs:
     pop rbx
     ret
 
+cmd_verb_appisodenyobs:
+    call cmd_handler_prologue
+    push rbx
+    push r12
+    push r13
+    mov r12,rdi
+    mov r13,rsi
+    mov qword [r13+RSP_CODE],CMDE_AUTHDENY
+    mov qword [r13+RSP_VAL],0
+    cmp byte [rel cmd_in_dispatch],1
+    jne .out
+    lea rdi,[rel aid_obsverb]
+    call aid_owner
+    cmp eax,1
+    jne .out
+    cmp byte [rel aip_kind],1
+    jne .out
+    cmp byte [rel aip_ready],1
+    jne .out
+    mov rbx,[r12+REQ_ARG]
+    test rbx,rbx
+    jz .out
+    mov rsi,rbx
+    call aip_nonce_valid
+    cmp eax,1
+    jne .out
+    mov rax,[rbx]
+    cmp rax,[rel aip_nonce]
+    jne .out
+    mov rax,[rbx+8]
+    cmp rax,[rel aip_nonce+8]
+    jne .out
+    movzx eax,byte [rbx+17]
+    sub eax,'0'
+    cmp eax,9
+    ja .out
+    cmp byte [rbx+18],0
+    je .index
+    imul eax,10
+    movzx edx,byte [rbx+18]
+    sub edx,'0'
+    cmp edx,9
+    ja .out
+    add eax,edx
+    cmp byte [rbx+19],0
+    jne .out
+.index:
+    cmp eax,AIP_WORDS
+    jae .out
+    lea rdx,[rel aip_result]
+    mov rax,[rdx+rax*8]
+    mov [r13+RSP_VAL],rax
+    mov qword [r13+RSP_CODE],CMDE_OK
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 udp_app_isolation_take:
     lea rdi,[rel udp_line]
     lea rsi,[rel aip_obsverb]
     call strcmp
     test eax,eax
+    jz .selected
+    lea rdi,[rel udp_line]
+    lea rsi,[rel aid_obsverb]
+    call strcmp
+    test eax,eax
     jnz .no
+.selected:
     cmp qword [rel udp_rsp+RSP_CODE],CMDE_OK
     jne .no
     lea rdi,[rel aip_value]
@@ -403,6 +609,9 @@ udp_app_isolation_take:
     xor eax,eax
     ret
 
+aid_verb: db 'APPISODENY',0
+aid_obsverb: db 'APPISODENYOBS',0
+aid_public_path: db '/EFI/PaOS/SDK/UPDATER.pax',0
 aip_verb: db 'APPISO',0
 aip_obsverb: db 'APPISOOBS',0
 aip_value: db ' AISO=',0
@@ -416,6 +625,7 @@ aip_key: dq 0
 aip_deadline: dq 0
 aip_length: dd 0
 aip_mount: dd -1
+aip_kind: db 0
 aip_pending: db 0
 aip_ready: db 0
 %endmacro

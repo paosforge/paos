@@ -1,6 +1,6 @@
 ;; MODULE hv/guestpower
 ;; LAYER 5
-;; EXPORTS guestpower_selected, guestpower_live, guestpower_mapped, guestpower_device_reset, guestpower_state_zero, guestpower_start, guestpower_mmio_write, guestpower_pump, guestpower_irq, guestpower_hlt_exit, guestpower_retired, nd_power_request, nd_power_state, nd_power_clean, nd_power_clean_generation, nd_power_clean_ms
+;; EXPORTS guestpower_irq_level, guestpower_selected, guestpower_live, guestpower_mapped, guestpower_device_reset, guestpower_state_zero, guestpower_start, guestpower_mmio_write, guestpower_pump, guestpower_irq, guestpower_hlt_exit, guestpower_retired, nd_power_request, nd_power_state, nd_power_clean, nd_power_clean_generation, nd_power_clean_ms
 ;; IMPORTS hv/driver_domain, hv/vmx, hv/vm_profile, hv/hv_ops, boot/header
 ;; CAPS
 ;; OWNER rc-vm-claude
@@ -492,20 +492,17 @@ guestpower_mmio_write:
     ret
 
 ; RDI=full64 GPA, RSI=full64 length -> RAX=HVA or zero. Clobbers RAX,RDX.
+; The shared split-RAM translator: NIC/Wi-Fi domains may exceed 3 GiB (vm_profile),
+; so the 3-4 GiB hole is refused and RAM at 4 GiB is found where it is stored.
 gpw_range:
     test rsi, rsi
     jz   .bad
-    mov  rax, rdi
-    add  rax, rsi
-    jc   .bad
-    cmp  rax, [rel hv_linux_ram_bytes]
-    ja   .bad
-    mov  rax, [rel hv_linux_ram]
-    add  rax, rdi
-    jc   .bad
-    mov  rdx, rax
-    add  rdx, rsi
-    jc   .bad
+    mov  rax, rsi
+    shr  rax, 32
+    jnz  .bad
+    push rcx
+    call hv_linux_gpa2hva
+    pop  rcx
     ret
 .bad:
     xor  eax, eax
@@ -1162,6 +1159,34 @@ guestpower_pump:
     ret
 
 ; EAX=nonzero only when IRQ5 was injected for this device.
+; Actual private power-port level, independent of the old injected latch.
+; EAX0/1 level, 2 malformed or stale allocated native source. No consumption.
+; Caller still owes original driver-domain custody/time/serialized IF0.
+guestpower_irq_level:
+    sub rsp,8
+    cmp byte [rel gpw_irq_pend],1
+    ja .bad
+    cmp qword [rel gpw_page],0
+    je .absent
+    call gpw_current
+    test eax,eax
+    jz .bad
+    cmp dword [rel gpw_status],15
+    jne .none
+    movzx eax,byte [rel gpw_irq_pend]
+    jmp .out
+.absent:
+    cmp byte [rel gpw_irq_pend],0
+    jne .bad
+.none:
+    xor eax,eax
+    jmp .out
+.bad:
+    mov eax,2
+.out:
+    add rsp,8
+    ret
+
 guestpower_irq:
     cmp  qword [rel gpw_page], 0
     je   .none

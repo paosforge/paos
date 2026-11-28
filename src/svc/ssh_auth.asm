@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE svc/ssh_auth
 ;; LAYER 5
 ;; EXPORTS cmd_verb_sshprofilefault, cmd_verb_sshkhreplace, cmd_verb_sshkhtrust, cmd_verb_authpwkey, ssh_userauth_packet, ssh_keystore_init, ssh_keystore_find, ssh_keystore_commit_stage, ssh_auth_command_caps, ssh_auth_selftest, ssh_auth_audit_exec, ssh_key_fingerprint, ssh_txt_reset, ssh_txt_put_str, ssh_txt_put_dec, ssh_txt_put_hex16, ssh_txt_put_bytes, cmd_verb_sshkeyadd, cmd_verb_sshkeydel, cmd_verb_sshkhclear, cmd_verb_sshkeylist, cmd_verb_sshstat, ssh_auth_ok_count, ssh_auth_fail_count, ssh_exec_count, ssh_exec_refused, cmd_verb_sshrecord, ssh_keys_nvram_writes, cmd_verb_sshcliprofile
@@ -433,7 +434,9 @@ ssh_keystore_init:
     sub  rsp, 48
     lea  rbx, [rel ssh_keys_stage]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 109, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; EFI_RUNTIME_SERVICES.GetVariable
+    RUNTIME_PROGRESS 109, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .validate
@@ -682,7 +685,9 @@ ssh_keystore_commit_stage:
     sub  rsp, 48
     lea  rbx, [rel ssh_keys_stage]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 110, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; EFI_RUNTIME_SERVICES.SetVariable
+    RUNTIME_PROGRESS 110, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad
@@ -696,7 +701,9 @@ ssh_keystore_commit_stage:
     sub  rsp, 48
     lea  rbx, [rel ssh_keys_verify]
     mov  [rsp + 32], rbx
+    RUNTIME_PROGRESS 111, 3 ; EFI before; scalar site only
     call [r12 + 0x48]                   ; exact readback
+    RUNTIME_PROGRESS 111, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad

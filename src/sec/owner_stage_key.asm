@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/owner_stage_key
 ;; LAYER 5
 ;; EXPORTS owner_stage_key_preebs, owner_stage_key_hkdf, owner_stage_key_discard, osk_state, osk_flags
@@ -110,7 +111,9 @@ owner_stage_key_preebs:
     lea  r9, [rel osk_io_size]
     lea  rax, [rel osk_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 123, 3 ; EFI before; scalar site only
     call [r12 + OSK_RT_GETVAR]
+    RUNTIME_PROGRESS 123, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .found
     mov  rdx, OSK_EFI_NOT_FOUND
@@ -171,7 +174,9 @@ owner_stage_key_preebs:
     lea  r9, [rel osk_io_size]
     lea  rax, [rel osk_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 124, 3 ; EFI before; scalar site only
     call [r12 + OSK_RT_GETVAR]
+    RUNTIME_PROGRESS 124, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .failed
     cmp  dword [rel osk_io_attrs], OSK_ATTRS
@@ -514,7 +519,9 @@ osk_write:
     mov  r9d, OSK_SIZE
     lea  rax, [rel osk_blob]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 58, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 58, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     xor  eax, eax
@@ -550,7 +557,9 @@ osk_delete:
     xor  r8d, r8d
     xor  r9d, r9d
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 59, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 59, 2 ; EFI after; original status preserved
     test rax, rax
     jz   .ok
     mov  rdx, OSK_EFI_NOT_FOUND

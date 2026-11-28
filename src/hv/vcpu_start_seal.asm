@@ -226,10 +226,10 @@ vst_seal:
     jb   .page
     lea  rax, [rel vcs_bsp_caps]
     mov  [r14], rax
-    mov  qword [r14 + 8], 72
+    mov  qword [r14 + 8], 80
     lea  rax, [rel vcs_ap_caps]
     mov  [r14 + 48], rax
-    mov  qword [r14 + 56], 72
+    mov  qword [r14 + 56], 80
     add  r14, 96
     lea  rax, [rel vcg_idtr_bsp]
     mov  [r14], rax

@@ -1,54 +1,17 @@
 ;; MODULE gui/session_restore
 ;; LAYER 6
 ;; EXPORTS sess_recovery_console_title, session_ram_checkpoint_build, session_ram_checkpoint_export, session_ram_checkpoint_install, session_declare, session_restore, session_clear_fresh_windows, session_persist_selftest
-;; IMPORTS gui/console_app, boot/serial, fs/blockdev, fs/storage_access, dev/blk/ahci, gui/chat_app, gui/window_mgmt, sec/principal, sec/session, svc/command
+;; IMPORTS fs/data_config_authority, fs/data_config_provider, gui/console_app, boot/serial, fs/blockdev, fs/storage_access, dev/blk/ahci, gui/chat_app, gui/window_mgmt, sec/principal, sec/session, svc/command
 ;; CAPS
 ;; OWNER saga:gui
-; ============================================================================
-; gui/session_restore.asm — C-1105 desktop_session_restore: Win11-style session
-; persistence. The desktop REMEMBERS the last-opened user windows (title, x, y,
-; w, h, state, z-order) in a compact manifest on the persistent block device, and
-; RESTORES them after a reboot. Built on the C17 wm_* window TABLE (chat_app) + the
-; 1064 WM verbs + the PROVEN 1107 cross-reboot persist path (raw-sector write to a
-; reserved GPT-gap scratch LBA, temp-then-swap safe-write).
-;
-; WHY A RAW-SECTOR MANIFEST (ports 1107, not fat32_writefile): the 1107 hotpatch-
-; persist already proves a bare-metal cross-reboot write->readback->replay using
-; blk_write to a GPT-gap scratch sector (0x700/0x708). A session manifest is the same
-; shape (a small fixed record read back at boot), so we reuse that proven seam UNCHANGED.
-;
-; WHICH DISK — ahci0 (Samsung 870), NOT nvme0: the two GPT-gap scratch LBAs 0x700/0x708
-; are the ONLY sectors empirically proven reliably WRITABLE on this box's disks (the
-; 1027b/1028 allowlist; the Intel nvme errors writes to un-preconditioned gap sectors
-; like 0x710 — measured 0/15, while 0x700/0x708 are 24/24). hotpatch-persist owns
-; nvme0's 0x700/0x708, so session takes the SAME two verified LBAs on the OTHER physical
-; disk — ahci0 (the Samsung 870, which carries recovery Ubuntu; writes confined to its
-; own verified GPT gap). Separate disk => zero collision with hotpatch. ahci0 writes to
-; 0x700/0x708 measured 12/12 reliable on bare metal.
-;
-; SAFE-WRITE (temp-then-swap, the 1107 / 9374c2 defense): the new manifest is written
-; to the TMP sector, read back, and required byte-equal BEFORE it is committed to the
-; PRIMARY sector. A torn/failed write leaves the last-good PRIMARY manifest intact —
-; a reboot mid-write can at worst drop the newest change, never destroy the session
-; and never touch the bootable keep (only the two gap sectors are ever written).
-;
-; SELF-VALIDATING MANIFEST: magic "SESSMAN1" + present flag + window count + a byte
-; checksum over the entries. Boot re-verifies magic+count+checksum before restoring —
-; a torn write fails validation and the desktop starts empty (marker manifest.absent),
-; never a crash or half-restore.
-;
-; THE un-fakeable grade is bare-metal (probe_desktop_session_restore.sh): open a
-; window whose TITLE carries a RANDOM NONCE at RANDOM geometry, SESSSAVE, REBOOT (the
-; uptime resets), and the restored WINLIST must contain the SAME nonce-titled window
-; at the SAME x/y — a latch cannot know the nonce or geometry across a reboot; only
-; real persistence can. session_persist_selftest gives the QEMU BUILD gate on the
-; write+readback+re-parse code paths (throwaway nvme namespace); on the real disk the
-; write is deferred to SESSSAVE + the supervised boot restore (same discipline as 1107).
-;
-; Verbs (registered through the ONE 1077 registry): WINOPEN (key=value: app title= x=
-; y= w= h=), WINLIST (title+geometry per window — the probe's restore grade), WINCLOSE
-; <title> (close by title), SESSSAVE (explicit flush), SESSINFO (n=<count> saved=<flag>).
-; ============================================================================
+; Desktop session records use the sole sealed PaOS DATA partition provider.
+; No runtime disk-name selection or raw GPT-gap writes. The original 344-byte
+; manifest, owner binding and validation remain byte-for-byte unchanged. Fixed
+; SESSION.BIN / SESSTMP.BIN publish through the existing owned FAT journal;
+; TMP is reopened byte-equal before PRIMARY publication. Each provider effect
+; repeats sealed volume ownership and the save's original principal/epoch.
+; The legacy raw-sector selftest below is ONLY disposable non-GPT QEMU scratch,
+; with the original storage-access gate. It never selects runtime persistence.
 
 ; --- manifest sector layout (single 512B sector) ---------------------------
 SESS_OFF_MAGIC   equ 0        ; 8 bytes  "SESSMAN1"
@@ -73,34 +36,164 @@ SESS_OWNED_SIZE  equ SESS_OFF_ENTRIES + SESS_MAXWIN * SESS_ENTRY ; bytes 0..343
 ; difference makes TIMES negative and fails the actual product assembly.
 times -((SESS_OWNED_SIZE - DCB_RECORD_OFF) * (SESS_OWNED_SIZE - DCB_RECORD_OFF)) db 0
 
-SESS_LBA_PRIMARY equ PERSIST_GAP_LBA_PRIMARY ; committed manifest  (ahci0 GPT-gap, 1028-verified writable)
-SESS_LBA_TMP     equ PERSIST_GAP_LBA_TMP     ; temp-then-swap slot  (ahci0 GPT-gap, 1028-verified writable)
-SESS_PERSIST_RETRY equ 6      ; bounded retries: a cold ahci port errors the first op, warms on retry
+SESS_LBA_PRIMARY equ PERSIST_GAP_LBA_PRIMARY ; internal committed-slot selector; NOT a runtime LBA
+SESS_LBA_TMP     equ PERSIST_GAP_LBA_TMP     ; internal temporary-slot selector; NOT a runtime LBA
+SESS_PERSIST_RETRY equ 6      ; retained bounded readback attempts (writes are never retried)
 
 ; ---------------------------------------------------------------------------
 ; low-level helpers
 ; ---------------------------------------------------------------------------
 
-; sess_dev -> RAX = persistent block dev* ("ahci0" = the Samsung 870) or 0. Binds the
-;   REAL disk BY NAME (blk_select would pick the volatile RAMBLK; nvme0's gap sectors
-;   are hotpatch's). clobbers RAX,RCX,RDX,R8,R9.
-sess_dev:
+; Runtime slot lookup: the old numeric selectors name fixed DATA files, never
+; an absolute sector. Reject every other selector without any storage effect.
+sess_data_name:
+    lea rax,[rel str_sess_data_primary]
+    cmp rdi,SESS_LBA_PRIMARY
+    je .out
+    lea rax,[rel str_sess_data_tmp]
+    cmp rdi,SESS_LBA_TMP
+    je .out
+    xor eax,eax
+.out:
+    ret
+
+; Capture a single immutable provider token and execution identity for TMP and
+; PRIMARY. No filesystem sector range is treated as application-owned raw data.
+sess_storage_gate:
+    push r12
+    mov byte [rel sess_data_active],0
+    cmp rdi,SESS_LBA_PRIMARY
+    jne .no
+    cmp rsi,SESS_LBA_TMP-SESS_LBA_PRIMARY+1
+    jne .no
+    call principal_execution_snapshot
+    cmp eax,PRIN_OWNER
+    je .identity
+%if PAOS_PUBLICITY_LAB_PROFILE
+    cmp eax,PRIN_SYSTEM
+    je .identity
+%endif
+    jmp .no
+.identity:
+    cmp eax,[rel sess_manifest+SESS_OFF_PRINCIPAL]
+    jne .no
+    mov [rel sess_data_pid],rax
+    mov [rel sess_data_epoch],rdx
+    lea rdi,[rel sess_data_token]
+    call data_config_acquire_provisioned
+    test rax,rax
+    jnz .no
+    mov byte [rel sess_data_active],1
+    call sess_data_write_current
+    jmp .out
+.no:
+    mov rax,-1
+.out:
+    pop r12
+    ret
+
+; Fixed synchronous checker repeated by DATA before EVERY effect. The existing
+; manifest builder's owner/profile policy is retained, plus exact save epoch.
+sess_data_write_current:
+    cmp byte [rel sess_data_active],1
+    jne .no
+    sub rsp,8
+    call principal_execution_snapshot
+    add rsp,8
+    cmp rax,[rel sess_data_pid]
+    jne .no
+    cmp rdx,[rel sess_data_epoch]
+    jne .no
+    cmp eax,[rel sess_manifest+SESS_OFF_PRINCIPAL]
+    jne .no
+    xor eax,eax
+    ret
+.no:
+    mov rax,-1
+    ret
+
+sess_write:                         ; fixed slot, original 344-byte manifest
+    push rbx
+    push r12
+    mov rbx,rsi
+    call sess_data_name
+    test rax,rax
+    jz .no
+    mov r12,rax
+    call sess_data_write_current
+    test rax,rax
+    jnz .no
+    lea rdi,[rel sess_data_token]
+    mov rsi,r12
+    mov rdx,rbx
+    mov ecx,SESS_OWNED_SIZE
+    lea r11,[rel sess_data_write_current]
+    call data_config_write_session_guarded
+    jmp .out
+.no:
+    mov rax,-1
+.out:
+    pop r12
+    pop rbx
+    ret
+
+sess_read:                          ; exact 344-byte record, zero unused tail
+    push rbx
+    push r12
+    mov rbx,rsi
+    call sess_data_name
+    test rax,rax
+    jz .no
+    mov r12,rax
+    cmp byte [rel sess_data_active],1
+    je .bound
+    lea rdi,[rel sess_data_token]
+    call data_config_acquire_provisioned
+    test rax,rax
+    jnz .no
+.bound:
+    mov rdi,rbx
+    xor eax,eax
+    mov ecx,SESS_SECTOR
+    cld
+    rep stosb
+    lea rdi,[rel sess_data_token]
+    mov rsi,r12
+    mov rdx,rbx
+    mov ecx,SESS_OWNED_SIZE
+    call data_config_read
+    cmp rax,SESS_OWNED_SIZE
+    jne .no
+    xor eax,eax
+    jmp .out
+.no:
+    mov rax,-1
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; TEST ONLY: original raw helpers, never called by runtime save/restore.
+; sess_test_dev -> RAX = named AHCI selftest backend or 0. The selftest
+; checks its QEMU model and unchanged storage gate before any write.
+; This helper is never used for runtime persistence.
+sess_test_dev:
     lea  rdi, [rel str_sess_disk]
     mov  esi, 5
     call blk_find
     ret
 
-; sess_storage_gate(RDI=first lba, RSI=count) -> RAX 0 permitted / -1 refused.
+; sess_test_storage_gate(RDI=first lba, RSI=count) -> RAX 0 permitted / -1 refused.
 ; Session save is an IMPLICIT (background/automatic) write: it may only touch
 ; storage PaOS provably owns (or QEMU test scratch). A raw GPT-gap write on a
 ; real disk is SENSITIVE (PETER 21:25) and is refused fail-closed — never
 ; redirected elsewhere. ROB-03: on the Dell/Lenovo ahci0 is the Windows disk.
-sess_storage_gate:
+sess_test_storage_gate:
     push r12
     push r13
     mov  r12, rdi
     mov  r13, rsi
-    call sess_dev
+    call sess_test_dev
     test rax, rax
     jz   .no
     mov  rdi, rax
@@ -117,16 +210,16 @@ sess_storage_gate:
     pop  r12
     ret
 
-; sess_write(RDI=lba, RSI=buf) -> RAX 0 ok / -1 err. The session owns only
+; sess_test_write(RDI=lba, RSI=buf) -> RAX 0 ok / -1 err. The session owns only
 ; bytes 0..343; preserve contract-1054's authenticated tail at 344..511.
-sess_write:
+sess_test_write:
     push rbx
     push r12
     push r13
     mov  r12, rdi
     mov  rbx, rsi
     call persist_gap_lock_acquire
-    call sess_dev
+    call sess_test_dev
     test rax, rax
     jz   .err_locked
     mov  r13, rax
@@ -166,15 +259,15 @@ sess_write:
     pop  rbx
     ret
 
-; sess_read(RDI=lba, RSI=buf) -> RAX 0 ok / -1 err (1 sector).
-sess_read:
+; sess_test_read(RDI=lba, RSI=buf) -> RAX 0 ok / -1 err (1 sector).
+sess_test_read:
     push rbx
     push r12
     push r13
     mov  r12, rdi
     mov  rbx, rsi
     call persist_gap_lock_acquire
-    call sess_dev
+    call sess_test_dev
     test rax, rax
     jz   .err_locked
     mov  rdi, rax
@@ -433,21 +526,13 @@ session_persist:
     test rax, rax
     jnz  .identity_refused
     mov  r13d, [rel sess_manifest + SESS_OFF_COUNT]
-    ; --- temp-then-swap: TMP write -> readback byte-equal -> PRIMARY commit ---
-    ;   RETRIED: a COLD ahci port (no recent op to settle it — the SESSSAVE/WINCLOSE
-    ;   path, vs WINOPEN which draws first) errors the first op; the ops themselves warm
-    ;   the port so a retry succeeds (BLK verbs never see this — each is a separate cmd
-    ;   with a network round-trip between). Bounded; content-safe (idempotent same-LBA
-    ;   writes, PRIMARY only committed after a verified TMP round-trip).
-    ; storage-access gate (ROB-03): refuse before any sector is touched. The built
-    ;   manifest stays in sess_manifest so the lock path can keep its RAM checkpoint.
+    ; TMP publish -> reopen byte-equal -> PRIMARY atomic publish. The provider
+    ; performs owned/epoch checks per effect. Uncertain IO is never retried.
     mov  rdi, SESS_LBA_PRIMARY
     mov  esi, SESS_LBA_TMP - SESS_LBA_PRIMARY + 1
     call sess_storage_gate
     test rax, rax
     jnz  .storage_refused
-    mov  r14d, SESS_PERSIST_RETRY
-.attempt:
     mov  rdi, SESS_LBA_TMP
     lea  rsi, [rel sess_manifest]
     call sess_write
@@ -474,8 +559,6 @@ session_persist:
     xor  eax, eax
     jmp  .out
 .retry:
-    dec  r14d
-    jnz  .attempt
     mov  rax, -1
     jmp  .out
 .identity_refused:
@@ -484,6 +567,7 @@ session_persist:
 .storage_refused:
     mov  rax, -2                        ; storage access not permitted (fail-closed, nothing written)
 .out:
+    mov byte [rel sess_data_active],0
     pop  r15
     pop  r14
     pop  r13
@@ -1172,7 +1256,7 @@ session_persist_selftest:
     push r13
     push r14
     push r15
-    call sess_dev
+    call sess_test_dev
     test rax, rax
     jz   .skip                          ; no persistent backend
     call ahci_model_is_qemu
@@ -1230,7 +1314,7 @@ session_persist_selftest:
     ;     skip (honest marker) when it carries the "EFI PART" signature. ---
     mov  rdi, [rel ahci_lba_max]
     lea  rsi, [rel sess_scratch]
-    call sess_read
+    call sess_test_read
     test rax, rax
     jnz  .gpt_checked                   ; unreadable tail: fall through to the old path
     mov  rax, 0x5452415020494645        ; "EFI PART"
@@ -1239,18 +1323,18 @@ session_persist_selftest:
 .gpt_checked:
     mov  rdi, r15
     mov  esi, 1
-    call sess_storage_gate              ; implicit self-test write: QEMU test scratch only
+    call sess_test_storage_gate              ; implicit self-test write: QEMU test scratch only
     test rax, rax
     jnz  .storage_skip
     ; --- WRITE -> READBACK -> byte-equal (persist) ---
     mov  rdi, r15
     lea  rsi, [rel sess_manifest]
-    call sess_write
+    call sess_test_write
     test rax, rax
     jnz  .done
     mov  rdi, r15
     lea  rsi, [rel sess_scratch]
-    call sess_read
+    call sess_test_read
     test rax, rax
     jnz  .done
     lea  rdi, [rel sess_manifest]
@@ -1986,7 +2070,7 @@ session_declare:
 ; Writable state: deferred to the page-isolated WDATA region (core/abi/wdata.inc).
 %macro WDATA_gui_session_restore_0 0
 str_sess_magic:     db "SESSMAN1"                    ; 8 bytes, no terminator
-str_sess_disk:      db "ahci0", 0                    ; Samsung 870 — separate disk from hotpatch's nvme0
+str_sess_disk:      db "ahci0", 0                    ; legacy QEMU selftest backend only
 str_sess_selftitle: db "SESSKAT", 0                  ; 8 bytes incl NUL (qword-loadable)
 str_session_kat_title: db "SSKAT3375",0
 
@@ -2087,3 +2171,18 @@ str_sess_recovery_console: db "PaOS_Console", 0
 str_sess_recovery_console_old: db "PaOS Console", 0
 %endmacro
 WDATA_DEFER WDATA_gui_session_restore_2
+
+%macro WDATA_gui_session_restore_data_names 0
+str_sess_data_primary: db "SESSION BIN"
+str_sess_data_tmp: db "SESSTMP BIN"
+%endmacro
+WDATA_DEFER WDATA_gui_session_restore_data_names
+
+%macro WDATA_gui_session_restore_data 0
+alignb 8
+sess_data_token: resb 112
+sess_data_pid: resq 1
+sess_data_epoch: resq 1
+sess_data_active: resb 1
+%endmacro
+WDATA_BSS_DEFER WDATA_gui_session_restore_data

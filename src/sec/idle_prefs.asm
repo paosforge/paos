@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/idle_prefs
 ;; LAYER 5
 ;; EXPORTS idle_prefs_load, idle_prefs_save, idle_prefs_status, idle_prefs_key
@@ -308,7 +309,9 @@ idle_prefs_getvar:
     sub  rsp, 48
     lea  rax, [rel idle_prefs_stage]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 54, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 54, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jz   .read
@@ -368,7 +371,9 @@ idle_prefs_setvar:
     sub  rsp, 48
     lea  rax, [rel idle_prefs_stage]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 55, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 55, 2 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad
@@ -382,7 +387,9 @@ idle_prefs_setvar:
     sub  rsp, 48
     lea  rax, [rel idle_prefs_verify]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 56, 3 ; EFI before; scalar site only
     call [r12 + 0x48]
+    RUNTIME_PROGRESS 56, 4 ; EFI after; original status preserved
     mov  rsp, r13
     test rax, rax
     jnz  .bad

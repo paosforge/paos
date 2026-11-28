@@ -1,6 +1,6 @@
 ;; MODULE dev/blk/nvme
 ;; LAYER 3
-;; EXPORTS nvme_blk_create, nvme_self_exercise, nvme_identify_dma_to, nvme_get_log_error4_dma_to, nvme_quiesce_for_reset, nvme_quiesce_observation, nvme_quiesce_lifetime, nvme_quiesce_completion, nvme_power_gate, nvme_power_command_gate, nvme_io_exec_cooperative, nvme_admin_exec_cooperative, nvme_poll_cq_once, nvme_power_poll, nvme_identify_chunk
+;; EXPORTS nvme_blk_create, nvme_self_exercise, nvme_identify_dma_to, nvme_get_log_error4_dma_to, nvme_quiesce_for_reset, nvme_quiesce_observation, nvme_quiesce_lifetime, nvme_quiesce_completion, nvme_power_gate, nvme_power_command_gate, nvme_io_exec_cooperative, nvme_admin_exec_cooperative, nvme_poll_cq_once, nvme_power_poll
 ;; IMPORTS boot/native_driver_gate, fs/blockdev, fs/storage_access, bus/pci, core/dma, core/time, boot/serial, boot/paging, dev/blk/vmd, bus/pci_claim, boot/boot_v2_handoff
 ;; CAPS mmio dma
 ;; OWNER saga:storage
@@ -111,12 +111,12 @@ nvme_blk_create:
     push r12
 
     mov  byte  [rel nvme_present], 0
-    mov dword [rel nvme_identify_pages_valid], 0
     mov qword [rel nvme_vmd_cfg], 0
     mov  byte  [rel nvme_vmd_child], 0
     mov  byte  [rel nvme_claim_legacy], 0
     mov  dword [rel nvme_sector_size], 0
     mov dword [rel nvme_physical_size], 0
+    mov dword [rel nvme_identify_version], 0
     lea rdi, [rel nvme_identify_fields]
     mov ecx, 7
     xor eax, eax
@@ -708,18 +708,6 @@ nvme_identify:
     ret
 .power_admitted:
     push rbx
-    ; Invalidate both diagnostic copies before either DMA command.
-    mov dword [rel nvme_identify_pages_valid], 0
-    inc qword [rel nvme_identify_pages_epoch]
-    mov eax, [rel nvme_busno]
-    shl eax, 8
-    mov edx, [rel nvme_devno]
-    shl edx, 3
-    or eax, edx
-    or eax, [rel nvme_fn]
-    mov [rel nvme_identify_pages_bdf], eax
-    movzx eax, byte [rel nvme_vmd_child]
-    mov [rel nvme_identify_pages_vmd], eax
     ; A failed Identify cannot retain geometry or raw fields from a prior page.
     mov dword [rel nvme_physical_size], 0
     lea rdi, [rel nvme_identify_fields]
@@ -746,12 +734,11 @@ nvme_identify:
     call nvme_admin_exec
     test eax, eax
     jnz  .ns                                 ; identify-ctrl failed -> leave model/serial empty
-    ; Keep CNS=1 before CNS=0 overwrites the shared DMA page.
+    ; Identify Controller VER mirrors the controller version; keep it before
+    ; the shared DMA buffer is replaced by Identify Namespace.
     mov rsi, [rel nvme_idbuf]
-    lea rdi, [rel nvme_identify_controller_page]
-    mov ecx, 4096 / 8
-    rep movsq
-    or dword [rel nvme_identify_pages_valid], 1
+    mov eax, [rsi + 80]
+    mov [rel nvme_identify_version], eax
     ; Task3470: copy 20-byte serial (bytes 4..23) -> nvme_serial, NUL-term + trim spaces
     mov  rsi, [rel nvme_idbuf]
     add  rsi, 4
@@ -810,12 +797,6 @@ nvme_identify:
     call nvme_admin_exec
     test eax, eax
     jnz  .out
-    ; Completion is independent of namespace-format admission.
-    mov rsi, [rel nvme_idbuf]
-    lea rdi, [rel nvme_identify_namespace_page]
-    mov ecx, 4096 / 8
-    rep movsq
-    or dword [rel nvme_identify_pages_valid], 2
     mov  rbx, [rel nvme_idbuf]
     call nvme_parse_namespace
     pop  rbx
@@ -896,32 +877,44 @@ nvme_parse_namespace:
     mov  eax, -1
     ret
 
-; RBX=Identify Namespace, ECX=qualified logical bytes. EAX=preferred physical
-; granularity, or zero if it cannot be represented by the block class ABI.
-; NVMe 1.4, Identify Namespace: NSFEAT.OPT PERF validates NPWG (64:65),
-; a zero-based count of logical blocks. NOWS (72:73) is optimal write *size*,
-; not granularity: retain it in BLKINFO, never substitute it for NPWG.
-; Without OPT PERF, namespace NAWUPF (36:37) is usable only with NSABP (bit 1).
-; Zero NAWUPF supplies no larger namespace unit; fall back to one logical block.
-; No controller-wide atomicity or Windows-specific emulation is inferred.
+; RBX=Identify Namespace, ECX=qualified logical bytes. EAX=physical bytes.
+; Peter item27, 2026-11-20: match Linux NVMe physical_block_size semantics.
+; Independent assembly implementation of the device-field rule documented in
+; docs/NVME_LINUX_PHYSICAL_RULE.md; no Linux implementation text is copied.
+; Preferred NPWG is capped by namespace power-fail atomicity. A nonzero NABO
+; means the atomic boundary is offset, so Linux uses one logical block.
+; Controller AWUPF and namespace NOWS do not define this reported value.
 nvme_namespace_physical:
-    mov eax, 1
-    test byte [rbx + 24], 0x10
+    mov edx, 1                            ; preferred granularity in LBAs
+    movzx eax, byte [rbx + 24]
+    and eax, 0x10                         ; NVMe <=2.0: OPTPERF bit4
+    cmp dword [rel nvme_identify_version], 0x00020100
+    jb .preferred
+    movzx eax, byte [rbx + 24]
+    and eax, 0x30                         ; NVMe >=2.1: OPTPERF bits4:5
+.preferred:
+    test eax, eax
     jz .atomic
-    movzx eax, word [rbx + 64]
-    inc eax
-    jmp .bytes
+    movzx edx, word [rbx + 64]             ; NPWG, zero-based
+    inc edx
 .atomic:
-    test byte [rbx + 24], 2
-    jz .bytes
+    mov eax, 1                            ; default atomic size: one LBA
+    cmp word [rbx + 42], 0                 ; NABO
+    jne .limit
+    test byte [rbx + 24], 2                ; namespace atomic fields valid
+    jz .limit
+    cmp word [rbx + 36], 0                 ; zero NAWUPF has no larger unit
+    je .limit
     movzx eax, word [rbx + 36]
     inc eax
-.bytes:
-    imul eax, ecx                         ; 512 * (u16 + 1), no u32 overflow
+.limit:
+    cmp eax, edx
+    cmova eax, edx                        ; min(preferred, atomic) in LBAs
+    imul eax, ecx                         ; 512 * (u16 + 1), bounded u32
     lea edx, [rax - 1]
-    test eax, edx                         ; existing ABI requires a power of two
+    test eax, edx                         ; existing ABI requires power of two
     jz .out
-    xor eax, eax                          ; never round or invent a unit
+    xor eax, eax                          ; preserve invalid-geometry refusal
 .out:
     ret
 
@@ -2348,63 +2341,6 @@ nvme_model_is_qemu:
 ; ---- nvme data (in-image writable; migrates to BSS under full W^X) -----------
 NVME_SCRATCH_LBA equ 0x00A00000            ; reserved scratch sector (bare-metal default)
 
-; Bounded RAM-only observation, no new Identify or disk operation.
-; EDI=CNS1(controller/NSID0) or CNS0(namespace/NSID1), ESI=chunk0..15,
-; RDX=caller-owned320-byte destination. EAX0/-1; refusal writes nothing.
-nvme_identify_chunk:
-    cmp qword [rel nvme_power_gate], 0
-    jne .unavailable
-    cmp edi, 1
-    ja .unavailable
-    cmp esi, 15
-    ja .unavailable
-    test rdx, rdx
-    jz .unavailable
-    mov r9d, 2
-    lea r10, [rel nvme_identify_namespace_page]
-    test edi, edi
-    jz .selected
-    mov r9d, 1
-    lea r10, [rel nvme_identify_controller_page]
-.selected:
-    test [rel nvme_identify_pages_valid], r9d
-    jz .unavailable
-    mov r11d, edi
-    mov r8d, esi
-    shl r8d, 8
-    add r10, r8
-    cld
-    mov rdi, rdx
-    xor eax, eax
-    mov ecx, 320 / 8
-    rep stosq
-    mov dword [rdx], 'NVID'
-    mov byte [rdx+4], '1'
-    mov dword [rdx+8], 1
-    mov dword [rdx+12], 320
-    mov rax, [rel nvme_identify_pages_epoch]
-    mov [rdx+16], rax
-    mov [rdx+24], r11d
-    xor r11d, 1
-    mov [rdx+28], r11d
-    mov [rdx+32], r8d
-    mov dword [rdx+36], 256
-    mov eax, [rel nvme_identify_pages_bdf]
-    mov [rdx+40], eax
-    mov eax, [rel nvme_identify_pages_vmd]
-    mov [rdx+44], eax
-    mov dword [rdx+48], 1
-    mov rsi, r10
-    lea rdi, [rdx+64]
-    mov ecx, 256 / 8
-    rep movsq
-    xor eax, eax
-    ret
-.unavailable:
-    mov eax, -1
-    ret
-
-
 %include "core/abi/wdata.inc" ; WDATA_DEFER; standalone assemblies expand blocks in place
 ; Writable state: deferred to the page-isolated WDATA region (core/abi/wdata.inc).
 %macro WDATA_dev_blk_nvme_0 0
@@ -2442,6 +2378,7 @@ nvme_present:     db 0
 nvme_vmd_child:   db 0                    ; 1 = BAR0 came from the Intel VMD child domain
 nvme_sector_size: dd 0
 nvme_physical_size: dd 0
+nvme_identify_version: dd 0
 nvme_identify_fields:
 nvme_identify_valid: dd 0
 nvme_identify_flbas: dd 0
@@ -2528,14 +2465,3 @@ WDATA_BSS_DEFER WDATA_dev_blk_nvme_quiesce
 nvme_class_seen: resb 1
 %endmacro
 WDATA_BSS_DEFER WDATA_dev_blk_nvme_seam
-
-%macro WDATA_dev_blk_nvme_identify_pages 0
-alignb 8
-nvme_identify_pages_epoch: resq 1
-nvme_identify_pages_valid: resd 1
-nvme_identify_pages_bdf: resd 1
-nvme_identify_pages_vmd: resd 1
-nvme_identify_controller_page: resb 4096
-nvme_identify_namespace_page: resb 4096
-%endmacro
-WDATA_BSS_DEFER WDATA_dev_blk_nvme_identify_pages

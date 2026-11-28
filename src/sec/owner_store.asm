@@ -1,3 +1,4 @@
+%include "core/abi/runtime_progress.inc"
 ;; MODULE sec/owner_store
 ;; LAYER 5
 ;; EXPORTS owner_store_preebs, owner_enrolled_modulus, owner_password_take, owner_password_discard, ows_state, ows_stage, ows_selected, ows_generation, ows_summary, ows_planted, ows_floor_seeded, ows_local, ows_zbound, ows_stage_name, owner_stage_prepare, owner_stage_pending, owner_stage_commit, owner_writer_discard, owner_writer_read, owner_writer_write, owner_writer_delete, ows_wr_ready, ows_wr_stage, ows_wr_target_hash, ows_wr_pending_hash, ows_committed_hash, ows_wr_io, ows_wr_size, ows_wr_attrs
@@ -325,7 +326,9 @@ ows_read_slot:
     lea  r10, [rel ows_slot_buf]
     add  rax, r10
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 125, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 125, 4 ; EFI after; original status preserved
     test rax, rax
     jz   .found
     mov  rdx, OWS_EFI_NOT_FOUND
@@ -477,7 +480,9 @@ ows_stage_decide:
     lea  r9, [rel ows_io_size]
     lea  rax, [rel ows_stage_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 126, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 126, 4 ; EFI after; original status preserved
     mov  edx, [rel ows_io_attrs]
     mov  [rel ows_stage_attrs], edx     ; the commit read-back reuses ows_io_attrs
     test rax, rax
@@ -744,7 +749,9 @@ ows_clean_previous:
     lea  r9, [rel ows_io_size]
     lea  rax, [rel ows_stage_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 127, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 127, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .done
     cmp  dword [rel ows_io_attrs], OWS_ATTRS
@@ -838,7 +845,9 @@ ows_commit_slot:
     mov  r8d, OWS_REC_ATTRS
     mov  r9d, OWS_REC_SIZE
     mov  [rsp + 32], r13
+    RUNTIME_PROGRESS 60, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 60, 2 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     mov  qword [rel ows_io_size], OWS_REC_SIZE
@@ -849,7 +858,9 @@ ows_commit_slot:
     lea  r9, [rel ows_io_size]
     lea  rax, [rel ows_verify_buf]
     mov  [rsp + 32], rax
+    RUNTIME_PROGRESS 128, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 128, 4 ; EFI after; original status preserved
     test rax, rax
     jnz  .bad
     cmp  dword [rel ows_io_attrs], OWS_REC_ATTRS
@@ -935,7 +946,9 @@ ows_delete:
     lea  rdx, [rel prin_record_guid]
     xor  r9d, r9d
     mov  qword [rsp + 32], 0
+    RUNTIME_PROGRESS 61, 1 ; EFI before; scalar site only
     call [r12 + 0x58]                   ; SetVariable (literal: test_nvram_setvariable_sites scans it)
+    RUNTIME_PROGRESS 61, 2 ; EFI after; original status preserved
     test rax, rax
     jz   .ok
     mov  rdx, OWS_EFI_NOT_FOUND
@@ -1031,7 +1044,9 @@ ows_j_entry:
     lea r9, [rel ows_io_size]
     lea rax, [rel ows_j_buf]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 129, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 129, 4 ; EFI after; original status preserved
     mov rdx, OWS_EFI_NOT_FOUND
     cmp rax, rdx
     je .absent
@@ -1478,7 +1493,9 @@ ows_j_write:
     mov r9d, OWS_J_SIZE
     lea rax, [rel ows_j_buf]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 62, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 62, 2 ; EFI after; original status preserved
     test rax, rax
     jnz .bad
     mov qword [rel ows_io_size], OWS_J_SIZE
@@ -1489,7 +1506,9 @@ ows_j_write:
     lea r9, [rel ows_io_size]
     lea rax, [rel ows_j_verify]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 130, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 130, 4 ; EFI after; original status preserved
     test rax, rax
     jnz .bad
     cmp qword [rel ows_io_size], OWS_J_SIZE
@@ -1669,7 +1688,9 @@ ows_j_cleanup_stage:
     lea r9, [rel ows_io_size]
     lea rax, [rel ows_j_verify]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 131, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 131, 4 ; EFI after; original status preserved
     mov rdx, OWS_EFI_NOT_FOUND
     cmp rax, rdx
     je .ok
@@ -1731,7 +1752,9 @@ ows_j_delete_once:
     mov r8d, r13d
     xor r9d, r9d
     mov qword [rsp + 32], 0
+    RUNTIME_PROGRESS 63, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 63, 2 ; EFI after; original status preserved
     test rax, rax
     jnz .bad
     mov qword [rel ows_io_size], OWS_J_SIZE
@@ -1742,7 +1765,9 @@ ows_j_delete_once:
     lea r9, [rel ows_io_size]
     lea rax, [rel ows_j_verify]
     mov [rsp + 32], rax
+    RUNTIME_PROGRESS 132, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 132, 4 ; EFI after; original status preserved
     mov rdx, OWS_EFI_NOT_FOUND
     cmp rax, rdx
     jne .bad
@@ -2189,7 +2214,9 @@ owner_writer_read:
     lea r8, [rel ows_wr_attrs]
     lea r9, [rel ows_wr_size]
     mov [rsp + 32], r13
+    RUNTIME_PROGRESS 133, 3 ; EFI before; scalar site only
     call [r12 + OWS_RT_GETVAR]
+    RUNTIME_PROGRESS 133, 4 ; EFI after; original status preserved
     test rax, rax
     jz .out
     mov rdx, OWS_EFI_NOT_FOUND
@@ -2244,7 +2271,9 @@ owner_writer_write:
     mov r8d, 7
     mov r9, r14
     mov [rsp + 32], r13
+    RUNTIME_PROGRESS 64, 1 ; EFI before; scalar site only
     call [r12 + 0x58]
+    RUNTIME_PROGRESS 64, 2 ; EFI after; original status preserved
     test rax, rax
     jnz .bad
     mov rdi, rbx

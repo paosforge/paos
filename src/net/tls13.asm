@@ -2179,6 +2179,8 @@ tls13_process_record:
     je .application
     cmp  edx, TLS13_CT_HANDSHAKE
     jne  .fail                           ; no application data before established
+    cmp  byte [rel tls13_state], TLS13_ST_SERVER_HELLO
+    je   .fail                           ; ServerHello is plaintext: no decrypted record completes it (RFC 8446 5.1)
     mov  rsi, rax
     lea  rdi, [rbx + 5]
     call tls13_process_handshake_messages
@@ -2241,6 +2243,16 @@ tls13_process_record:
     lea  rdi, [rbx + 5]
     mov  rsi, rax
     call tls13_process_handshake_messages
+    test eax, eax
+    jnz  .out
+    ; RFC 8446 5.1: a plaintext record carries ServerHello (or a fragment of it) and nothing after it;
+    ; later messages are encrypted and no message spans the key change.
+    cmp  byte [rel tls13_state], TLS13_ST_SERVER_HELLO
+    je   .out                            ; ServerHello still incomplete: its fragment is retained
+    cmp  byte [rel tls13_state], TLS13_ST_ENC_EXT
+    jne  .fail                           ; a later message was taken from the plaintext record
+    cmp  dword [rel tls13_hs_len], 0
+    jne  .fail                           ; bytes after ServerHello would join a decrypted record
     jmp  .out
 .fail:
     mov  eax, -1

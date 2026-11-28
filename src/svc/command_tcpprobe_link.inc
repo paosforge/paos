@@ -2,9 +2,6 @@
 ; nonce, TCP incarnation, selected NIC and actual driver generation. Exactly
 ; one SYN-SENT and one ESTABLISHED pulse per boot; no host retry can re-arm it.
 ; Deadlines use the ordinary boot-ms clock. No packet is needed to restore.
-%ifndef PAOS_LAB_CHANNEL
-%error TCP carrier sampler requires the lab profile
-%endif
 %ifndef PAOS_LAB_RTL8126_204
 %define PAOS_LAB_RTL8126_204 0
 %endif
@@ -40,6 +37,8 @@ tcpprobe_link_arm:
     cmp  rax, -1
     je   .out
     mov  [rel tpl_epoch], rax
+    call netdev_carrier_drill_outage  ; 1 power-down, 2 PHY-powered (RTL8126)
+    mov  [rel tpl_outage], rax
     mov  rax, [r12]
     mov  [rel tpl_nonce], rax
     mov  rax, [r12 + 8]
@@ -62,6 +61,11 @@ tcpprobe_link_arm:
     mov  [rel tpl_end_at], rax
     mov  qword [rel tpl_down_ms], 0
     mov  qword [rel tpl_up_ms], 0
+    mov  qword [rel tpl_restore_ms], 0
+    mov  qword [rel tpl_late_up_ms], 0
+    mov  qword [rel tpl_late_until], 0
+    mov  qword [rel tpl_relink_ms], 0
+    mov  qword [rel tpl_held], 0
     mov  qword [rel tpl_attempts], 0
     mov  qword [rel tpl_sample_at], 0
     mov  qword [rel tpl_down_rc], -2
@@ -89,6 +93,8 @@ tcpprobe_link_arm:
 ; One bounded driver operation per branch, <=10 physical samples/second.
 tcpprobe_link_tick:
     call tcpprobe_link_witness_tick
+    cmp  qword [rel tpl_phase], 5
+    je   tcpprobe_link_late
     cmp  qword [rel tpl_phase], 1
     jb   .out
     cmp  qword [rel tpl_phase], 3
@@ -135,6 +141,21 @@ tcpprobe_link_tick:
     jb   .sample
     cmp  qword [rel tpl_attempts], 3
     jae  .sample
+    cmp  qword [rel tpl_attempts], 0
+    jne  .restore_write
+    ; td-read259 B1: one fresh read immediately before the first restore write.
+    ; held 1 = down, 2 = up, 3 = unreadable (never down). A PHY-powered outage
+    ; is graded only when it was still down here.
+    mov  rdi, [rel tpl_handle]
+    mov  rsi, [rel tpl_epoch]
+    call netdev_carrier_drill_link
+    mov  ecx, 3
+    cmp  rax, 1
+    ja   .held_set
+    lea  ecx, [eax + 1]
+.held_set:
+    mov  [rel tpl_held], rcx
+.restore_write:
     inc  qword [rel tpl_attempts]
     lea  rax, [rbx + 1000]
     mov  [rel tpl_retry_at], rax
@@ -149,6 +170,7 @@ tcpprobe_link_tick:
     call tcpprobe_link_witness
     test rax, rax
     jnz  .sample
+    mov  [rel tpl_restore_ms], rbx  ; verified restore write, same boot clock
     mov  qword [rel tpl_phase], 3
 .sample:
     cmp  rbx, [rel tpl_sample_at]
@@ -161,10 +183,34 @@ tcpprobe_link_tick:
     cmp  qword [rel tpl_phase], 2
     jne  .online
     test rax, rax
-    jnz  .deadline
+    jnz  .outage_up
     cmp  qword [rel tpl_down_ms], 0
     jne  .deadline
-    call tcpprobe_link_down_flight
+    mov  [rel tpl_down_ms], rbx
+    ; Queue the fixed public nonce only AFTER actual physical down. This
+    ; exercises established common retransmission during the measured outage.
+    cmp  qword [rel tpl_state], 2
+    jne  .deadline
+    mov  rdi, [rel tpl_pair]
+    mov  rsi, [rel tpl_pair + 8]
+    lea  rdx, [rel tpl_nonce]
+    mov  ecx, 16
+    mov  r8d, 1
+    call tcp_client_epoch_io
+    mov  [rel tpl_send_rc], rax
+    jmp  .deadline
+.outage_up:
+    ; td-read259 B1: the first up read after the witnessed down, before any
+    ; restore write, is a relink inside the outage. Recorded, never credited.
+    cmp  rax, 1
+    jne  .deadline
+    cmp  qword [rel tpl_attempts], 0   ; td-read259 R2: after a restore write, up is the restore
+    jne  .deadline
+    cmp  qword [rel tpl_down_ms], 0
+    je   .deadline
+    cmp  qword [rel tpl_relink_ms], 0
+    jne  .deadline
+    mov  [rel tpl_relink_ms], rbx
     jmp  .deadline
 .online:
     cmp  rax, 1
@@ -181,6 +227,9 @@ tcpprobe_link_tick:
     cmp  rbx, [rel tpl_end_at]
     jb   .done
     mov  qword [rel tpl_phase], 5 ; debt retained; no further pulse admitted
+    mov  rax, [rel tpl_armed]
+    add  rax, 60000
+    mov  [rel tpl_late_until], rax ; passive link-up timestamp only, never credit
 .retain:
     mov qword [rel tpw_action], 6
     call tcpprobe_link_witness
@@ -201,63 +250,35 @@ tcpprobe_link_tick:
 .out:
     ret
 
-; Lab-only, immediately before the ordinary public TCP unbind. RDI is the
-; endpoint's actual bound netdev, not a caller-supplied replacement. This is
-; one fresh physical read, never a scheduled edge or a cached membership bit.
-; The normal retirement follows regardless of refusal/uncertainty here.
-tcpprobe_link_before_retire:
-    cmp  qword [rel tpl_phase], 2
+; Phase 5 after the deadline (rc-root 21:08:36 (2), measure first): keep reading
+; the same context's physical link, at most 10 per second until armed+60 s, and
+; record the first up as late_up_ms. A diagnostic only: no finish, no write, no
+; phase change, no credit. The restoration debt and the refusal stay as they are.
+tcpprobe_link_late:
+    cmp  qword [rel tpl_late_until], 0
+    je   .out
+    cmp  qword [rel tpl_late_up_ms], 0
     jne  .out
-    cmp  rdi, [rel tpl_handle]
-    jne  .out
-    cmp  qword [rel tpl_down_rc], 0
-    jne  .out
-    cmp  qword [rel tpl_down_ms], 0
-    jne  .out                      ; down observation consumes the flight once
     push rbx
-    call netdev_selected_owner
-    cmp  rax, [rel tpl_handle]
-    jne  .done
-    mov  rdi, [rel tpl_pair]
-    mov  rsi, [rel tpl_pair + 8]
-    lea  rdx, [rel tpl_sample]
-    call tcp_client_epoch_snapshot
-    test rax, rax
-    jnz  .done
-    mov  rax, [rel tpl_sample]
-    cmp  rax, [rel tpl_state]
-    jne  .done
+    call boot_ms_now
+    mov  rbx, rax
+    cmp  rbx, [rel tpl_late_until]
+    jae  .stop
+    cmp  rbx, [rel tpl_sample_at]
+    jb   .done
+    lea  rax, [rbx + 100]
+    mov  [rel tpl_sample_at], rax
     mov  rdi, [rel tpl_handle]
     mov  rsi, [rel tpl_epoch]
     call netdev_carrier_drill_link
-    test rax, rax
-    jnz  .done                     ; up and unknown are not outage witnesses
-    call boot_ms_now
-    mov  rbx, rax                  ; observation time, never armed_ms+100
-    cmp  rbx, [rel tpl_down_at]
-    jb   .done
-    cmp  rbx, [rel tpl_restore_at]
-    jae  .done                     ; no new flight beyond the original outage
-    call tcpprobe_link_down_flight
+    cmp  rax, 1
+    jne  .done
+    mov  [rel tpl_late_up_ms], rbx
+    jmp  .done
+.stop:
+    mov  qword [rel tpl_late_until], 0
 .done:
     pop  rbx
-.out:
-    ret
-
-; RBX=actual physical-down observation on the same boot clock. Consuming the
-; observation before epoch_io also consumes a refused/uncertain flight: no
-; implicit retry and no second nonce send from the slower periodic sampler.
-tcpprobe_link_down_flight:
-    mov  [rel tpl_down_ms], rbx
-    cmp  qword [rel tpl_state], 2
-    jne  .out
-    mov  rdi, [rel tpl_pair]
-    mov  rsi, [rel tpl_pair + 8]
-    lea  rdx, [rel tpl_nonce]
-    mov  ecx, 16
-    mov  r8d, 1
-    call tcp_client_epoch_io
-    mov  [rel tpl_send_rc], rax
 .out:
     ret
 
@@ -300,6 +321,11 @@ tcpprobe_link_render:
     mov  eax, [r15]
     cmp  eax, -1
     je   .out
+    ; Bounded append: a label (<20 bytes) and a u64 (<=20 digits) plus NUL must
+    ; fit the 640-byte tcpdiag_out_buf. A cut page lacks rev=2 keys: never PASS.
+    lea  rax, [rel tcpdiag_out_buf + 640 - 44]
+    cmp  [rel tcpdiag_out_cur], rax
+    ja   .out
     lea  rdi, [r15 + 4]
     call tcpdiag_out_text
     mov  eax, [r15]
@@ -551,7 +577,13 @@ tpl_retry_at: dq 0
 tpl_end_at: dq 0
 tpl_sample_at: dq 0
 tpl_sample: times 9 dq 0
-str_tpl_prefix: db ' TCPLINK rev=1 nonce=',0
+tpl_restore_ms: dq 0
+tpl_late_up_ms: dq 0
+tpl_late_until: dq 0
+tpl_outage: dq 0
+tpl_relink_ms: dq 0
+tpl_held: dq 0
+str_tpl_prefix: db ' TCPLINK rev=2 nonce=',0
 %macro TPL_FIELD 2
     dd %1-tpl_record
 %%label: db %2,0
@@ -576,6 +608,11 @@ tpl_fields:
     TPL_FIELD tpl_driver+32, ' bmcr='
     TPL_FIELD tpl_driver+40, ' phy='
     TPL_FIELD tpl_driver+56, ' final='
+    TPL_FIELD tpl_restore_ms, ' restore_ms='
+    TPL_FIELD tpl_late_up_ms, ' late_up_ms='
+    TPL_FIELD tpl_outage, ' outage='
+    TPL_FIELD tpl_relink_ms, ' relink_ms='
+    TPL_FIELD tpl_held, ' held='
     dd -1
 %unmacro TPL_FIELD 2
 

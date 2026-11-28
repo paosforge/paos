@@ -325,10 +325,11 @@ int prc_verify_signed_pair_k19(const uint8_t expected_key_id[32],
     } else {
         /* One interrupted manifest-first publication is recoverable under
          * the same enrolled owner signature and Manager sequence floor.
-         * Larger jumps, rollback and same-sequence substitution stay refused.
-         * No mutation authority follows from this read-only trust result. */
-        if (state_sequence == UINT64_MAX ||
-            manifest_sequence != state_sequence + 1) goto done;
+         * A successor may skip sequences (shared owner counter; the Manager's
+         * enforce_manifest_state_floor accepts any newer manifest), so the
+         * rule is strictly newer. Rollback and same-sequence substitution stay
+         * refused. No mutation authority follows from this read-only result. */
+        if (manifest_sequence < state_sequence) goto done;
     }
     valid = 1;
 done:

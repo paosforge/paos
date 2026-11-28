@@ -280,7 +280,7 @@ guest_surface_foreign_start:
 guest_surface_revoke_ept:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_0003011b
     cmp byte [rel gws_bound], 1
     jne .out
     mov rax, [rel hv_linux_region]
@@ -1943,3 +1943,8 @@ gws_accept:
     pop r12
     pop rbx
     ret
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_0003011b:
+    mov esi, 0x0003011B
+    jmp vcb_fail_stop_detail

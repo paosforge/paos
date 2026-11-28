@@ -3,7 +3,7 @@
 
 ;; LAYER 5
 ;; EXPORTS guestdisplay_hva, guestdisplay_capture_span, guestdisplay_capture_reason, guestdisplay_clear, guestdisplay_map, guestdisplay_screen_info, guestdisplay_sum, guestdisplay_render_stat, guestdisplay_render_stage_stat, guestdisplay_reset, guestdisplay_ready, hv_linux_fb_bytes
-;; IMPORTS hv/guest_power, hv/vmx, hv/hv_ops, hv/vm_profile, hv/vcpu_ap_run, hv/vcpu_bsp
+;; IMPORTS boot/paging, core/heap, hv/guest_power, hv/vmx, hv/hv_ops, hv/vm_profile, hv/vcpu_ap_run, hv/vcpu_bsp
 ;; CAPS
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
@@ -299,7 +299,7 @@ guestdisplay_clear:
 guestdisplay_map:
     ; S7: table lifetime is frozen until both vCPUs are retired.
     cmp  qword [rel vca_ready], 0
-    jne  vcb_fail_stop
+    jne  vcb_pred_0004012e
     HV_POWER_WORK guestdisplay_map, 0, hv_guest_power_admit
     call gd_prepared
     test rax, rax
@@ -486,8 +486,53 @@ guestdisplay_render_stage_stat:
     lea  rdi, [rel str_gd_k_measure]
     call hv_out_str
     movzx eax, byte [rel fm_state]
-    jmp  hv_out_dec
+    call hv_out_dec
+    ; Failed capture adds allocation diagnostics. Keep the bounded normal STAT
+    ; unchanged even with every live desktop counter at its widest.
+    cmp  byte [rel gd_stage_state], 5     ; GD_ST_DISABLED
+    jne  .done
+    ; Heap usage is a passive snapshot of its monotonic bump, including memory
+    ; that kfree cannot reclaim. Invalid bounds report zero, never underflow.
+    xor  eax, eax
+    xor  edx, edx
+    mov  rcx, [rel heap_next]
+    cmp  rcx, [rel heap_base]
+    jb   .usage
+    cmp  rcx, [rel heap_end]
+    ja   .usage
+    mov  rax, rcx
+    sub  rax, [rel heap_base]
+    mov  rdx, [rel heap_end]
+    sub  rdx, rcx
+.usage:
+    push rdx
+    push rax
+    lea  rdi, [rel str_gd_k_heap]
+    call hv_out_str
+    pop  rax
+    call hv_out_dec
+    mov  al, ','
+    call hv_out_putc
+    pop  rax
+    call hv_out_dec
+    mov  al, ','
+    call hv_out_putc
+    mov  rax, [rel heap_stat_oom]
+    call hv_out_dec
+    lea  rdi, [rel str_gd_k_store]
+    call hv_out_str
+    mov  rax, [rel gd_stage_region_size]
+    call hv_out_dec
+    lea  rdi, [rel str_gd_k_alloc]
+    call hv_out_str
+    mov  rax, [rel gd_stage_region_status]
+    jmp  hv_linux_exit_hex
+.done:
+    ret
 
+str_gd_k_heap:    db " heap=", 0          ; used bytes, free bytes, OOM count
+str_gd_k_store:   db " fb_store=", 0
+str_gd_k_alloc:   db " fb_alloc=0x", 0     ; original EFI_STATUS
 str_gd_k_stage:   db " fb_stage=", 0
 str_gd_k_why:     db " fb_why=", 0
 str_gd_k_dropped: db " fb_dropped=0x", 0
@@ -518,3 +563,8 @@ gd_devices:       resd 1
 gd_state:         resb 1                ; 0 revoked, 1 fully cleared, 2 mapped
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_guestdisplay_0
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_0004012e:
+    mov esi, 0x0004012E
+    jmp vcb_fail_stop_detail

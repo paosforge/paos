@@ -1,6 +1,6 @@
 ;; MODULE hv/vcpu_start_vmcs
 ;; LAYER 5
-;; EXPORTS vst_vmcs_init, vst_initialized, vst_ap_controls, vst_manifest, vst_sealed, vst_reset_table, vst_reset_end
+;; EXPORTS vst_vmcs_init, vst_initialized, vst_ap_controls, vst_manifest, vst_sealed, vst_reset_table, vst_reset_end, vst_ap_waiting
 ;; IMPORTS hv/vmx, hv/vcpu_ap, hv/vcpu_ap_run, hv/vcpu_ap_controls, hv/vcpu_ap_hash, hv/vcpu_bsp, hv/vcpu_bsp_state, hv/vcpu_bsp_context, hv/vcpu_cpuid, hv/vcpu_cpuid_sample, hv/vcpu_start_resources, hv/boundary
 ;; CAPS
 ;; OWNER saga:hv
@@ -13,7 +13,6 @@
 %include "hv/vcpu_start.inc"
 %include "hv/vcpu_cpuid.inc"
 %include "hv/vcpu_ap_xstate.inc"
-%include "hv/vmx_cache.inc"
 
 vst_vmcs_init:
     push rbx
@@ -144,11 +143,11 @@ vst_vmcs_init:
     mov  dword [rel vcb_handoff_active], 1
     lidt [rel vcg_idtr_bsp]
     vmclear [rel vca_vmx + 16]
-    jc   vcb_entry_stop
-    jz   vcb_entry_stop
+    jc  vcb_pred_00110093
+    jz  vcb_pred_00110094
     vmptrld [rel vca_vmx + 16]
-    jc   vcb_entry_stop
-    jz   vcb_entry_stop
+    jc  vcb_pred_00110096
+    jz  vcb_pred_00110097
     lea  rdi, [rel vcs_controls + 40]
     lea  rsi, [rel vca_guest_msrs]
     lea  rdx, [rel vca_host_msrs]
@@ -161,6 +160,15 @@ vst_vmcs_init:
     cmp  edi, -1
     je   .reset_dynamic
     mov  rsi, [r13 + 8]
+    cmp  edi, 0x4826
+    jne  .reset_write
+    ; Logical wait-SIPI survives the fallback: HLT remains root-emulated,
+    ; and only the ordinary virtual SIPI may make this vCPU active.
+    mov  qword [rel vst_ap_waiting], 1
+    test byte [rel vcs_ap_caps + 73], 1 ; AP-local IA32_VMX_MISC[8]
+    jnz  .reset_write
+    mov  esi, 1                       ; no unsupported activity3 in VMCS1
+.reset_write:
     call vst_vmwrite
     test eax, eax
     jz   .ap_bad
@@ -169,7 +177,6 @@ vst_vmcs_init:
 .reset_dynamic:
     mov  edi, 0x6800
     mov  rsi, [rsp + 8]
-    and  rsi, ~HV_CR0_CACHE_BITS         ; reset CD/NW are visible only through shadow
     call vst_vmwrite
     test eax, eax
     jz   .ap_bad
@@ -366,11 +373,10 @@ vst_common_table:
     dq 0x400E,6, 0x4010,6, 0x4014,6
     dq 0x4016,0, 0x4018,0, 0x401A,0, 0x2800,-1, 0x2802,0
     dq 0x2804,0x0007040600070406
-    dq 0x6000,HV_CR0_CACHE_BITS, 0x6002,(1<<12)|(1<<13)|(1<<19)|(1<<22)|(1<<23)
+    dq 0x6000,0, 0x6002,(1<<12)|(1<<13)|(1<<19)|(1<<22)|(1<<23)
     dq 0x6004,0, 0x6006,0
     dq -1,0
 vst_reset_table:
-    dq 0x6004,HV_CR0_CACHE_BITS         ; architectural reset CD/NW, guest-private
     dq 0x800,0, 0x802,0, 0x804,0, 0x806,0, 0x808,0, 0x80A,0
     dq 0x80C,0, 0x80E,0
     dq 0x4800,0xFFFF, 0x4802,0xFFFF, 0x4804,0xFFFF, 0x4806,0xFFFF
@@ -389,8 +395,23 @@ vst_reset_end:
 %macro WDATA_hv_vcpu_start_vmcs 0
 align 16, db 0
 vst_initialized: dq 0
+vst_ap_waiting: dq 0                  ; mutable virtual startup state, both-root only
 vst_ap_controls: times 23 dq 0
 vst_manifest: times 146 dq 0
 vst_sealed: dq 0
 %endmacro
 WDATA_DEFER WDATA_hv_vcpu_start_vmcs
+
+; Failure-only public branch-site literals. No load, helper or normal-path write.
+vcb_pred_00110093:
+    mov esi, 0x00110093
+    jmp vcb_entry_stop_detail
+vcb_pred_00110094:
+    mov esi, 0x00110094
+    jmp vcb_entry_stop_detail
+vcb_pred_00110096:
+    mov esi, 0x00110096
+    jmp vcb_entry_stop_detail
+vcb_pred_00110097:
+    mov esi, 0x00110097
+    jmp vcb_entry_stop_detail
