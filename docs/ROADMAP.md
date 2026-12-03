@@ -6,7 +6,7 @@ This is the plan, not a promise. Things move between versions as we learn. There
 
 ## 0.1 Preview: a solid base you can try
 
-**Done** (15 of 48 required items when this snapshot was made), as tested on our current hardware:
+**Done** (18 of 48 required items when this snapshot was made), as tested on our current hardware:
 - One PaOS image that starts on all six reference machines
 - The core Secure Boot chain: tampered boot files are refused (the full try-and-install journey isn't checked yet)
 - Recovery from a bad start
@@ -19,12 +19,16 @@ This is the plan, not a promise. Things move between versions as we learn. There
 - System information, including the measured device name, checked on all six machines
 - Signed modules and bundles: 30 checks on one build across all six machines for signature checking, declared trust anchors, admission permissions, and safe refusal of missing isolation or invalid signatures. Broader app-kit refinements remain in progress
 
+- Wired networking: four frozen checks on all six machines (24 results)
+- TCP retry, timeout, cancellation and cleanup: six checks on all six machines (36 results)
+- Multicore scheduling for scaling, responsiveness, fairness and idle: eleven checks on all six machines (66 results). Inference scaling remains optional 0.1 stretch work, outside these closure checks
+
 **In progress for 0.1:**
 - Headless boot and operation, with no display attached (new requirement; still open)
 - Try from USB, approve the PaOS key, install to free space or a second disk
 - Owner password, lock screen and sign-in
 - Desktop, windows, Start menu and taskbar; Settings; Terminal; Explorer; wallpaper; clock
-- Wired networking, Network Monitor, SSH in (off until you add a key) and SSH out
+- Network Monitor, SSH in (off until you add a key) and SSH out
 - Reading Windows and Linux drives; writing to PaOS's own partition and USB sticks
 - Linux in a virtual machine, with Claude Code and Codex in the Terminal
 - Network chips without a native driver, through the Linux guest
