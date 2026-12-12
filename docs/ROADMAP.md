@@ -2,7 +2,9 @@
 
 This is the plan, not a promise. Things move between versions as we learn. There are no dates: a version ships when it passes its checks on all six reference machines.
 
-"Done" means the applicable checks passed on one build across the six reference machines, with explicit exceptions and emulator-equivalent checks stated below. Everything else is planned or in progress.
+"Done" means the applicable checks passed on one build across the six reference machines, with explicit exceptions and emulator-equivalent checks stated below. Results belong to their tagged builds; they do not certify every completed item on the current engineering build. Everything else is planned or in progress.
+
+**December 12, 2026 update:** the scope remains 48 required items and no newer row-tagged checkpoint has been added since November 28. Snapshot 12 therefore keeps snapshot 11's source and 18 tagged closure results. Testing on the current engineering build continues; this refresh makes no new completion or release claim.
 
 ## 0.1 Preview: a solid base you can try
 

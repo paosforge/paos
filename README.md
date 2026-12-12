@@ -20,10 +20,12 @@ Website: https://paosforge.com · Simulator: https://paosforge.com/simulator/
 
 ## What this repository is
 
-- A **one-way snapshot** of the source, copied from our private development system. This is snapshot 11: source version 0.0.328, an engineering build of 2026-11-27.
+- A **one-way snapshot** of the source, copied from our private development system. This is snapshot 12: source version 0.0.328, an engineering build of 2026-11-27.
 - It has **no development history**. Each new snapshot is added as one new commit on top of the last.
 - It contains the OS source, the programs that run inside the Linux virtual machines, the SDK, the generators for the font, Unicode, text and input-method tables, the third-party sources those use, and the license files.
 - It does **not** contain our test lab tools, internal notes, prebuilt boot files or signing keys.
+
+**What changed, December 12, 2026:** this weekly refresh keeps the same source as snapshot 11, from the latest row-tagged checkpoint of November 28. No newer row has closed, and the required scope remains 48 items. The documentation now distinguishes those tagged results from testing still in progress on the current engineering build.
 
 ## What it is not
 
@@ -35,7 +37,7 @@ Website: https://paosforge.com · Simulator: https://paosforge.com/simulator/
 ## Where things stand
 
 PaOS 0.1 is defined as 48 required items. Each closes when its applicable checks pass on one build across the six reference machines; explicit exceptions and emulator-equivalent checks are noted below.
-When this snapshot was made, **18 of 48** were closed.
+As of December 12, **18 of 48** have tagged closure results. Those results belong to their tagged builds; they do not certify all 18 items on the current engineering build, whose testing remains in progress.
 
 Closed so far are mostly the low-level foundations, as tested on our current hardware: one image that boots on all six machines, the core Secure Boot chain (the full try-and-install journey isn't checked yet), recovery from a bad boot, use of all processor cores, hardware discovery, interrupts and clocks, memory protection, hardware error handling, the common driver framework, the old separate Console retired from view in favour of Terminal (hidden, with no Start entry; a protected recovery path stays), the cryptography and identity base, disk sector geometry checks, system information including the device name, signed-module and bundle admission checks, wired networking checks, TCP retry and timeout handling, and multicore scheduling for scaling, fairness and idle.
 For disk sector geometry, 512-byte transfers passed on four machines; that check was not applicable on the Dell and HP. Refusing unsupported 4Kn geometry before I/O and keeping refused geometry out of the healthy state passed using emulator-equivalent checks, not real 4Kn disks. One transfer result was regraded from its saved original after a grader correction. Broader disk compatibility is planned for 0.2. System information passed its checks on all six machines, including the measured device name.
