@@ -1,14 +1,14 @@
 # Roadmap
 
-This is the plan, not a promise. Things move between versions as we learn. There are no dates: a version ships when it passes its checks on all six reference machines.
+This is the plan, not a promise. Things move between versions as we learn. There are no dates: a version ships when it passes its applicable checks. Open checks that apply to the whole fleet now cover eight reference machines; machine-specific checks retain their stated applicability.
 
-"Done" means the applicable checks passed on one build across the six reference machines, with explicit exceptions and emulator-equivalent checks stated below. Results belong to their tagged builds; they do not certify every completed item on the current engineering build. Everything else is planned or in progress.
+"Done" below records tagged results on one build across the former six-machine fleet, with explicit exceptions and emulator-equivalent checks stated below. Those completed tags keep their original definitions. They do not certify every completed item on the current engineering build or on all eight current reference machines. Everything else is planned or in progress.
 
-**December 12, 2026 update:** the scope remains 48 required items and no newer row-tagged checkpoint has been added since November 28. Snapshot 12 therefore keeps snapshot 11's source and 18 tagged closure results. Testing on the current engineering build continues; this refresh makes no new completion or release claim.
+**December 20, 2026 update:** the scope remains 48 required items and no newer row tag has been added since November 28. Snapshot 13 keeps snapshot 12's source and 18 tagged closure results. The current release fleet now has eight machines. Existing tags retain their original six-machine scope; the two additions gain no completed checks from this change. Testing on the current engineering build continues; this refresh makes no new completion or release claim.
 
 ## 0.1 Preview: a solid base you can try
 
-**Done** (18 of 48 required items when this snapshot was made), as tested on our current hardware:
+**Done** (18 of 48 required items with tagged results when this snapshot was made), on the six machines covered by those tags:
 - One PaOS image that starts on all six reference machines
 - The core Secure Boot chain: tampered boot files are refused (the full try-and-install journey isn't checked yet)
 - Recovery from a bad start
