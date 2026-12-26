@@ -1,7 +1,7 @@
 ;; MODULE boot/paging
 ;; LAYER 0
 ;; EXPORTS gd_stage_reserve_boot, gd_stage_region_base, gd_stage_region_size, gd_stage_region_status, exit_boot_and_page, preebs_wdt_arm, preebs_wdt_status, wx_test_page, heap_base, heap_size, model_heap_base, model_heap_size, model_heap_alloc_base, model_heap_alloc_size, mmap_buffer, mmap_size, mmap_desc_size, diag_ring_base, crash_identity_base, filmstrip_ring_base, pmod_region_base, pmod_region_phys, pmod_pt_addr, pmod_sandbox_pml4, vmd_ecam_phys, vmd_window_gb, vmd_root_bdf_boot, fb_shadow_region_base, fb_shadow_region_size, paging_xhci_bar_mapped, paging_nvme_bar_mapped, paging_pd_entry_ptr, inv_top_of_ram, paging_fb_unmapped, paging_fb_gop_base, pbm_runtime_read_mapped, paging_hda_count, paging_hda_overflow, paging_hda_bars, paging_hda_bdfs, hp_mapping_reserve, hp_mapping_probe, hp_mapping_page
-;; IMPORTS boot/model_preload, boot/boot_menu, boot/serial, boot/header, boot/boot_v2_handoff, boot/boot_v2_health, boot/gop, core/reset_wipe
+;; IMPORTS boot/pci_root_resources, boot/model_preload, boot/boot_menu, boot/serial, boot/header, boot/boot_v2_handoff, boot/boot_v2_health, boot/gop, core/reset_wipe
 ;; CAPS
 ;; OWNER saga:boot
 ; ============================================================================
@@ -1716,6 +1716,7 @@ paging_nvme_bar_mapped:
 .model_heap_done:
     call hp_mapping_reserve            ; dedicated high-RAM preservation page
     call boot_model_preload             ; verified boot-volume file, before final memory map
+    call boot_pci_root_snapshot          ; firmware PCI apertures, before final map/EBS
 
     ; --- 1249 §12 rung 3: re-validate the GOP mode record as the LAST act before
     ;     GetMemoryMap/ExitBootServices (ConSplitter may have re-modeset since the

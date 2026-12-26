@@ -1,6 +1,6 @@
 ;; MODULE dev/usb/xhci
 ;; LAYER 3
-;; EXPORTS xhci_legacy_observations, xhci_terminal_firmware_observations, xhci_terminal_quiesce, xhci_terminal_observations, xhci_discard_owner_at, xhci_power_iso_guard, xhci_power_iso_observations, xhci_power_command_guard, xhci_power_command_observations, xhci_storage_bdf, xhci_device_root_power_cycle, xhci_device_root_retire, xhci_readiness_snapshot, xhci_iso_fs_stop, xhci_iso_fs_error_scalar, xhci_iso_fs_stream_queue, xhci_iso_fs_stream_poll, xhci_iso_fs_stream_close, xhci_iso_fs_burst_queue, xhci_iso_fs_burst_poll, xhci_iso_fs_configure, xhci_iso_fs_queue, xhci_iso_fs_poll, xhci_hub_port_available, xhci_hc_generation, xhci_hid_child_connected, xhci_get_init_receipt, xhci_hid_root_retire, xhci_usb_selftest, xhci_get_maxports, xhci_read_portsc, xhci_hub_child_last, xhci_airlock_fault, xhci_airlock_status, xhci_interrupt_set_reset_hook, xhci_found, xhci_preservation_snapshot
+;; EXPORTS xhci_device_root_powered_empty, xhci_root_foreign_endpoint, xhci_legacy_observations, xhci_terminal_firmware_observations, xhci_terminal_quiesce, xhci_terminal_observations, xhci_discard_owner_at, xhci_power_iso_guard, xhci_power_iso_observations, xhci_power_command_guard, xhci_power_command_observations, xhci_storage_bdf, xhci_device_root_power_cycle, xhci_device_root_retire, xhci_readiness_snapshot, xhci_iso_fs_stop, xhci_iso_fs_error_scalar, xhci_iso_fs_stream_queue, xhci_iso_fs_stream_poll, xhci_iso_fs_stream_close, xhci_iso_fs_burst_queue, xhci_iso_fs_burst_poll, xhci_iso_fs_configure, xhci_iso_fs_queue, xhci_iso_fs_poll, xhci_hub_port_available, xhci_hc_generation, xhci_hid_child_connected, xhci_get_init_receipt, xhci_hid_root_retire, xhci_usb_selftest, xhci_get_maxports, xhci_read_portsc, xhci_hub_child_last, xhci_airlock_fault, xhci_airlock_status, xhci_interrupt_set_reset_hook, xhci_found, xhci_preservation_snapshot
 ;; IMPORTS usb/enum, bus/pci, bus/hal, core/dma, core/heap, core/time, boot/serial, boot/paging, bus/pci_claim
 ;; CAPS mmio dma
 ;; OWNER saga:usb
@@ -139,6 +139,7 @@ XHCI_TRB_XFER_EVENT equ 32
 XHCI_TRB_CMD_COMPLETION equ 33
 XHCI_TRB_PORT_STATUS_CHANGE equ 34 ; xHCI 1.2 Table 6-91; Port ID = dword0[31:24] (6.4.2.3)
 XHCI_TRB_RESET_ENDPOINT equ 14
+XHCI_TRB_STOP_ENDPOINT equ 15
 XHCI_TRB_SET_TR_DEQUEUE equ 16
 XHCI_TRB_NOOP_CMD equ 23          ; No Op Command (ring-control owner only, F.3.4)
 XHCI_CC_SUCCESS   equ 1
@@ -168,7 +169,9 @@ XHCI_DS_ERST      equ 0x3000
 XHCI_DS_IN        equ 0x4000
 XHCI_DS_OUT       equ XHCI_DS_IN + XHCI_MAX_SLOTS_EN * 0x1000
 XHCI_DS_EP0       equ XHCI_DS_OUT + XHCI_MAX_SLOTS_EN * XHCI_OUT_CTX_STRIDE
-XHCI_DS_SCR       equ XHCI_DS_EP0 + XHCI_MAX_SLOTS_EN * 0x1000
+XHCI_EP0_BOUNCE_BYTES equ 4096
+XHCI_DS_EP0BUF    equ XHCI_DS_EP0 + XHCI_MAX_SLOTS_EN * 0x1000
+XHCI_DS_SCR       equ XHCI_DS_EP0BUF + XHCI_MAX_SLOTS_EN * XHCI_EP0_BOUNCE_BYTES
 XHCI_DS_BYTES     equ XHCI_DS_SCR + 0x1000
 XHCI_SCRATCH_MAX  equ 128        ; proven source's bounded static pointer-array capacity
 XHCI_CMD_BUDGET_US equ 300000    ; 300 ms per transfer completion poll (bounded)
@@ -1612,6 +1615,8 @@ xhci_dma_bind:
     mov  [rel xhci_out_ctx], rdx
     lea  rdx, [rax + XHCI_DS_EP0]
     mov  [rel xhci_ep0_base], rdx
+    lea  rdx, [rax + XHCI_DS_EP0BUF]
+    mov  [rel xhci_ep0_data_base], rdx
     lea  rdx, [rax + XHCI_DS_SCR]
     mov  [rel xhci_scr_arr_base], rdx
     ret
@@ -1630,6 +1635,8 @@ xhci_dma_bind:
     mov  [rel xhci_out_ctx], rax
     lea  rax, [rel xhci_ep0_buf]
     mov  [rel xhci_ep0_base], rax
+    lea  rax, [rel xhci_ep0_data_buf]
+    mov  [rel xhci_ep0_data_base], rax
     lea  rax, [rel xhci_scratch_arr]
     mov  [rel xhci_scr_arr_base], rax
     ret
@@ -1658,6 +1665,7 @@ xhci_clear_device_state:
     mov  ecx, xhci_psc_events - xhci_psc_changed
     xor  eax, eax
     rep  stosb
+    mov  dword [rel xhci_ep0_busy], eax
     mov  dword [rel xhci_slot_quar], eax
     mov  dword [rel xhci_slot_parked], eax   ; PARK P4(a): reset releases every parked id
     mov  [rel xhci_cmd_out_seq], rax     ; F.3.2: a new controller generation has no command
@@ -3172,6 +3180,53 @@ xhci_hid_child_connected:
 
 %include "dev/usb/xhci_root_power.inc"
 
+; Read-only physical absence for the selected HC/root. EAX=1 powered empty,
+; 0 connected, -1 unavailable/unpowered. PPC=0 roots are always powered.
+; No retirement or ownership mutation; root power-cycle retirement deliberately
+; has different semantics and continues to use its original helper unchanged.
+xhci_device_root_powered_empty:
+    push rbx
+    push r12
+    sub rsp,8
+    mov ebx,esi
+    call xhci_hc_instance
+    cmp eax,-1
+    je .unknown
+    mov r12d,eax
+    call xhci_inst_live_for
+    cmp dword [rel xhci_found],1
+    jne .unknown
+    test ebx,ebx
+    jz .unknown
+    cmp ebx,[rel xhci_maxports]
+    ja .unknown
+    cmp ebx,XHCI_PORT_COUNT
+    jae .unknown
+    mov edi,ebx
+    call xhci_read_portsc_live       ; exactly one live PORTSC read
+    cmp eax,-1
+    je .unknown
+    test eax,1                     ; CCS
+    jnz .connected
+    lea rdx,[rel xhci_inst_ppc]
+    cmp dword [rdx+r12*4],0
+    je .empty
+    test eax,XHCI_PORTSC_PP
+    jz .unknown
+.empty:
+    mov eax,1
+    jmp .out
+.connected:
+    xor eax,eax
+    jmp .out
+.unknown:
+    mov eax,-1
+.out:
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
 ; Class-owned root retirement. RDI=original hc*, ESI=root port,
 ; EDX=retained HC generation, RCX=retained 16-byte usb_topo copy.
 ; EAX=0 confirmed disabled/reclaimed, 1 refused/unknown. Unlike the legacy HID
@@ -3247,6 +3302,50 @@ xhci_device_root_retire:
     pop  rbx
     ret
 
+; RDI=hc dev*, ESI=root port -> EAX=1 when the slot on that root has an active
+; endpoint other than interrupt IN, or the HC is unknown; 0 otherwise. HID only
+; ever configures interrupt IN, so 1 means another class holds the device.
+; Reads driver records only: no controller or device access.
+xhci_root_foreign_endpoint:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  r12, rdi
+    mov  ebx, esi
+    call xhci_hc_instance
+    cmp  eax, -1
+    je   .foreign
+    mov  rdi, r12
+    call xhci_inst_live_for
+    mov  esi, ebx
+    call xhci_interrupt_slot_for_port
+    test eax, eax
+    jz   .out
+    lea  rdx, [rel xhci_intr_states]
+    mov  ecx, XHCI_INTR_STATE_COUNT
+.endpoint:
+    cmp  byte [rdx + xhci_intr_ep.active], 1
+    jne  .next
+    cmp  byte [rdx + xhci_intr_ep.slot], al
+    jne  .next
+    cmp  byte [rdx + xhci_intr_ep.attributes], USB_EP_XFER_INTR
+    jne  .foreign
+    test byte [rdx + xhci_intr_ep.ep_addr], 0x80
+    jz   .foreign
+.next:
+    add  rdx, xhci_intr_ep_size
+    dec  ecx
+    jnz  .endpoint
+    xor  eax, eax
+    jmp  .out
+.foreign:
+    mov  eax, 1
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
 ; Retire an unplugged root device on its own controller. Only a confirmed
 ; Disable Slot permits clearing DMA endpoint storage and the reciprocal maps.
 ; A failed disable retains that storage and quarantines both owners until reset.
@@ -3254,6 +3353,8 @@ xhci_device_root_retire:
 ; Child teardown requires its exact parent port status; no hub re-enumeration.
 ; RDI=hc dev*, ESI=root port or child token. EAX=0 retired/already empty, 1 refused.
 ; On success EDX=0 root /1 child, so only roots earn reconnect records.
+; With EAX=1, EDX=2 says only that the root port has a device: nothing was tried
+; and nothing is quarantined. Any other refusal returns EDX=0.
 xhci_hid_root_retire:
     XHCI_POWER_GATE 1
     push rbx
@@ -3278,8 +3379,11 @@ xhci_hid_root_retire:
     mov  edi, r14d
     call xhci_read_portsc_live
     test eax, XHCI_PORTSC_CCS
-    jnz  .fail
+    jnz  .occupied
     jmp  .resolve
+.occupied:
+    mov  edx, 2
+    jmp  .refused
 .child:
     mov  rdi, r12
     mov  esi, r14d
@@ -3327,6 +3431,8 @@ xhci_hid_root_retire:
     bts  dword [rel xhci_slot_quar], ebx
     bts  dword [rel xhci_port_quar], r14d
 .fail:
+    xor  edx, edx
+.refused:
     mov  eax, 1
 .out:
     pop  r14
@@ -7510,15 +7616,38 @@ xhci_op_control:
     test eax, eax
     jz   .fail
     mov  ebx, eax                    ; validated slot id
+    bt   dword [rel xhci_ep0_busy], ebx
+    jc   .fail                      ; unresolved prior TD: never reuse its ring/buffer
     call xhci_ep0_recover_halt       ; a halt whose event another waiter drained
+    cmp  eax, -1
+    je   .fail
     movzx r10d, word [r15 + usb_setup.wLength]
     cmp  r10d, r12d                  ; never DMA beyond the caller's buffer
+    ja   .fail
+    cmp  r10d, XHCI_EP0_BOUNCE_BYTES
     ja   .fail
     test r10d, r10d
     jz   .setup_capacity_ok
     test r13, r13
     jz   .fail
 .setup_capacity_ok:
+    cmp  qword [rel xhci_ep0_data_base], 0
+    je   .fail
+    lock bts dword [rel xhci_ep0_busy], ebx
+    jc   .fail
+    ; The controller never receives a caller address, even on timeout.
+    call xhci_ep0_buffer             ; RSI = lifetime slot-local DMA page
+    mov  rdi, rsi
+    mov  ecx, r10d
+    test byte [r15 + usb_setup.bmRequestType], 0x80
+    jz   .copy_out
+    xor  eax, eax
+    rep  stosb                      ; no previous IN tail is exposed
+    jmp  .buffer_ready
+.copy_out:
+    mov  rsi, r13
+    rep  movsb                      ; snapshot OUT before publication
+.buffer_ready:
 
     ; SETUP stage.
     call xhci_ep0_current_trb
@@ -7548,7 +7677,8 @@ xhci_op_control:
     jz   .status_no_data
     call xhci_ep0_current_trb
     mov  [rel xhci_ctl_data_trb], rdi
-    mov  [rdi], r13
+    call xhci_ep0_buffer
+    mov  [rdi], rsi
     mov  [rdi + 8], r10d
     mov  eax, (XHCI_TRB_DATA << 10)
     test byte [r15 + usb_setup.bmRequestType], 0x80
@@ -7640,7 +7770,7 @@ xhci_op_control:
     inc  dword [rel xhci_ctl_events]
     cmp  dword [rel xhci_ctl_events], 4
     jb   .wait_td
-    jmp  .fail
+    jmp  .td_failed
 .td_failed:
 %if PAOS_LAB_HP_EP0_WITNESS
     ; Observe the failed transfer before the existing halt recovery changes it.
@@ -7653,7 +7783,7 @@ xhci_op_control:
     ; A STALL (or babble / transaction error) halts EP0 (xHCI 4.10.2), and a halted
     ; EP0 ignores its doorbell: without recovery every later control transfer on
     ; this slot times out. Clear it now; xhci_evt_cc keeps this transfer's code.
-    call xhci_ep0_recover_halt
+    call xhci_ep0_cancel
     cmp  dword [rel xhci_evt_cc], 6 ; STALL is distinguishable for HID SET_IDLE
     jne  .fail
     mov  rax, -2                     ; sign-extended: callers test RAX or EAX
@@ -7666,6 +7796,15 @@ xhci_op_control:
     mov  eax, r12d                   ; a residual larger than the request moved nothing
 .residual_ok:
     sub  r12d, eax
+    lfence                          ; matched STATUS precedes CPU copy
+    test byte [r15 + usb_setup.bmRequestType], 0x80
+    jz   .copied
+    call xhci_ep0_buffer
+    mov  rdi, r13
+    mov  ecx, r12d
+    rep  movsb
+.copied:
+    btr  dword [rel xhci_ep0_busy], ebx
 
     ; Observe only successful on-wire transfers. On the second distinct device,
     ; the observer re-enters this exact control seam to re-read device one.
@@ -7724,6 +7863,78 @@ xhci_op_control:
 ;   slot's Output Device Context (EP0 = DCI 1, right after the Slot Context).
 ;   Preserves xhci_evt_cc. clobbers: caller-saved.
 ; ---------------------------------------------------------------------------
+; J-008: buffer storage outlives every TD, including failed cancellation.
+; A failed command leaves busy set: no new TD can overwrite this slot's ring or
+; bounce page until confirmed Disable Slot/reclaim or controller reset. Other
+; slots continue. Preserve the original transfer cc (notably STALL).
+xhci_ep0_buffer:
+    mov  rsi, [rel xhci_ep0_data_base]
+    mov  ecx, ebx
+    dec  ecx
+    shl  rcx, 12
+    add  rsi, rcx
+    ret
+
+xhci_ep0_cancel:
+    XHCI_POWER_GATE 1
+    push r12
+    mov  r12d, [rel xhci_evt_cc]
+    mov  rax, [rel xhci_dcbaa]
+    test rax, rax
+    jz   .pinned
+    mov  rax, [rax + rbx*8]
+    test rax, rax
+    jz   .pinned
+    mov  ecx, [rel xhci_ctxsz]
+    mov  eax, [rax + rcx]
+    and  eax, 7
+    cmp  eax, XHCI_EP_STATE_HALTED
+    je   .halted
+    cmp  eax, 3                     ; already Stopped
+    je   .dequeue
+    cmp  eax, 1                     ; Running -> Stop Endpoint completion
+    jne  .pinned
+    xor  edi, edi
+    mov  esi, (XHCI_TRB_STOP_ENDPOINT << 10) | (1 << 16)
+    mov  eax, ebx
+    shl  eax, 24
+    or   esi, eax
+    call xhci_cmd_submit
+    cmp  eax, ebx
+    je   .dequeue
+    ; Context State Error can race a completed stop; only Stopped is safe.
+    mov  rax, [rel xhci_dcbaa]
+    mov  rax, [rax + rbx*8]
+    mov  ecx, [rel xhci_ctxsz]
+    mov  eax, [rax + rcx]
+    and  eax, 7
+    cmp  eax, 3
+    jne  .pinned
+.dequeue:
+    call xhci_ep0_current_trb
+    lea  r9, [rel xhci_ep0_pcs]
+    mov  eax, [r9 + rbx*4]
+    and  eax, 1
+    or   rdi, rax
+    mov  esi, (XHCI_TRB_SET_TR_DEQUEUE << 10) | (1 << 16)
+    mov  eax, ebx
+    shl  eax, 24
+    or   esi, eax
+    call xhci_cmd_submit
+    cmp  eax, ebx
+    jne  .pinned
+    jmp  .resolved
+.halted:
+    call xhci_ep0_recover_halt
+    cmp  eax, 1
+    jne  .pinned
+.resolved:
+    btr  dword [rel xhci_ep0_busy], ebx
+.pinned:
+    mov  [rel xhci_evt_cc], r12d
+    pop  r12
+    ret
+
 xhci_ep0_recover_halt:
     XHCI_POWER_GATE 1
     push r12
@@ -8072,6 +8283,7 @@ xhci_slot_reclaim:
     jne  .maps_done
     mov  dword [rdx + rcx*4], 0
 .maps_done:
+    btr  dword [rel xhci_ep0_busy], ebx ; Disable Slot completion ended DMA
     lea  rdx, [rel xhci_ep0_idx]
     mov  dword [rdx + rbx*4], 0
     lea  rdx, [rel xhci_ep0_pcs]
@@ -8100,6 +8312,9 @@ xhci_ep0_probe_mps:
     push r12
     push r13
     push r15
+    xor  r13d, r13d
+    lock bts dword [rel xhci_ep0_busy], ebx
+    jc   .print_common
     lea  r12, [rel xhci_probe_buf]
     mov  qword [r12], 0
     ; SETUP: GET_DESCRIPTOR(DEVICE, index 0, wLength 8), IDT, TRT = IN data stage
@@ -8123,6 +8338,7 @@ xhci_ep0_probe_mps:
     call xhci_ep0_advance
     ; STATUS OUT with IOC
     call xhci_ep0_current_trb
+    mov  [rel xhci_ctl_status_trb], rdi
     mov  qword [rdi], 0
     mov  dword [rdi + 8], 0
     mov  eax, (XHCI_TRB_STATUS << 10) | (1 << 5)
@@ -8142,6 +8358,10 @@ xhci_ep0_probe_mps:
     call xhci_evt_wait
     test eax, eax
     jz   .probe_failed
+    mov  rax, [rel xhci_evt_ptr]
+    cmp  rax, [rel xhci_ctl_status_trb]
+    jne  .probe_failed
+    btr  dword [rel xhci_ep0_busy], ebx
     cmp  byte [r12], 0x12                       ; bLength of a DEVICE descriptor
     jne  .probe_failed
     cmp  byte [r12 + 1], 0x01
@@ -8201,6 +8421,7 @@ xhci_ep0_probe_mps:
     call serial_string
     jmp  .print_common
 .probe_failed:
+    call xhci_ep0_cancel
     lea  rdi, [rel str_xhci_ep0_probefail]
     call serial_string
     mov  edi, [rel xhci_evt_cc]
@@ -10157,6 +10378,9 @@ xhci_evt_ring:   dq 0
 xhci_erst:       dq 0
 xhci_out_ctx:    dq 0
 xhci_in_ctx_base:  dq 0          ; this controller's input contexts (XHCI_MAX_SLOTS_EN pages)
+xhci_ep0_data_base: dq 0         ; persistent per-slot control DMA pages
+xhci_ep0_busy:     dd 0          ; unresolved TDs pin ring + bounce until resolved
+align 8
 xhci_ep0_base:     dq 0          ; this controller's EP0 rings (one page per slot)
 xhci_scr_arr_base: dq 0          ; this controller's scratchpad pointer array
 xhci_dma_set:      dq 0          ; 0 = the static set; else a heap extent (XHCI_DS_TOTAL)
@@ -10412,6 +10636,8 @@ xhci_out_ctx_buf: resb (XHCI_MAX_SLOTS_EN * XHCI_OUT_CTX_STRIDE)
                                          ; independent Output Device Contexts
 xhci_ep0_buf:     resb (XHCI_MAX_SLOTS_EN * 4096)
                                          ; one EP0 transfer ring per live slot
+xhci_ep0_data_buf: resb (XHCI_MAX_SLOTS_EN * XHCI_EP0_BOUNCE_BYTES)
+                                         ; lifetime DMA pages, never caller storage
 xhci_scratch_arr: resq XHCI_SCRATCH_MAX
                                          ; page-aligned (follows whole pages): 1 KiB, never crosses one
 ; CPU-only ownership table. DMA-visible endpoint rings and payload buffers are

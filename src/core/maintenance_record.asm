@@ -86,9 +86,213 @@ maintenance_nonzero32:
     movzx eax,al
     ret
 
+; PMEVv2 keeps the v1 geometry and all eight events. The redundant SHA256
+; slots at record+56 hold three (source digest, meaning digest) pairs in slots
+; 0..5; slots6..7 are zero. Fingerprints are reconstructed, never truncated.
+; Validate the actual CRC and metadata before building a private v1 projection.
+; No caller buffer is modified. Legacy v1 remains readable without migration.
+maintenance_event_wire_ok:
+    cmp word [rdi+4],ME_SEEN_VERSION
+    je maintenance_event_v2_ok
+    jmp maintenance_event_v1_ok
+
+maintenance_event_v2_ok:
+    push rbp
+    mov rbp,rsp
+    and rsp,-16
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx,rdi
+    cmp dword [rbx],ME_MAGIC
+    jne .bad
+    cmp word [rbx+6],ME_BYTES
+    jne .bad
+    cmp dword [rbx+12],0
+    jne .bad
+    cmp dword [rbx+1056],0
+    jne .bad
+    cmp dword [rbx+ME_COUNT],ME_CAPACITY
+    ja .bad
+    mov esi,ME_CRC_OFF
+    call pbm_crc32
+    cmp eax,[rbx+ME_CRC_OFF]
+    jne .bad
+    mov rsi,rbx
+    lea rdi,[rel maintenance_canonical]
+    mov ecx,ME_BYTES/8
+    rep movsq
+    lea rsi,[rbx+ME_RECORDS+ME_FINGERPRINT]
+    lea rdi,[rel maintenance_seen]
+    mov r13d,6
+.cache:
+    mov ecx,4
+    rep movsq
+    add rsi,ME_RECORD_BYTES-32
+    dec r13d
+    jnz .cache
+    xor r13d,r13d
+.records:
+    mov rax,r13
+    shl rax,7
+    lea r14,[rel maintenance_canonical+ME_RECORDS]
+    add r14,rax
+    cmp r13d,6
+    jb .fingerprint
+    lea rdi,[r14+ME_FINGERPRINT]
+    mov ecx,4
+    xor eax,eax
+    repe scasq
+    jne .bad
+.fingerprint:
+    lea rdi,[r14+ME_FINGERPRINT]
+    cmp r13d,[rbx+ME_COUNT]
+    jae .unused
+    lea rsi,[r14+8]
+    mov edx,48
+    call sha256_hash
+    test rax,rax
+    jnz .bad
+    jmp .next
+.unused:
+    mov ecx,4
+    xor eax,eax
+    rep stosq
+.next:
+    inc r13d
+    cmp r13d,ME_CAPACITY
+    jb .records
+    lea rdi,[rel maintenance_canonical]
+    mov word [rdi+4],ME_VERSION
+    mov esi,ME_CRC_OFF
+    call pbm_crc32
+    mov [rel maintenance_canonical+ME_CRC_OFF],eax
+    lea rdi,[rel maintenance_canonical]
+    call maintenance_event_v1_ok
+    test eax,eax
+    jz .bad
+    xor r13d,r13d
+.source:
+    mov rax,r13
+    shl rax,6
+    lea r14,[rel maintenance_seen]
+    add r14,rax
+    mov rdi,r14
+    call maintenance_nonzero32
+    mov r12d,eax
+    lea rdi,[r14+32]
+    call maintenance_nonzero32
+    cmp eax,r12d                       ; pair absent or both full hashes
+    jne .bad
+    xor r12d,r12d
+    xor ecx,ecx
+    lea rdx,[rel maintenance_canonical+ME_RECORDS]
+.find_latest:
+    cmp ecx,[rbx+ME_COUNT]
+    jae .latest
+    mov eax,r13d
+    inc eax
+    cmp [rdx+ME_SOURCE],eax
+    jne .advance
+    mov r12,rdx
+.advance:
+    add rdx,ME_RECORD_BYTES
+    inc ecx
+    jmp .find_latest
+.latest:
+    test r12,r12
+    jnz .compare
+    cmp qword [rbx+ME_DROPPED],0
+    jne .next_source                   ; latest source may have been evicted
+    mov rdi,r14
+    call maintenance_nonzero32
+    test eax,eax
+    jnz .bad                           ; no history before first eviction
+    jmp .next_source
+.compare:
+    mov rdi,r14
+    lea rsi,[r12+ME_SOURCE_DIGEST]
+    mov ecx,4
+    repe cmpsq
+    jne .bad
+    lea rdi,[r14+32]
+    lea rsi,[r12+ME_FINGERPRINT]
+    mov ecx,4
+    repe cmpsq
+    jne .bad
+.next_source:
+    inc r13d
+    cmp r13d,3
+    jb .source
+    mov eax,1
+    jmp .done
+.bad:
+    xor eax,eax
+.done:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    mov rsp,rbp
+    pop rbp
+    ret
+
+; Derive the latest digest/meaning for each source from a validated legacy
+; store. Read-only upgrade preparation; only a later real append persists v2.
+maintenance_seen_from_work:
+    lea rdi,[rel maintenance_seen]
+    xor eax,eax
+    mov ecx,192/8
+    rep stosq
+    lea rdx,[rel maintenance_work+ME_RECORDS]
+    mov r8d,[rel maintenance_work+ME_COUNT]
+.loop:
+    test r8d,r8d
+    jz .done
+    mov eax,[rdx+ME_SOURCE]
+    dec eax
+    shl eax,6
+    lea rdi,[rel maintenance_seen]
+    add rdi,rax
+    lea rsi,[rdx+ME_SOURCE_DIGEST]
+    mov ecx,4
+    rep movsq
+    lea rsi,[rdx+ME_FINGERPRINT]
+    mov ecx,4
+    rep movsq
+    add rdx,ME_RECORD_BYTES
+    dec r8d
+    jmp .loop
+.done:
+    ret
+
+; Work is a validated logical v1 store; cache already includes this append.
+; Encode in place with no change to event fields, count, sequence or budget.
+maintenance_seen_pack:
+    lea rdi,[rel maintenance_work+ME_RECORDS+ME_FINGERPRINT]
+    lea rsi,[rel maintenance_seen]
+    mov edx,6
+.loop:
+    mov ecx,4
+    rep movsq
+    add rdi,ME_RECORD_BYTES-32
+    dec edx
+    jnz .loop
+    xor eax,eax
+    mov edx,2
+.zero:
+    mov ecx,4
+    rep stosq
+    add rdi,ME_RECORD_BYTES-32
+    dec edx
+    jnz .zero
+    mov word [rel maintenance_work+4],ME_SEEN_VERSION
+    ret
+
 ; RDI=fixed1064B, EAX=1 only for complete canonical schema/CRC/fingerprints.
 ; All unused bytes zero. Sequence is contiguous, no wrapping/dropped ambiguity.
-maintenance_event_wire_ok:
+maintenance_event_v1_ok:
     push rbp
     mov rbp,rsp
     and rsp,-16
@@ -326,9 +530,18 @@ maintenance_event_append:
     test eax,eax
     jz .unknown                         ; preserve unknown store
     lea rsi,[rel maintenance_verify]
+    cmp word [rsi+4],ME_SEEN_VERSION
+    jne .legacy
+    lea rsi,[rel maintenance_canonical]
     lea rdi,[rel maintenance_work]
     mov ecx,ME_BYTES/8
     rep movsq
+    jmp .dedup
+.legacy:
+    lea rdi,[rel maintenance_work]
+    mov ecx,ME_BYTES/8
+    rep movsq
+    call maintenance_seen_from_work
     jmp .dedup
 .empty:
     lea rdi,[rel maintenance_work]
@@ -339,12 +552,13 @@ maintenance_event_append:
     mov word [rel maintenance_work+4],ME_VERSION
     mov word [rel maintenance_work+6],ME_BYTES
     mov qword [rel maintenance_work+ME_NEXT],1
+    call maintenance_seen_from_work
 .dedup:
     xor r13d,r13d
     lea r14,[rel maintenance_work+ME_RECORDS]
 .find:
     cmp r13d,[rel maintenance_work+ME_COUNT]
-    jae .append
+    jae .seen
     lea rdi,[r14+ME_SOURCE_DIGEST]
     lea rsi,[rel maintenance_candidate+ME_SOURCE_DIGEST]
     mov ecx,4
@@ -361,6 +575,23 @@ maintenance_event_append:
     add r14,ME_RECORD_BYTES
     inc r13d
     jmp .find
+.seen:
+    mov eax,[rel maintenance_candidate+ME_SOURCE]
+    dec eax
+    shl eax,6
+    lea rdi,[rel maintenance_seen]
+    add rdi,rax
+    lea rsi,[rel maintenance_candidate+ME_SOURCE_DIGEST]
+    mov ecx,4
+    repe cmpsq
+    jne .append
+    ; RDI advanced to the paired full meaning fingerprint.
+    lea rsi,[rel maintenance_candidate+ME_FINGERPRINT]
+    mov ecx,4
+    repe cmpsq
+    jne .invalid
+    mov eax,1
+    jmp .done
 .append:
     cmp qword [rel maintenance_writes],ME_CAPACITY
     jae .budget
@@ -385,6 +616,18 @@ maintenance_event_append:
     mov rdi,r14
     mov ecx,ME_RECORD_BYTES/8
     rep movsq
+    mov eax,[rel maintenance_candidate+ME_SOURCE]
+    dec eax
+    shl eax,6
+    lea rdi,[rel maintenance_seen]
+    add rdi,rax
+    lea rsi,[rel maintenance_candidate+ME_SOURCE_DIGEST]
+    mov ecx,4
+    rep movsq
+    lea rsi,[rel maintenance_candidate+ME_FINGERPRINT]
+    mov ecx,4
+    rep movsq
+    call maintenance_seen_pack
     lea rdi,[rel maintenance_work]
     mov esi,ME_CRC_OFF
     call pbm_crc32
@@ -447,7 +690,8 @@ maintenance_event_append:
     ret
 
 ; EDI page0..7 -> same read-only snapshot. Page=header32+record128+SHA256
-; exact1064B stored bytes. Missing page has zero record with valid header/hash.
+; exact1064B stored bytes. Missing v2 pages retain metadata in the raw slot;
+; their event fields are zero and their preview remains missing.
 ; EAX=1 record,0 missing,2 unavailable,3 unknown,4 invalid index.
 maintenance_event_page:
     push rbp
@@ -475,14 +719,15 @@ maintenance_event_page:
     call sha256_hash
     test rax,rax
     jnz .unknown
-    cmp ebx,[rel maintenance_snapshot+ME_COUNT]
-    jae .missing
+    mov r12d,ebx
     shl ebx,7
     lea rsi,[rel maintenance_snapshot+ME_RECORDS]
     add rsi,rbx
     lea rdi,[rel maintenance_page+32]
     mov ecx,ME_RECORD_BYTES/8
     rep movsq
+    cmp r12d,[rel maintenance_snapshot+ME_COUNT]
+    jae .missing
     mov eax,1
     jmp .done
 .missing:
@@ -536,6 +781,15 @@ maintenance_event_preview:
     call maintenance_preview_text
     jmp .done
 .event:
+    lea rdi,[rel maintenance_hash]
+    lea rsi,[rel maintenance_page+32+8]
+    mov edx,48
+    call sha256_hash
+    test rax,rax
+    jz .fingerprint_ready
+    mov byte [rel maintenance_preview_overflow],1
+    jmp .done
+.fingerprint_ready:
     lea rsi,[rel maintenance_str_sequence]
     call maintenance_preview_text
     mov rdi,[rel maintenance_page+32]
@@ -596,7 +850,7 @@ maintenance_event_preview:
     call maintenance_preview_digest
     lea rsi,[rel maintenance_str_fingerprint]
     call maintenance_preview_text
-    lea rdi,[rel maintenance_page+32+ME_FINGERPRINT]
+    lea rdi,[rel maintenance_hash]
     call maintenance_preview_digest
     lea rsi,[rel maintenance_str_digest]
     call maintenance_preview_text
@@ -725,6 +979,8 @@ maintenance_size: dq 0
 maintenance_attrs: dd 0
 align 8
 maintenance_hash: times 32 db 0
+maintenance_canonical: times ME_BYTES db 0
+maintenance_seen: times 192 db 0
 maintenance_candidate: times ME_RECORD_BYTES db 0
 maintenance_work: times ME_BYTES db 0
 maintenance_verify: times ME_BYTES db 0

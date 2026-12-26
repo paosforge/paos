@@ -14,7 +14,7 @@
 ;   clipboard  (service)  the shared clipboard (S7: content)  native CLIPINFO / CLIPGET / CLIPSET
 ;   window     (desktop)  the window manager's slots (S6)     native WINDOWS / FOCUSED / WINGEOM /
 ;                                                             FOCUS / RAISE / MIN / MAX / CLOSE /
-;                                                             WINMOVE / WINRESIZE
+;                                                             WINMOVE / WINRESIZE / WINNEW / ALTTAB
 ;
 ; As in slices 1 to 4, an edge only PLANS a native verb and argument;
 ; svc/command_hook dispatches it with the caller's own source, principal,
@@ -56,7 +56,10 @@
 ;     leading zero (the native clamps the window on screen). Every window native
 ;     keeps its own lock and slot-owner gates (session_shell_require_unlocked,
 ;     wmx_req_may_act), which see the caller's principal through the nested
-;     request. WINNEW / WINOPEN / WINCLOSE / ALTTAB are not typed.
+;     request. SET window next plans ALTTAB. SET window open <title> <x> <y>
+;     <w> <h> plans WINNEW, with a 1..39-byte printable non-space title and
+;     four canonical geometry values. WINNEW keeps its original owner and
+;     opens behind active human work. WINOPEN / WINCLOSE are not typed.
 ; Every unsupported op answers "hook na".
 ; Identities: clock, taskbar[:<WM slot>], lock, wallpaper, clipboard, window[:<WM slot>|guest].
 ; SET window:guest show plans RAISE GUEST: owner-only explicit show/reopen of
@@ -69,6 +72,7 @@ HDK_ASSET_MAX      equ 31
 HDK_TZ_MAX_MIN     equ 840             ; TZSET's clamp
 HDK_GEOM_DIGITS    equ 4
 HDK_GEOM_MAX       equ 9999            ; a move/size value; the native clamps the window on screen
+HDK_TITLE_MAX      equ 39              ; gui/window_mgmt WMX_TITLE_MAX minus NUL
 HDK_MEDIA_MAX      equ 63              ; svc/clipboard CLIP_MEDIA_MAX (pinned by the host test)
 HDK_CHAT_OUT_CAP   equ 640             ; gui/chat_app CHAT_OUT_MAX, chat_out_buf's size (pinned by the host test)
 %if HDK_CHAT_OUT_CAP >= HOOK_OUT_MAX
@@ -333,6 +337,8 @@ hdk_asset_name:
 ; ---------------------------------------------------------------------------
 ; clock edge. plan(EDI op, RSI inst, RDX rest) -> RAX native verb name / 0, EDX reason
 ;   GET clock                     CLOCK
+;   GET clock paint               CLOCK PAINT (read-only paint record)
+;   GET clock rules               CLOCK RULES (read-only converter results)
 ;   SET clock zone <name>         TZSET <name>
 ;   SET clock offset <[+-]min>    TZSET <[+-]min>
 ; ---------------------------------------------------------------------------
@@ -352,8 +358,31 @@ hook_clock_plan:
     jmp  .out
 .get:
     cmp  byte [r12], 0
-    jne  .bad
+    jne  .read_selector
     call command_hook_arg_reset
+    lea  rax, [rel str_hdk_verb_clock]
+    jmp  .out
+.read_selector:
+    ; OBSERVE retains only its existing clock metadata witness. The core
+    ; presents OBSERVE as GET to planners, so inspect the original operation.
+    cmp  dword [rel hook_p_op], HOP_OBSERVE
+    je   .bad
+    mov  rdi, r12
+    lea  rbx, [rel str_hdk_arg_paint]
+    mov  rsi, rbx
+    call command_hook_word_eq
+    test eax, eax
+    jnz  .read_plan
+    mov  rdi, r12
+    lea  rbx, [rel str_hdk_arg_rules]
+    mov  rsi, rbx
+    call command_hook_word_eq
+    test eax, eax
+    jz   .bad
+.read_plan:
+    call command_hook_arg_reset
+    mov  rdi, rbx
+    call command_hook_arg_str
     lea  rax, [rel str_hdk_verb_clock]
     jmp  .out
 .set:
@@ -827,6 +856,8 @@ hook_window_plan:
     lea  rax, [rel str_hdk_verb_wingeom]
     jmp  .out
 .set:
+    cmp  byte [r12], 0
+    je   .lifecycle
     mov  rdi, r12
     lea  rsi, [rel str_hdk_word_guest]
     call command_hook_word_eq
@@ -907,6 +938,61 @@ hook_window_plan:
     call command_hook_arg_str
     mov  rax, rbx
     jmp  .out
+.lifecycle:
+    mov  rdi, r13
+    lea  rsi, [rel str_hdk_word_next]
+    call command_hook_word_eq
+    test eax, eax
+    jz   .open
+    call command_hook_arg_reset
+    lea  rax, [rel str_hdk_verb_alttab]
+    jmp  .out
+.open:
+    mov  rdi, r13
+    lea  rsi, [rel str_hdk_word_open]
+    call command_hook_after_word
+    test rax, rax
+    jz   .bad
+    mov  r13, rax                         ; preserve the exact native arguments
+    mov  rdi, rax
+    xor  ecx, ecx
+.title:
+    movzx eax, byte [rdi]
+    cmp  eax, ' '
+    je   .title_end
+    cmp  eax, 33
+    jb   .bad
+    cmp  eax, 126
+    ja   .bad
+    inc  ecx
+    cmp  ecx, HDK_TITLE_MAX
+    ja   .bad                             ; refuse, never truncate the title
+    inc  rdi
+    jmp  .title
+.title_end:
+    test ecx, ecx
+    jz   .bad
+    inc  rdi
+    mov  ebx, 4
+.geometry:
+    mov  edx, HDK_GEOM_MAX
+    call hdk_dec_tok
+    test eax, eax
+    jz   .bad
+    dec  ebx
+    jz   .end_geometry
+    cmp  byte [rsi], ' '
+    jne  .bad
+    lea  rdi, [rsi + 1]
+    jmp  .geometry
+.end_geometry:
+    cmp  byte [rsi], 0
+    jne  .bad
+    call command_hook_arg_reset
+    mov  rdi, r13
+    call command_hook_arg_str
+    lea  rax, [rel str_hdk_verb_winnew]
+    jmp  .out
 .bad:
     mov  edx, HOOK_PLAN_BADARG
 .none:
@@ -969,11 +1055,11 @@ str_hdk_kind_service:     db "service", 0
 str_hdk_kind_desktop:     db "desktop", 0
 str_hdk_kind_session:     db "session", 0
 
-str_hdk_clock_schema:     db "inst=none get=CLOCK{utc_s,tz_min,wall_valid,shown,zone,src} set=zone <name [A-Za-z0-9/_+-]{1,32}, first a letter>:TZSET <name>(unknown zone: TZSET refuses, state kept)|offset <[+-]0..840>:TZSET <minutes> observe=tz_min,wall_valid,zone,src list=na input=na cancel=na", 0
+str_hdk_clock_schema:     db "inst=none get=CLOCK{utc_s,tz_min,wall_valid,shown,zone,src}|paint:CLOCK PAINT{paint_n_tilde,paint_n_blank,paint_ovf,paint_commit_mono_us,paint_commit_origin,paint,paint_last,paint_clear}|rules:CLOCK RULES{clock_rules,count,values} set=zone <name [A-Za-z0-9/_+-]{1,32}, first a letter>:TZSET <name>(unknown zone: TZSET refuses, state kept)|offset <[+-]0..840>:TZSET <minutes> observe=tz_min,wall_valid,zone,src list=na input=na cancel=na", 0
 str_hdk_taskbar_schema:   db "inst=none|<wm_slot 0..15> get=TASKBAR{n,TB[j] win,state,rect,title} set=<slot> attention 0|1:WINATTN <slot> <0|1>(a live window only) observe=the row(GUARD,BAT cells too) list=na input=na cancel=na", 0
 str_hdk_lock_schema:      db "inst=none get=LOCKSTATE{form,slot,locked,principal,desktop,rendered,badge_*} set=on:LOCK(unlock is not typed: the password goes to the sign-in form) observe=form,locked,desktop,rendered,badge_dismissed list=na input=na cancel=na", 0
 str_hdk_wallpaper_schema: db "inst=none get=WALLPAPER{mode,src,fit} set=image <asset [a-z0-9._-]{1,31} with a dot>:WALLPAPER <asset>|token desktop|default|taskbar_normal:WALLPAPER token <name>(owner) observe=mode,src list=na input=na cancel=na", 0
-str_hdk_window_schema:    db "inst=none|<wm_slot 0..15>|guest list=WINDOWS{WIN[i] title,state} get=FOCUSED{FOCUSED,widget}|<slot>:WINGEOM <slot>{x,y,w,h} set=<slot> focus|raise|min|max|close:<that native> <slot>|move <x> <y>:WINMOVE|size <w> <h>:WINRESIZE (0..9999, no leading zero; the native clamps; its lock and slot-owner gates apply) set=guest show:RAISE GUEST (owner-only live graphical guest; reopen/restore/raise, no restart or capture) observe=FOCUSED,widget|x,y,w,h input=na cancel=na", 0
+str_hdk_window_schema:    db "inst=none|<wm_slot 0..15>|guest list=WINDOWS{WIN[i] title,state} get=FOCUSED{FOCUSED,widget}|<slot>:WINGEOM <slot>{x,y,w,h} set=<slot> focus|raise|min|max|close:<that native> <slot>|move <x> <y>:WINMOVE|size <w> <h>:WINRESIZE (0..9999, no leading zero; the native clamps; its lock and slot-owner gates apply) set=guest show:RAISE GUEST (owner-only live graphical guest; reopen/restore/raise, no restart or capture) set=none next:ALTTAB|open <title> <x> <y> <w> <h>:WINNEW (title 1..39 printable non-space bytes; geometry 0..9999 canonical; native owner, lock and focus gates apply; opens behind human work) observe=FOCUSED,widget|x,y,w,h input=na cancel=na", 0
 str_hdk_clipboard_schema: db "inst=none get=CLIPINFO{media_type,kind,bytes,provenance,generation}(metadata only)|content <media>:CLIPGET <media>(content; CLIPBOARD_READ) set=text <media> inline <payload>:CLIPSET <media> inline <payload>(byte-exact; a line over 191 bytes is refused, never cut) observe=CLIPINFO media_type,kind,bytes,generation(never content) list=na input=na cancel=na", 0
 
 str_hdk_clock_witness:     db " tz_min=",0," wall_valid=",0," zone=",0," src=",0,0
@@ -983,6 +1069,8 @@ str_hdk_window_witness:    db " FOCUSED=",0," widget=",0," x=",0," y=",0," w=",0
 str_hdk_clipboard_witness: db " media_type=",0," kind=",0," bytes=",0," generation=",0,0
 
 str_hdk_verb_clock:       db "CLOCK", 0
+str_hdk_arg_paint:        db "PAINT", 0
+str_hdk_arg_rules:        db "RULES", 0
 str_hdk_verb_tzset:       db "TZSET", 0
 str_hdk_verb_taskbar:     db "TASKBAR", 0
 str_hdk_verb_winattn:     db "WINATTN", 0
@@ -1004,6 +1092,10 @@ str_hdk_word_size:        db "SIZE", 0
 str_hdk_word_guest: db "GUEST",0
 str_hdk_word_show: db "SHOW",0
 str_hdk_verb_raise: db "RAISE",0
+str_hdk_word_next:        db "NEXT", 0
+str_hdk_word_open:        db "OPEN", 0
+str_hdk_verb_alttab:      db "ALTTAB", 0
+str_hdk_verb_winnew:      db "WINNEW", 0
 str_hdk_window_unterm:    db " hook err=window_reply_unterminated", 0
 str_hdk_word_zone:        db "ZONE", 0
 str_hdk_word_offset:      db "OFFSET", 0

@@ -1,8 +1,8 @@
 ;; MODULE gui/terminal_consent
 ;; LAYER 6
 ;; PURPOSE Native Terminal B consent, continuous read notice, exact physical approvals.
-;; EXPORTS terminal_consent_configure, terminal_consent_init, terminal_consent_tick, terminal_consent_present, terminal_consent_visible, terminal_consent_draw, terminal_consent_press
-;; IMPORTS gui/compose_job, gui/present_idle, gui/window_mgmt, gui/widget, gui/window, gui/taskbar, gui/wm_pointer, gui/calendar, gui/snapshot, gui/start_programs, sec/session, sec/principal, svc/command, svc/command_auth, dev/input/ps2, boot/gop, core/time
+;; EXPORTS terminal_consent_declare, terminal_consent_reply_retire, terminal_consent_configure, terminal_consent_init, terminal_consent_tick, terminal_consent_present, terminal_consent_visible, terminal_consent_draw, terminal_consent_press
+;; IMPORTS gui/command_gui, gui/compose_job, gui/present_idle, gui/window_mgmt, gui/widget, gui/window, gui/taskbar, gui/wm_pointer, gui/calendar, gui/snapshot, gui/start_programs, sec/session, sec/principal, svc/command, svc/command_auth, dev/input/ps2, boot/gop, core/time
 ;; CAPS CAP_GUI
 ;; OWNER saga:live_terminal_consent
 ; Codex / rc-live-claude. No executor, policy store or guest-callable approval.
@@ -1254,6 +1254,116 @@ tc_page_presented:
     mov byte [rel tc_page_present_pending],0
 .out:
     ret
+
+; TERMINALCONSENT_COMMAND_BEGIN
+; Read cached presentation only. No grant polling, approval, cancellation,
+; local key/pointer synthesis, arming state, request identity or token.
+terminal_consent_declare:
+    lea  rdi, [rel str_verb_terminalconsent]
+    lea  rsi, [rel cmd_verb_terminalconsent]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_terminalconsent:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call terminal_consent_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call terminal_consent_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+terminal_consent_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 cached pending,2 shown,3 focused. tc_scan is the
+; original bounded, read-only title/chrome-owner/generation identity check.
+; No snapshot descriptor, approval answer or captured authority is examined.
+terminal_consent_read_state:
+    push rbx
+    xor  r8d, r8d
+    cmp  byte [rel tc_initialized], 1
+    jne  .out
+    or   r8d, 1
+    cmp  qword [rel tc_id], 0
+    je   .window
+    or   r8d, 2
+.window:
+    call tc_scan
+    cmp  eax, -1
+    je   .out
+    mov  ebx, eax
+    lea  rdx, [rel wm_state]
+    cmp  dword [rdx + rbx*4], WM_VISIBLE
+    jne  .out
+    or   r8d, 4
+    cmp  ebx, [rel wm_focus]
+    jne  .out
+    or   r8d, 8
+.out:
+    mov  eax, r8d
+    pop  rbx
+    ret
+
+terminal_consent_reply:
+    push rbx
+    call terminal_consent_read_state
+    mov  ebx, eax
+    lea  rdi, [rel str_tcr_initialized]
+    call gui_out_str
+    mov  edi, ebx
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_tcr_pending]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 1
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_tcr_shown]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 2
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_tcr_focused]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 3
+    and  edi, 1
+    call gui_out_dec
+    mov  byte [rel gui_out_ready], 1
+    pop  rbx
+    ret
+
+str_verb_terminalconsent: db "TERMINALCONSENT", 0
+str_tcr_initialized: db " TERMINALCONSENT initialized=", 0
+str_tcr_pending: db " pending=", 0
+str_tcr_shown: db " shown=", 0
+str_tcr_focused: db " focused=", 0
+; TERMINALCONSENT_COMMAND_END
 
 tc_title: db 'Terminal access',0
 tc_tray_idle: db 'TERMINAL',0

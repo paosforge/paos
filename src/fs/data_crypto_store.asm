@@ -695,7 +695,7 @@ dcb_scratch_write:
     mov  rsi, r12
     mov  edx, 1
     mov  rcx, r13
-    call blk_write
+    call blk_write_gap                   ; fixed raw sector: the checked entry (no partition)
     test eax, eax
     jnz  .fail
     mov  rdi, rbx

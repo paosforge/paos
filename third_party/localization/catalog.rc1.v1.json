@@ -145,6 +145,7 @@
       "power.failure.target": "Boot target may still be set",
       "power.failure.unknown": "Power action did not finish",
       "power.failure.windows": "No Windows entry could be armed",
+      "power.failure.windows_try": "Try Windows return not verified",
       "power.failure.work": "Storage work active; try later",
       "site.06197d2365cd5ac8064db72e": "ssh: every TCP connection slot is in use (close a session and retry)",
       "site.0a9cb8753f6f0ad4b4db8340": "Shut down refused: a disk could not be flushed, so power was left on (try again)",
@@ -1629,9 +1630,17 @@
       "key": "owner.stage.disclosure",
       "notes": "T5-9 staged-owner continuation (security/consent, critical). Machine-authored translations (BOOT 2026-11-15); rc-sec read and rc-input back translation of the drafts (120438/120439); native-language evaluation not claimed.",
       "params": {}
+    },
+    {
+      "critical": true,
+      "english": "Try Windows return not verified",
+      "id": 4649,
+      "key": "power.failure.windows_try",
+      "notes": "English fallback for read-only Try Windows return; other locales and actual localized widget proof remain pending.",
+      "params": {}
     }
   ],
   "revision": 1,
   "schema": "paos.pcat.source.v1",
-  "sites_sha256": "f05f7ea366b1d120460e64986c0473ce6185b226486c06003ed9f780cd0df4d8"
+  "sites_sha256": "521152734d5a81c6f86f91797d2546cc7b3d99ab0bd7393bf08bf477482e7721"
 }

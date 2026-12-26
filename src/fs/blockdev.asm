@@ -1,6 +1,6 @@
 ;; MODULE fs/blockdev
 ;; LAYER 4
-;; EXPORTS blk_write_dispatches, blk_write_dispatch_wrapped, blk_registered_at, blk_storage_identity, blk_members_snapshot, blk_census_snapshot_v2, blk_census_snapshot, blk_init, blk_register, blk_deregister, blk_select, blk_find_named, blk_iter_after, blk_iter_all_after, blk_find_prefix_after, blk_validate_range, blk_read, blk_write, blk_write_owned, blk_flush, blk_flush_failures, blk_identify, blk_reinit, blk_selftest, blk_registered_count, persist_gap_lock_acquire, persist_gap_lock_release
+;; EXPORTS blk_write_gap, blk_gap_inside, blk_write_dispatches, blk_write_dispatch_wrapped, blk_registered_at, blk_storage_identity, blk_members_snapshot, blk_census_snapshot_v2, blk_census_snapshot, blk_init, blk_register, blk_deregister, blk_select, blk_find_named, blk_iter_after, blk_iter_all_after, blk_find_prefix_after, blk_validate_range, blk_read, blk_write, blk_write_owned, blk_flush, blk_flush_failures, blk_identify, blk_reinit, blk_selftest, blk_registered_count, persist_gap_lock_acquire, persist_gap_lock_release
 ;; IMPORTS dev/blk/ahci, dev/blk/nvme, dev/blk/usb_msd, dev/blk/ramblk, dev/blk/nullblk, boot/serial, core/heap, core/lock, dev/blk/vmd, fs/storage_access, dev/usb/xhci, fs/guest_volume
 ;; CAPS
 ;; OWNER saga:storage
@@ -767,9 +767,302 @@ blk_cksum:
 .done:
     ret
 
+; ---- THE checked raw-sector entry (rc-root 2026-12-17 21:19) ----------------
+; blk_write_gap(RDI = dev, RSI = first LBA, RDX = count 1..BLK_GAP_MAX, RCX = buf)
+; -> RAX 0 / the blk_write result; -1 refused with no write. Every raw writer
+; of a fixed LBA outside a file system (BLKWRITE, BLK_RW, the session-restore
+; self-test, the DATA-record scratch slots, REINIT's sector 7, the HP persist
+; manifest) writes only through here: each sector of the request must lie in no
+; partition of a valid MBR or GPT on that device and be none of that table's
+; own sectors (blk_gap_inside), and a table that cannot be read or parsed
+; refuses. One typed serial line per refusal.
+; File systems, boot-slot/ESP writes and the installer write inside partitions
+; by design under their own admission and keep calling blk_write.
+; Preserves RBX, RBP, R12-R15.
+BLK_GAP_MAX equ 8
+blk_write_gap:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  rbx, rdi
+    mov  r12, rsi
+    mov  r13, rdx
+    mov  r14, rcx
+    test r13, r13
+    jz   .bad
+    cmp  r13, BLK_GAP_MAX
+    ja   .bad
+    mov  rax, r12
+    add  rax, r13
+    jc   .bad
+    xor  r15d, r15d
+.each:
+    mov  rdi, rbx
+    lea  rsi, [r12 + r15]
+    call blk_gap_inside
+    test rax, rax
+    jnz  .refused
+    inc  r15
+    cmp  r15, r13
+    jb   .each
+    mov  rdi, rbx
+    mov  rsi, r12
+    mov  rdx, r13
+    mov  rcx, r14
+    call blk_write
+    jmp  .out
+.refused:
+    lea  rdi, [rel str_blk_gap_inpart]    ; inside a partition
+    cmp  rax, 1
+    je   .say
+    lea  rdi, [rel str_blk_gap_meta]      ; the partition table's own sectors
+    cmp  rax, 2
+    je   .say
+    lea  rdi, [rel str_blk_gap_ptable]    ; the table cannot be read or parsed
+.say:
+    call serial_string
+    lea  rdi, [r12 + r15]
+    call serial_hex64
+    lea  rdi, [rel str_blk_gap_tail]
+    call serial_string
+.bad:
+    mov  rax, -1
+.out:
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; blk_gap_inside(RDI = dev, RSI = LBA) -> RAX 0: neither a partition nor the
+; partition table holds that LBA, or the device has no partition table at all
+; (no "EFI PART" at LBA 1 and no 0x55AA at LBA 0); 1: a GPT or MBR partition
+; holds it; 2: it is partition-table metadata (LBA 0 under an MBR or a GPT; the
+; primary GPT header; the primary entry array; the backup header at the
+; primary's AlternateLBA; the backup entry array that backup header records);
+; -1: a table cannot be read or parsed (refuse). Reads only, in logical sectors
+; (512..4096 bytes). MBR: status 0x00/0x80, type 0 unused, 0xEE only beside a
+; GPT header, extended containers count as partitions, a zero-length used entry
+; is malformed. GPT: MyLBA 1, header 92..sector bytes, entries at LBA >= 2,
+; 128..sector-byte entries that tile a sector, at most BLK_PT_ENTRIES_MAX;
+; first <= last; AlternateLBA > 1; the backup header must read, say "EFI PART",
+; name itself (MyLBA = AlternateLBA) and carry the same entry count and size.
+; Both tables are checked when present. Preserves RBX, R12-R15.
+BLK_PT_MAX         equ 4096
+BLK_PT_ENTRIES_MAX equ 1024
+blk_gap_inside:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  rbx, rdi
+    mov  r12, rsi
+    xor  r15d, r15d                      ; 1 = a GPT header was seen
+    test rbx, rbx
+    jz   .bad
+    mov  rax, [rbx + dev.info]
+    test rax, rax
+    jz   .bad
+    mov  r13d, [rax + blk_info.logical_sector_bytes]
+    test r13d, r13d
+    jnz  .ss
+    mov  r13d, [rax + blk_info.sector_size]
+.ss:
+    cmp  r13d, 512
+    jb   .bad
+    cmp  r13d, BLK_PT_MAX
+    ja   .bad
+    test r13d, 511
+    jnz  .bad
+    mov  esi, 1                          ; GPT header
+    call .read
+    jnz  .bad
+    mov  rax, 0x5452415020494645         ; "EFI PART"
+    cmp  [rel blk_pt_sector], rax
+    jne  .mbr
+    mov  r15d, 1
+    mov  eax, [rel blk_pt_sector + 12]   ; header size
+    cmp  eax, 92
+    jb   .bad
+    cmp  eax, r13d
+    ja   .bad
+    cmp  qword [rel blk_pt_sector + 24], 1
+    jne  .bad
+    mov  r14, [rel blk_pt_sector + 72]   ; partition entry array LBA
+    cmp  r14, 2
+    jb   .bad
+    mov  ecx, [rel blk_pt_sector + 80]   ; entries
+    cmp  ecx, BLK_PT_ENTRIES_MAX
+    ja   .bad
+    mov  [rel blk_pt_left], ecx
+    mov  ecx, [rel blk_pt_sector + 84]   ; entry bytes
+    cmp  ecx, 128
+    jb   .bad
+    cmp  ecx, r13d
+    ja   .bad
+    test ecx, 7
+    jnz  .bad
+    mov  [rel blk_pt_esize], ecx
+    mov  eax, r13d
+    xor  edx, edx
+    div  ecx
+    test edx, edx
+    jnz  .bad                            ; entries must tile the sector
+    mov  [rel blk_pt_per], eax
+    mov  eax, [rel blk_pt_left]
+    mov  [rel blk_pt_count], eax
+    add  eax, [rel blk_pt_per]
+    dec  eax
+    xor  edx, edx
+    div  dword [rel blk_pt_per]
+    mov  [rel blk_pt_arr], rax           ; entry-array sectors: ceil(count / per sector)
+    mov  rax, [rel blk_pt_sector + 32]   ; AlternateLBA: the backup header
+    cmp  rax, 1
+    jbe  .bad
+    mov  [rel blk_pt_alt], rax
+    cmp  r12, 1
+    je   .meta                           ; the primary header
+    cmp  r12, rax
+    je   .meta                           ; the backup header
+    mov  rax, r12
+    sub  rax, r14
+    jb   .gpt_sector
+    cmp  rax, [rel blk_pt_arr]
+    jb   .meta                           ; the primary entry array
+.gpt_sector:
+    cmp  dword [rel blk_pt_left], 0
+    je   .backup
+    mov  rsi, r14
+    call .read
+    jnz  .bad
+    lea  r8, [rel blk_pt_sector]
+    mov  ecx, [rel blk_pt_per]
+.gpt_entry:
+    test ecx, ecx
+    jz   .gpt_next
+    cmp  dword [rel blk_pt_left], 0
+    je   .backup
+    dec  dword [rel blk_pt_left]
+    mov  rax, [r8]
+    or   rax, [r8 + 8]
+    jz   .gpt_skip                       ; unused entry
+    mov  rax, [r8 + 32]                  ; first LBA
+    mov  rdx, [r8 + 40]                  ; last LBA (inclusive)
+    cmp  rdx, rax
+    jb   .bad
+    cmp  r12, rax
+    jb   .gpt_skip
+    cmp  r12, rdx
+    jbe  .inside
+.gpt_skip:
+    mov  eax, [rel blk_pt_esize]
+    add  r8, rax
+    dec  ecx
+    jmp  .gpt_entry
+.gpt_next:
+    inc  r14
+    jmp  .gpt_sector
+.backup:                                 ; the backup header and the array it records
+    mov  rsi, [rel blk_pt_alt]
+    call .read
+    jnz  .bad                            ; an unreadable backup refuses
+    mov  rax, 0x5452415020494645         ; "EFI PART"
+    cmp  [rel blk_pt_sector], rax
+    jne  .bad
+    mov  rax, [rel blk_pt_alt]
+    cmp  [rel blk_pt_sector + 24], rax   ; its MyLBA
+    jne  .bad
+    mov  eax, [rel blk_pt_sector + 80]
+    cmp  eax, [rel blk_pt_count]
+    jne  .bad
+    mov  eax, [rel blk_pt_sector + 84]
+    cmp  eax, [rel blk_pt_esize]
+    jne  .bad
+    mov  rax, [rel blk_pt_sector + 72]   ; the backup entry array
+    cmp  rax, 2
+    jb   .bad
+    mov  rdx, r12
+    sub  rdx, rax
+    jb   .mbr
+    cmp  rdx, [rel blk_pt_arr]
+    jb   .meta                           ; the backup entry array
+.mbr:
+    test r15d, r15d
+    jz   .mbr_read
+    test r12, r12
+    jz   .meta                           ; the protective MBR
+.mbr_read:
+    xor  esi, esi
+    call .read
+    jnz  .bad
+    cmp  word [rel blk_pt_sector + 510], 0xAA55
+    jne  .none
+    test r12, r12
+    jz   .meta                           ; the MBR itself
+    lea  r8, [rel blk_pt_sector + 446]
+    mov  ecx, 4
+.mbr_entry:
+    test byte [r8], 0x7F
+    jnz  .bad                            ; status is 0x00 or 0x80 only
+    movzx eax, byte [r8 + 4]
+    test eax, eax
+    jz   .mbr_skip
+    cmp  eax, 0xEE
+    jne  .mbr_range
+    test r15d, r15d
+    jz   .bad                            ; a protective MBR without its GPT
+    jmp  .mbr_skip
+.mbr_range:
+    mov  eax, [r8 + 8]                   ; first LBA
+    mov  edx, [r8 + 12]                  ; sectors
+    test edx, edx
+    jz   .bad
+    mov  r9, r12
+    sub  r9, rax
+    jb   .mbr_skip
+    cmp  r9, rdx
+    jb   .inside
+.mbr_skip:
+    add  r8, 16
+    dec  ecx
+    jnz  .mbr_entry
+.none:
+    xor  eax, eax
+    jmp  .out
+.inside:
+    mov  eax, 1
+    jmp  .out
+.meta:
+    mov  eax, 2
+    jmp  .out
+.bad:
+    mov  rax, -1
+.out:
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+.read:                                   ; RSI = LBA -> ZF set when read
+    mov  rdi, rbx
+    mov  edx, 1
+    lea  rcx, [rel blk_pt_sector]
+    sub  rsp, 8
+    call blk_read
+    add  rsp, 8
+    test rax, rax
+    ret
+
 ; ============================================================================
 ; blk_selftest — the content-graded boot acceptance (called from boot/header).
 ; Emits the eight legacy markers plus the geometry/range receipt. Everything
+; Returns EAX=0 only after checked RAM content/I/O/flush/reinit + geometry KAT;
+; any failure returns -1. No diagnostic-print register is a status contract.
 ; routes through the class DISPATCH, so
 ; the read/write/flush selftests ALSO prove the seam (the selected backend is
 ; reached by backend-agnostic code) and the degraded nvme/ahci registrations
@@ -777,6 +1070,9 @@ blk_cksum:
 ; ============================================================================
 blk_selftest:
     push rbx
+    push r12
+    push r13
+    mov  r13d,-1                         ; earned success only after every check
     call blk_init
 
     ; --- bring up the class core + the fake (reference) backend -------------
@@ -784,6 +1080,8 @@ blk_selftest:
     call serial_string                      ; marker 1: blockdev.class.seam.init
 
     call ramblk_create                      ; registers a RAM backend (pre-filled pattern A)
+    cmp  eax, REG_OK
+    jne  .failed
     lea  rdi, [rel str_blk_ramblk_reg]
     call serial_string                      ; marker 2: blockdev.ramblk.registered
 
@@ -822,16 +1120,37 @@ blk_selftest:
     mov  rbx, rax                           ; rbx = selected dev* (survives all ops calls)
     test rbx, rbx
     jz   .no_backend
+    lea  rax,[rel ramblk_dev]
+    cmp  rbx,rax
+    jne  .failed                            ; scratch exercise must name its RAM witness
 
+    ; Independent expected sector-3 content from the documented RAM pattern.
+    xor  ecx,ecx
+.expected:
+    imul eax,ecx,7
+    add  eax,3*131+0x5a
+    lea  rdx,[rel blk_scratch2]
+    mov  [rdx+rcx],al
+    inc  ecx
+    cmp  ecx,512
+    jb   .expected
+    lea  rdi,[rel blk_scratch2]
+    mov  esi,512
+    call blk_cksum
+    mov  r12,rax
     ; --- READ selftest: read pre-filled sector 3, checksum it --------------
     mov  rdi, rbx
     mov  rsi, 3
     mov  rdx, 1
     lea  rcx, [rel blk_scratch]
     call blk_read
+    test rax,rax
+    jnz  .failed
     lea  rdi, [rel blk_scratch]
     mov  rsi, 512
     call blk_cksum                          ; RAX = FNV of sector 3
+    cmp  rax,r12
+    jne  .failed
     lea  rdi, [rel str_blk_read_pre]
     call serial_string
     mov  rdi, rax
@@ -849,23 +1168,33 @@ blk_selftest:
     lea  r8, [rel str_blk_selftest_sa_caller]
     call storage_access_require
     test rax, rax
-    jnz  .reinit
+    jnz  .failed
     lea  rdi, [rel blk_scratch]
     call blk_fill_pattern_b                 ; blk_scratch <- pattern B (512 bytes)
+    lea  rdi,[rel blk_scratch]
+    mov  esi,512
+    call blk_cksum
+    mov  r12,rax
     mov  rdi, rbx
     mov  rsi, 5
     mov  rdx, 1
     lea  rcx, [rel blk_scratch]
     call blk_write
+    test rax,rax
+    jnz  .failed
     ; read it back into a distinct buffer and checksum -> must equal FNV(B)
     mov  rdi, rbx
     mov  rsi, 5
     mov  rdx, 1
     lea  rcx, [rel blk_scratch2]
     call blk_read
+    test rax,rax
+    jnz  .failed
     lea  rdi, [rel blk_scratch2]
     mov  rsi, 512
     call blk_cksum
+    cmp  rax,r12
+    jne  .failed
     lea  rdi, [rel str_blk_write_pre]
     call serial_string
     mov  rdi, rax
@@ -885,7 +1214,7 @@ blk_selftest:
 .flush_fail:
     lea  rdi, [rel str_blk_flush_bad]
     call serial_string
-    jmp  .reinit
+    jmp  .failed
 
     ; --- REINIT cycle: wedge -> read must fail -> reinit -> liveness read --
 .reinit:
@@ -907,18 +1236,25 @@ blk_selftest:
     lea  rdi, [rel str_blk_reinit_ok]
     call serial_string                      ; marker 8: blockdev.reinit.verify (+ liveness=ok)
     call blk_geometry_range_selftest
+    test eax,eax
+    jnz  .failed
+    xor  r13d,r13d
     call storage_inventory_kat                ; Task3470: NVMe inventory parser content KAT
     jmp  .done
 
 .reinit_bad:
     lea  rdi, [rel str_blk_reinit_bad]
     call serial_string
-    jmp  .done
+    jmp  .failed
 
 .no_backend:
     lea  rdi, [rel str_blk_nobackend]
     call serial_string
+.failed:
 .done:
+    mov  eax,r13d
+    pop  r13
+    pop  r12
     pop  rbx
     ret
 
@@ -1461,15 +1797,18 @@ blk_geometry_range_selftest:
     call serial_string
     lea  rdi, [rel str_blk_geom_ok]
     call serial_string
+    mov  dword [rsp],0
     jmp  .out
 .fail:
     lea  rdi, [rel str_blk_geom_fail]
     call serial_string
+    mov  dword [rsp],-1
 .out:
     ; No test device outlives the KAT, pass or fail: a readable 4Kn peer left registered
     ; makes every exact-GUID guest-source scan fail closed (G1b rc-sec b1). Not found = no-op.
     lea  rdi, [rel ramblk_4kn_dev]
     call blk_deregister
+    mov  eax,[rsp]
     add  rsp, 8
     pop  r15
     pop  r14
@@ -1659,6 +1998,10 @@ str_blk_geom_receipt_d: db " zero=refused lba_overflow=refused end=refused byte_
 str_blk_geom_ok: db "[PAOS64] blk: geometry and bounded range dispatch content KAT PASS [blk.geometry.range.kat]", 13, 10, 0
 str_blk_geom_fail: db "[PAOS64] blk: geometry/range content KAT FAIL", 13, 10, 0
 str_blk_selftest_sa_caller: db "blk_selftest", 0
+str_blk_gap_inpart: db "[PAOS64] blk: raw write REFUSED: the sector lies inside a partition lba=", 0
+str_blk_gap_meta: db "[PAOS64] blk: raw write REFUSED: the sector is partition-table metadata lba=", 0
+str_blk_gap_ptable: db "[PAOS64] blk: raw write REFUSED: partition table unreadable or malformed lba=", 0
+str_blk_gap_tail: db " [blk.write.gap.refused]", 13, 10, 0
 str_blk_geom_sa_caller: db "blk_geometry_selftest", 0
 %endmacro
 WDATA_DEFER WDATA_fs_blockdev_0
@@ -1692,6 +2035,19 @@ alignb 8
 blk_flush_failures: resq 1
 %endmacro
 WDATA_BSS_DEFER WDATA_BSS_fs_blockdev_flush
+%macro WDATA_BSS_fs_blockdev_ptable 0
+alignb 4
+blk_pt_left: resd 1
+blk_pt_esize: resd 1
+blk_pt_per: resd 1
+blk_pt_count: resd 1
+alignb 8
+blk_pt_arr: resq 1
+blk_pt_alt: resq 1
+alignb 8
+blk_pt_sector: resb BLK_PT_MAX
+%endmacro
+WDATA_BSS_DEFER WDATA_BSS_fs_blockdev_ptable
 
 ; Read-only full registry ordinal (one-based), including degraded/dead members.
 ; Try-lock never waits, no caller handle/name dereferenced, bounded to 16/64.

@@ -708,6 +708,8 @@ cmd_verb_boot:
     ; imported on a later Manager visit. A verified firmware BootNext is the
     ; one-shot authority for this transition. Never fall back to CMOS.
     mov  byte [rel bm_manager_command], 1
+    cmp  byte [rel pbm_try_media], 1
+    je   .win_try_default
     cmp  byte [rel pbm_runtime_code_mapped], 1
     jne  .win_no_runtime
 %ifdef PAOS_LAB_CHANNEL
@@ -730,6 +732,21 @@ cmd_verb_boot:
     movzx edx, byte [rel bm_bootnext_granted] ; the exact intent its BootNext gate was passed
     call driver_return_bootnext_armed       ; SEC109848: owned value, intent and marker in one step
     lea  rdi, [rel str_bm_o_towin_bootnext]
+    call bm_out_str
+    mov  byte [rel bm_reboot_pending], 1
+    jmp  .stage
+.win_try_default:
+    ; Read-only Try has no runtime writer grant. Windows already being the
+    ; verified firmware default needs no one-shot write or disarm transaction.
+    cmp  byte [rel pbm_runtime_read_mapped], 1
+    jne  .win_no_runtime
+    call bm_reset_bootwin_admit        ; the same bounded return admit as ordinary BOOT WIN
+    test eax, eax
+    jnz  .guest_live
+    call chainload_windows_default_ready
+    test eax, eax
+    jnz  .win_refused
+    lea  rdi, [rel str_bm_o_towin_default]
     call bm_out_str
     mov  byte [rel bm_reboot_pending], 1
     jmp  .stage
@@ -890,6 +907,10 @@ bm_reset_bootwin_admit:
     xor eax,eax
     ret
 .refused:
+    lea rdi,[rel str_bm_o_bootwin_gate]
+    call bm_out_str
+    movzx edi,byte [rel driver_return_bootwin_gate]
+    call bm_out_dec
     lea rdi,[rel str_bm_o_reset_block_unavailable]
     call bm_out_str
     mov eax,1
@@ -1132,8 +1153,10 @@ str_bm_o_cr_ladder: db " boot_in_progress=0 recovery_ladder=armed windows_fallba
 str_bm_o_help:     db " boot options: PAOS|WIN|LINUX|DIAG|MANAGER <nonce> (one-shot verified selection + warm reset)", 0
 str_bm_o_paos:     db " boot=PAOS already running (no reset)", 0
 str_bm_o_towin_bootnext: db " boot=WIN bootnext=verified-windows one_shot=1 reset=queued", 0
+str_bm_o_towin_default: db " boot=WIN firmware_default=verified-windows nvram=unchanged reset=queued", 0
 str_bm_o_towin_refused: db " boot=WIN refused_rc=", 0
 str_bm_o_guest_live: db " reset=refused guest=live warm_cf9=not-queued reason=", 0
+str_bm_o_bootwin_gate: db " gate=",0
 str_bm_o_reset_block_unavailable: db " reset=refused reason=reset_block_unavailable warm_cf9=not-queued",0
 str_bm_o_stop_refused: db "stop_refused blocker=", 0
 str_bm_o_stop_unverified: db "stop_unverified", 0

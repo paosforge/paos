@@ -391,7 +391,9 @@ nd_return_guest_stop:
 ; handles the legacy singleton NIC and no-assignment case. A1/group/other DMA
 ; owners refuse before ACK; their existing stop/containment owners are retained.
 ; No device write, STOP, allocation or receipt mutation at this preflight.
+; EDX: observation only, nic_assignment_reset_ready's number, or 20 nd_mode.
 nd_return_reset_ready:
+    mov edx,20
     cmp dword [rel nd_mode],0
     jne .no
     jmp nic_assignment_reset_ready

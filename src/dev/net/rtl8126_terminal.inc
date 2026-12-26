@@ -17,6 +17,8 @@
     rep stosd
     mov dword [r12], 1
     mov byte [rbp+1048], 0             ; only our temporary gate
+    cmp byte [rel rtl8126_gone],0
+    jne .refuse                     ; no terminal proof from unavailable hardware
     cmp byte [rel rtl8126_terminal_latched], 0
     jne .uncertain
     pushfq

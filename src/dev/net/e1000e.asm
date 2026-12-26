@@ -1,6 +1,6 @@
 ;; MODULE dev/net/e1000e
 ;; LAYER 3
-;; EXPORTS e1000e_82540_terminal_quiesce, e1000e_i219_terminal_quiesce, e1000e_fw_snapshot, e1000e_fw_txring, e1000e_trace, e1000e_create, e1000e_hw_prepare, e1000e_hw_bringup, e1000e_link_refresh, e1000e_snapshot_telemetry, e1000e_tx_ring, e1000e_rx_ring, e1000e_rx_buffers, e1000e_tx_buffer, e1000e_desc_ring_status, e1000e_stats_snapshot, e1000e_phy_snapshot, e1000e_tx_frames, e1000e_rx_frames, e1000e_rx_poll_calls, e1000e_frame_stats, e1000e_carrier_ready, e1000e_carrier_read, e1000e_carrier_write, e1000e_carrier_link
+;; EXPORTS e1000e_82540_terminal_quiesce, e1000e_i219_terminal_quiesce, e1000e_fw_snapshot, e1000e_fw_txring, e1000e_trace, e1000e_create, e1000e_hw_prepare, e1000e_hw_bringup, e1000e_link_refresh, e1000e_snapshot_telemetry, e1000e_tx_ring, e1000e_rx_ring, e1000e_rx_buffers, e1000e_tx_buffer, e1000e_desc_ring_status, e1000e_desc_ring_tdlen, e1000e_contained_flush, e1000e_stats_snapshot, e1000e_phy_snapshot, e1000e_tx_frames, e1000e_rx_frames, e1000e_rx_poll_calls, e1000e_frame_stats, e1000e_carrier_ready, e1000e_carrier_read, e1000e_carrier_write, e1000e_carrier_link
 ;; IMPORTS dev/net/e1000e_bus_route, boot/native_driver_gate, net/netdev, bus/pci, bus/hal, core/dma, boot/serial, core/time, core/lib/mem, bus/pci_claim, hv/pci_assign
 ;; CAPS mmio dma
 ;; OWNER saga:net
@@ -275,6 +275,13 @@ E1000_TXD_STA_DD  equ 0x01           ; Descriptor Done (also RX status byte bit0
 ; ordinary producers use admission, lifecycle replacement refuses while bound.
 ; BSP polling only, with no detached lifetime or public callback address.
 %macro E1K_POWER_GATE 1
+    cmp byte [rel e1000e_gone],0
+    je %%not_gone
+    mov rax,-1
+    stc
+    cld
+    ret
+%%not_gone:
     cmp dword [rel e1000e_82540_terminal_gate],0
     je %%backend_open
     mov rax,-1
@@ -545,6 +552,7 @@ e1000e_carrier_bad:
 ; END CARRIER_DRILL_LEAVES
 
 e1000e_create:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     E1K_POWER_GATE 1
     PCIA_NATIVE_COLD_REFUSE
@@ -580,6 +588,11 @@ e1000e_create:
     lea  rax, [rel str_e1000e_name]
     mov  [rdi + dev.name], rax
     call netdev_register                          ; RDI=dev* -> RAX slot (1009 gate)
+    mov  byte [rel e1000e_registered], 0
+    test rax, rax
+    js   .registration_done
+    mov  byte [rel e1000e_registered], 1
+.registration_done:
     ; Task2319: begin discovery/reset/PHY negotiation at P5 so it overlaps later
     ; boot work; rings and the bounded carrier gate remain deferred to P8.
     push rax
@@ -894,6 +907,7 @@ e1000e_snapshot_telemetry:
 ;   everywhere; a missing NIC or a stuck poll DEGRADES (no marker, no hang) so the
 ;   boot selftest never wedges. Preserves callee-saved (RBX/R12 pushed).
 e1000e_early_kick:
+    A1_NATIVE_SOLE_REFUSE             ; do not latch absence while reserved
     E1K_POWER_GATE 1
     PCIA_NATIVE_COLD_REFUSE
     cmp  byte [rel e1000e_early_kicked], 1
@@ -1108,6 +1122,7 @@ e1000e_early_kick:
     mov  edx, [rel e1000e_pci_fn]
     mov  ecx, 0x04
     call pci_cfg_read32
+    and  eax, 0xFFFF                              ; never echo W1C PCI Status bits
     or   eax, 0x07                                ; IO space + Mem space + Bus Master
     mov  r8d, eax
     xor  edi, edi
@@ -1146,6 +1161,7 @@ e1000e_early_kick:
     pause
     dec  ecx
     jnz  .rst_wait
+    jmp  .rst_timeout                             ; CTRL.RST never cleared: refuse, do not program a MAC in reset
 .rst_done:
     mov  ecx, 100000
 .rst_settle:
@@ -1188,6 +1204,34 @@ e1000e_early_kick:
     lea  rdi, [rel str_boot_nic_early_kick_armed]
     call serial_string
     mov  byte [rel e1000e_early_kicked], 1
+    jmp  .done
+; CTRL.RST did not self-clear within the bound (QEMU/82574 legacy reset). The MAC is still in, or
+; stuck in, reset, so nothing programmed after this would hold; an all-ones (gone) device lands here
+; too. RCTL/TCTL were already written 0 (step 4). Drop the Bus Master bit step 3 set (same bus and
+; function as that write; low Command word only, so no W1C Status bit is written; no write when config
+; reads all-ones; IO/MEM stay set), then latch "no usable MMIO" as the BAR refusal below does (base 0,
+; bar_bad; also size 0, which that path never set), with its own line.
+.rst_timeout:
+    xor  edi, edi
+    mov  esi, [rel e1000e_pci_dev]
+    mov  edx, [rel e1000e_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_read32
+    cmp  eax, -1
+    je   .rst_refuse
+    movzx r8d, ax
+    and  r8d, ~4                                  ; Bus Master off
+    xor  edi, edi
+    mov  esi, [rel e1000e_pci_dev]
+    mov  edx, [rel e1000e_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_write32
+.rst_refuse:
+    mov  qword [rel e1000e_region + HAL_R_BAR_BASE], 0   ; base 0: link_refresh sees no device (reset refused)
+    mov  qword [rel e1000e_region + HAL_R_BAR_SIZE], 0   ; size 0: the HAL rejects any later access
+    mov  byte [rel e1000e_bar_bad], 1                     ; hw_prepare/hw_bringup/terminals: no MMIO window
+    lea  rdi, [rel str_e1000e_rst_timeout]
+    call serial_string
     jmp  .done
 .bar_bad:
     mov  qword [rel e1000e_region + HAL_R_BAR_BASE], 0   ; base 0 = no device for link_refresh
@@ -1257,6 +1301,7 @@ e1000e_health_verdict:
 ; Carrier observation stays at P8. Once attempted, never allocate/program rings
 ; again: a live IOMMU or resident VM may already own the established mappings.
 e1000e_hw_prepare:
+    A1_NATIVE_SOLE_REFUSE             ; preserve the ordinary cold init once
     NATIVE_DRIVER_REFUSE 6
     E1K_POWER_GATE 1
     cmp  byte [rel e1000e_hw_prepared], 1
@@ -1325,6 +1370,7 @@ e1000e_hw_prepare:
     jmp  .mac_done
 .mac_bad:
     mov  byte [rel e1000e_mac_ok], 0
+    jmp  .rings_fail                              ; B-F7: never program an invalid MAC (AV) nor arm RX/TX rings
 .mac_done:
     ; --- program the MAC into RAL0/RAH0 with Address Valid (bit 31 of RAH) ---
     mov  eax, [rel e1000e_mac]
@@ -1337,6 +1383,26 @@ e1000e_hw_prepare:
     mov  esi, E1000_RAH0
     call e1k_wr
     ; --- 7. TX/RX descriptor rings: real DMA-backed alloc + program ---
+    cmp  byte [rel e1000e_registered], 1
+    je   .registration_ready
+    ; The deferred prepare can follow a refused class registration (e.g. fallback).
+    ; Undo the kick's Bus Master enable before taking the existing FAILED path.
+    xor  edi, edi
+    mov  esi, [rel e1000e_pci_dev]
+    mov  edx, [rel e1000e_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_read32
+    cmp  eax, -1
+    je   .rings_fail                              ; disappeared: do not write config
+    and  eax, 0xFFFB                              ; low Command only, BME clear
+    mov  r8d, eax
+    xor  edi, edi
+    mov  esi, [rel e1000e_pci_dev]
+    mov  edx, [rel e1000e_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_write32
+    jmp  .rings_fail
+.registration_ready:
     call dma_init                                 ; reserve the DMA pool (not boot-wired yet)
     ; TX ring
     mov  edi, E1000_NUM_TX * E1000_DESC_SIZE
@@ -1540,6 +1606,7 @@ e1000e_hw_prepare:
 ; P8 carrier observation over the prepared rings, without reset/reallocation.
 ; Also retains the original standalone entry: preparation runs once if needed.
 e1000e_hw_bringup:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     E1K_POWER_GATE 1
     cmp byte [rel e1000e_hw_prepared], 1
@@ -1728,6 +1795,8 @@ e1000e_i219_terminal_quiesce:
     mov dword [rbx+124],0x1fff ; all13 original RAM comparisons observed
     or dword [rbx+8],1
     mov dword [rbx+12],1
+    cmp byte [rel e1000e_gone],0
+    jne .refused_unlocked             ; quarantine never supplies a terminal proof
     pushfq
     pop rax
     test eax,0x200                    ; I219 terminal IF0 requirement
@@ -2766,6 +2835,8 @@ e1000e_link_up_actions:
     mov  esi, E1000_STATUS
     call e1k_rd
     jc   .done                                    ; no valid carrier sample on HAL/admission refusal
+    cmp  eax, -1                                  ; all-ones: device unavailable, not a carrier sample
+    je   .done
     test eax, E1000_STATUS_LU
     jz   .done                                    ; carrier down: never enable TX
     cmp  byte [rel e1000e_is_qemu], 1
@@ -2778,6 +2849,8 @@ e1000e_link_up_actions:
     mov  esi, E1000_TCTL
     call e1k_rd
     jc   .done                                    ; never build a write from refused read data
+    cmp  eax, -1                                  ; nor from an all-ones (unavailable) read
+    je   .done
     mov  edx, eax
     or   edx, E1000_TCTL_EN
     call e1k_wr
@@ -2798,29 +2871,40 @@ e1000e_link_up_actions:
 ; No args. Live STATUS.LU -> e1000e_link_up. An up read latches up at once; a down read is
 ;   believed only when a second read ~2 ms later is still down. While P8 carrier is pending,
 ;   its first valid up sample completes the existing link-up actions and earned markers
-;   once; subsequent refreshes only latch. Never resets or reallocates rings.
+;   once; subsequent refreshes latch and invalidate cached TX admission on down.
+;   The next TX rechecks carrier and repeats link-up actions before posting.
+;   Never resets or reallocates rings; clearing the cache does not disable hardware.
 ;   Refused reads preserve the last valid sample. No MMIO when the BAR is
 ;   unmapped. Clobbers caller-saved (RAX,RCX,RDX,RSI,RDI).
 e1000e_link_refresh:
     NATIVE_DRIVER_REFUSE 6
     E1K_POWER_GATE 0
     cmp  qword [rel e1000e_region + HAL_R_BAR_BASE], 0
-    je   .out
+    je   .unobserved
     mov  esi, E1000_STATUS
     call e1k_rd
-    jc   .out
+    jc   .unobserved
+    cmp  eax, -1                                  ; all-ones: device unavailable, never a carrier-up sample
+    je   .unavailable
+    mov  byte [rel e1000e_gone_streak],0
     test eax, E1000_STATUS_LU
     jnz  .up
+.not_up:
     cmp  byte [rel e1000e_link_up], 0
-    je   .out                                     ; already down: nothing to confirm
+    je   .confirmed_down                          ; already down: discard stale TX admission too
     mov  edi, 2000
     call e1k_delay_us
     mov  esi, E1000_STATUS
     call e1k_rd
-    jc   .out
+    jc   .unobserved
+    cmp  eax, -1                                  ; still all-ones: confirmed not up
+    je   .confirmed_down
+    mov  byte [rel e1000e_gone_streak],0
     test eax, E1000_STATUS_LU
     jnz  .up                                      ; one transient read: keep the link
+.confirmed_down:
     mov  byte [rel e1000e_link_up], 0
+    mov  byte [rel e1000e_tx_enabled], 0           ; next TX must earn fresh carrier/TCTL admission
     ret
 .up:
     mov  byte [rel e1000e_link_up], 1
@@ -2843,6 +2927,45 @@ e1000e_link_refresh:
     lea  rdi, [rel str_net_i219_ready]
     call serial_string
 .out:
+    ret
+
+.unobserved:
+    mov  byte [rel e1000e_gone_streak],0
+    ret
+.unavailable:
+    call e1000e_gone_observe
+    cmp  byte [rel e1000e_gone],1
+    je   .out
+    jmp  .not_up
+
+; One absent-identity observation per primary unavailable STATUS poll.
+; Caller has accepted all-ones MMIO. CFG read uses the existing bus route.
+; Sticky software withdrawal only: retain every DMA/ownership object and flag.
+e1000e_gone_observe:
+    cmp  byte [rel e1000e_registered],1
+    jne  .reset
+    cmp  byte [rel e1000e_rings_ok],1
+    jne  .reset
+    xor  edi,edi
+    mov  esi,[rel e1000e_pci_dev]
+    mov  edx,[rel e1000e_pci_fn]
+    xor  ecx,ecx
+    call pci_cfg_read32
+    cmp  eax,-1
+    jne  .reset
+    inc  byte [rel e1000e_gone_streak]
+    cmp  byte [rel e1000e_gone_streak],3
+    jb   .out
+    mov  byte [rel e1000e_gone],1
+    mov  dword [rel e1000e_dev + dev.health],HEALTH_DEAD
+    mov  byte [rel e1000e_link_up],0
+    mov  byte [rel e1000e_tx_enabled],0
+    lea  rdi,[rel str_e1000e_gone]
+    call serial_string
+.out:
+    ret
+.reset:
+    mov  byte [rel e1000e_gone_streak],0
     ret
 
 ; ==== CLEANROOM ROUTINE e1000e_mdic_write (clean-room v0.1; contract: spec section R) ====
@@ -3492,9 +3615,11 @@ e1000e_i219_phy_link_setup:
 ; Before the reset. FEXTNVM11 DISABLE_MULR_FIX; then, when PCI config 0xE4 reports the
 ;   descriptor-ring hang state (bit 8) and the TX ring is non-empty, the I219 descriptor-ring
 ;   flush (one dummy TX descriptor; then, if still flagged, the RX threshold update with a
-;   momentary RX enable). Then the RX/TX queue enables the firmware left set are cleared and
+;   momentary RX enable), only for PaOS-owned, initialized rings. Firmware rings are never
+;   written or enabled by the flush helpers. Then the firmware queue enables are cleared and
 ;   polled until they read clear (bounded, 10 ms). e1000e_desc_ring_status = config 0xE4 as
-;   first read. Preserves RBX; clobbers caller-saved.
+;   first read; e1000e_desc_ring_tdlen = TDLEN read just before it (rc-root 12-17 21:42).
+;   Preserves RBX; clobbers caller-saved.
 e1000e_i219_queue_quiesce:
     E1K_POWER_GATE 1
     push rbx
@@ -3505,6 +3630,7 @@ e1000e_i219_queue_quiesce:
     mov  esi, E1000_TDLEN
     call e1k_rd
     mov  r12d, eax                                ; r12d = TDLEN (firmware ring)
+    mov  [rel e1000e_desc_ring_tdlen], eax
     call e1k_desc_ring_status
     mov  [rel e1000e_desc_ring_status], eax
     test eax, FLUSH_DESC_REQUIRED
@@ -3513,6 +3639,16 @@ e1000e_i219_queue_quiesce:
     jz   .disable
     mov  edi, r12d
     call e1k_flush_tx_ring
+%ifdef E1000E_CONTAINED_FLUSH
+    ; rc-root 12-17 21:42:11 (ii-b), compiled in by no build profile: still
+    ; flagged after the own-ring flush means a firmware ring. TX-only contained
+    ; flush on PaOS's zeroed flush ring; no RX step on this path (td-row6 22:14).
+    call e1k_desc_ring_status
+    test eax, FLUSH_DESC_REQUIRED
+    jz   .disable
+    call e1k_contained_tx_flush
+    jmp  .disable
+%endif
     call e1k_desc_ring_status
     test eax, FLUSH_DESC_REQUIRED
     jz   .disable
@@ -3965,38 +4101,57 @@ e1k_phy_page_wr:
     mov  eax, 0xFFFFFFFF
     ret
 
-; e1k_flush_tx_ring(EDI=TDLEN): the I219 TX descriptor-ring flush. TCTL.EN on; one descriptor
-;   (IFCS, 512 bytes) written at the firmware's TDT and TDT advanced past it; 250 us. The dummy
-;   buffer is PaOS's own zeroed e1000e_flush_buf (the shared code's comment: the data does not
-;   matter). Skipped unless the firmware ring is below 4 GiB, non-null and TDT lies inside it.
-;   Preserves RBX/R12; clobbers caller-saved.
+; e1k_flush_tx_ring(EDI=TDLEN): I219 descriptor-ring flush, admitted only when the device
+;   names PaOS's initialized TX ring exactly (base, length, unmasked tail). No firmware
+;   address authorizes a CPU store or an engine enable. The descriptor address is derived
+;   from the trusted allocation; the dummy buffer is PaOS's zeroed e1000e_flush_buf.
+;   First takeover has rings_ok=0, so it skips the flush and proceeds to queue disable.
+;   Preserves RBX/R12/R13; clobbers caller-saved.
 e1k_flush_tx_ring:
     E1K_POWER_GATE 1
     push rbx
     push r12
     push r13
-    mov  r13d, edi                                ; ring length in bytes
-    mov  esi, E1000_TCTL
-    mov  edx, E1000_TCTL_EN
-    call e1k_set_bits
+    cmp  byte [rel e1000e_rings_ok], 1
+    jne  .out
+    cmp  edi, E1000_NUM_TX * E1000_DESC_SIZE
+    jne  .out
+    mov  r13d, E1000_NUM_TX * E1000_DESC_SIZE
+    mov  rbx, [rel e1000e_tx_ring]                 ; trusted allocation, never TDBAL
+    test rbx, rbx
+    jz   .out
+    mov  esi, E1000_TDLEN
+    call e1k_rd
+    jc   .out
+    cmp  eax, r13d
+    jne  .out
     mov  esi, E1000_TDBAH
     call e1k_rd
+    jc   .out
     test eax, eax
-    jnz  .out                                     ; above 4 GiB: not ours to touch
+    jnz  .out
     mov  esi, E1000_TDBAL
     call e1k_rd
-    and  eax, 0xFFFFFFF0
-    jz   .out
-    mov  ebx, eax                                 ; rbx = ring base (identity-mapped)
+    jc   .out
+    cmp  rax, rbx                                 ; exact full pointer, including high half
+    jne  .out
     mov  esi, E1000_TDT
     call e1k_rd
-    and  eax, 0xFFFF
+    jc   .out
+    cmp  eax, E1000_NUM_TX
+    jae  .out                                     ; reject high-bit aliases as well
     mov  r12d, eax                                ; r12d = tail index
-    mov  ecx, eax
+    mov  esi, E1000_TCTL
+    call e1k_rd
+    jc   .out
+    mov  edx, eax
+    or   edx, E1000_TCTL_EN
+    mov  esi, E1000_TCTL
+    call e1k_wr
+    jc   .out
+    mov  ecx, r12d
     shl  ecx, 4
-    cmp  ecx, r13d
-    jae  .out
-    add  rbx, rcx                                 ; rbx = descriptor at the tail
+    add  rbx, rcx                                 ; bounded slot in the trusted allocation
     lea  rax, [rel e1000e_flush_buf]
     mov  [rbx], rax                               ; buffer address
     mov  dword [rbx + 8], E1000_TXD_CMD_IFCS | E1000_TXD_FLUSH_LEN
@@ -4020,13 +4175,185 @@ e1k_flush_tx_ring:
     pop  rbx
     ret
 
+%ifdef E1000E_CONTAINED_FLUSH
+; e1k_contained_tx_flush (rc-root 12-17 21:42:11 (ii-b); td-row6 21:34:50, 22:14:51).
+;   The device still flags FLUSH_DESC_REQUIRED on a ring that is not PaOS's. With
+;   TCTL.EN and RCTL.EN read back 0, re-base TX to e1000e_flush_ring (zeroed, one
+;   dummy descriptor to e1000e_flush_buf): TDBAL/TDBAH/TDLEN, TDH = TDT = 0, all read
+;   back exact; then TCTL.EN on, TDT = 1, 250 us, TCTL.EN off. RCTL.EN is never
+;   written 1. Records e1000e_contained_flush: +0 outcome (1 TP cleared, 2 TP still
+;   set, 3 refused before any enable, 4 MMIO read refused), +4 0xE4 before, +8 0xE4
+;   after (0 if not reached), +12 TDLEN, +16 TDH, +20 TDT, +24 TDBAL, +28 TDBAH, all
+;   as read before the re-base. TP still set leaves the reset to the caller's refusal.
+;   NAMED RESIDUE: a TX descriptor the part prefetched from the firmware ring before
+;   the re-base can make it DMA-read memory at a firmware buffer address and transmit
+;   it; the re-base cannot stop that. Only a per-function IOMMU context that maps just
+;   these pages bounds it. Preserves RBX/R12/R13; clobbers caller-saved.
+e1k_contained_tx_flush:
+    push rbx
+    push r12
+    push r13
+    lea  rbx, [rel e1000e_contained_flush]
+    xor  eax, eax
+    mov  ecx, 8
+.clear:
+    mov  [rbx + rcx*4 - 4], eax
+    dec  ecx
+    jnz  .clear
+    call e1k_desc_ring_status
+    mov  [rbx + 4], eax
+    mov  dword [rbx], 4
+    xor  r12d, r12d
+.snap:
+    lea  rax, [rel e1k_contained_regs]
+    movzx esi, word [rax + r12*2]
+    call e1k_rd
+    jc   .out
+    mov  [rbx + 12 + r12*4], eax
+    inc  r12d
+    cmp  r12d, 5
+    jb   .snap
+    mov  dword [rbx], 3
+    mov  esi, E1000_TCTL
+    call e1k_rd
+    jc   .out
+    mov  r13d, eax
+    mov  edx, eax
+    and  edx, ~E1000_TCTL_EN
+    mov  esi, E1000_TCTL
+    call e1k_wr
+    jc   .out
+    mov  esi, E1000_TCTL
+    call e1k_rd
+    jc   .out
+    test eax, E1000_TCTL_EN
+    jnz  .out
+    mov  esi, E1000_RCTL
+    call e1k_rd
+    jc   .out
+    test eax, E1000_RCTL_EN
+    jz   .rx_off
+    mov  edx, eax
+    and  edx, ~E1000_RCTL_EN
+    mov  esi, E1000_RCTL
+    call e1k_wr
+    jc   .out
+    mov  esi, E1000_RCTL
+    call e1k_rd
+    jc   .out
+    test eax, E1000_RCTL_EN
+    jnz  .out
+.rx_off:
+    lea  rdi, [rel e1000e_flush_ring]
+    mov  ecx, E1000_NUM_TX * E1000_DESC_SIZE / 8
+    xor  eax, eax
+    cld
+    rep  stosq
+    lea  rdi, [rel e1000e_flush_ring]
+    lea  rax, [rel e1000e_flush_buf]
+    mov  [rdi], rax
+    mov  dword [rdi + 8], E1000_TXD_CMD_IFCS | E1000_TXD_FLUSH_LEN
+    mov  dword [rdi + 12], 0
+    sfence
+    xor  r12d, r12d
+.program:
+    lea  rax, [rel e1000e_flush_ring]
+    mov  edx, eax                                 ; TDBAL
+    cmp  r12d, 1
+    jne  .not_high
+    shr  rax, 32
+    mov  edx, eax                                 ; TDBAH
+.not_high:
+    cmp  r12d, 2
+    jne  .not_len
+    mov  edx, E1000_NUM_TX * E1000_DESC_SIZE      ; TDLEN
+.not_len:
+    cmp  r12d, 3
+    jb   .write
+    xor  edx, edx                                 ; TDH, TDT
+.write:
+    lea  rax, [rel e1k_contained_program]
+    movzx esi, word [rax + r12*2]
+    push rdx
+    push rdx
+    call e1k_wr
+    pop  rdx
+    pop  rdx
+    jc   .out
+    lea  rax, [rel e1k_contained_program]
+    movzx esi, word [rax + r12*2]
+    push rdx
+    push rdx
+    call e1k_rd
+    pop  rdx
+    pop  rdx
+    jc   .out
+    cmp  eax, edx
+    jne  .out                                     ; refused: TCTL.EN stays 0
+    inc  r12d
+    cmp  r12d, 5
+    jb   .program
+    mov  edx, r13d
+    or   edx, E1000_TCTL_EN
+    mov  esi, E1000_TCTL
+    call e1k_wr
+    jc   .off
+    mov  esi, E1000_TDT
+    mov  edx, 1
+    call e1k_wr
+    mov  edi, 250
+    call e1k_delay_us
+.off:
+    mov  edx, r13d
+    and  edx, ~E1000_TCTL_EN
+    mov  esi, E1000_TCTL
+    call e1k_wr
+    call e1k_desc_ring_status
+    mov  [rbx + 8], eax
+    mov  dword [rbx], 2
+    test eax, FLUSH_DESC_REQUIRED
+    jnz  .out
+    mov  dword [rbx], 1
+.out:
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+e1k_contained_regs:    dw E1000_TDLEN, E1000_TDH, E1000_TDT, E1000_TDBAL, E1000_TDBAH
+e1k_contained_program: dw E1000_TDBAL, E1000_TDBAH, E1000_TDLEN, E1000_TDH, E1000_TDT
+%endif
+
 ; e1k_flush_rx_ring: RX off, 150 us; RXDCTL thresholds PTHRESH 31 / HTHRESH 1 in descriptor
-;   units; RX on for 150 us so they take effect; RX off. Preserves RBX; clobbers caller-saved.
+;   units; RX on for 150 us so they take effect; RX off. Only PaOS's initialized RX ring
+;   and buffers may be enabled; a firmware ring is skipped. Preserves RBX; clobbers caller-saved.
 e1k_flush_rx_ring:
     E1K_POWER_GATE 1
     push rbx
+    cmp  byte [rel e1000e_rings_ok], 1
+    jne  .out
+    mov  rbx, [rel e1000e_rx_ring]
+    test rbx, rbx
+    jz   .out
+    cmp  qword [rel e1000e_rx_buffers], 0
+    je   .out
+    mov  esi, E1000_RDBAH
+    call e1k_rd
+    jc   .out
+    test eax, eax
+    jnz  .out
+    mov  esi, E1000_RDBAL
+    call e1k_rd
+    jc   .out
+    cmp  rax, rbx
+    jne  .out
+    mov  esi, E1000_RDLEN
+    call e1k_rd
+    jc   .out
+    cmp  eax, E1000_NUM_RX * E1000_DESC_SIZE
+    jne  .out
     mov  esi, E1000_RCTL
     call e1k_rd
+    jc   .out
     mov  ebx, eax
     and  ebx, ~E1000_RCTL_EN
     mov  edx, ebx
@@ -4052,6 +4379,7 @@ e1k_flush_rx_ring:
     mov  edx, ebx
     mov  esi, E1000_RCTL
     call e1k_wr
+.out:
     pop  rbx
     ret
 
@@ -4080,8 +4408,11 @@ e1000e_mac_ok:     db 0                            ; 1 iff MAC valid (non-zero, 
 e1000e_carrier_state: db 0                         ; 0 unarmed / 1 waiting / 2 reported
 e1000e_link_up:    db 0                            ; 1 iff live STATUS.LU==1
 e1000e_tx_enabled: db 0                            ; 1 iff TCTL.EN applied (I219: only after STATUS.LU==1)
+e1000e_gone:       db 0                            ; sticky software quarantine; not DMA quiescence
+e1000e_gone_streak: db 0                            ; consecutive unavailable primary polls + absent CFG
 e1000e_tx_busy:    db 0                            ; single bounce-buffer producer admission
 e1000e_rings_ok:   db 0                            ; 1 iff TX/RX rings allocated+programmed
+e1000e_registered: db 0                            ; 1 iff netdev_register returned a slot
 e1000e_is_qemu:    db 0                            ; 1 iff 82540EM (QEMU -device e1000)
 e1000e_is_82574l:  db 0                            ; 1 iff 82574L (QEMU -device e1000e / Intel CT card)
 e1000e_hw_prepared: db 0                           ; MAC/ring preparation attempted once per boot
@@ -4096,9 +4427,15 @@ e1000e_rx_busy: db 0                               ; RX cursor/copy/wipe/recycle
 e1000e_rx_rearm_pending: db 0                      ; wiped slot still awaiting accepted RDT
 align 4
 e1000e_desc_ring_status: dd 0                      ; PCI cfg 0xE4 (pch_spt descriptor-ring hang state) read at quiesce
+e1000e_desc_ring_tdlen: dd 0xFFFFFFFF              ; TDLEN read at that quiesce; all-ones until it runs
 e1000e_stats_scratch: times 160 db 0                ; discard buffer for the bring-up statistics clear
 align 16
 e1000e_flush_buf: times 512 db 0                    ; I219 descriptor-ring flush: dummy TX buffer (DMA-read, never written)
+e1000e_contained_flush: times 8 dd 0               ; (ii-b) outcome, 0xE4 before/after, TDLEN/TDH/TDT/TDBAL/TDBAH before
+%ifdef E1000E_CONTAINED_FLUSH
+align 128
+e1000e_flush_ring: times E1000_NUM_TX * E1000_DESC_SIZE db 0 ; (ii-b) contained TX ring, zeroed before use
+%endif
 align 8
 e1000e_nic_snapshot: times 20 db 0                 ; dell015 dark-wire NIC snapshot (staged into black-box hdr[40..59])
 align 4
@@ -4118,6 +4455,7 @@ e1000e_info:
     dd 0                                           ; .flags
     dd 0                                           ; .speed_caps
 str_e1000e_name:   db "e1000e", 0
+str_e1000e_gone: db "[PAOS64] e1000e unavailable: software quarantine, DMA custody retained",13,10,0
 str_e1000e_registered: db "[PAOS64] L2 netdev: e1000e native backend init: real reset + EEPROM MAC + rings armed [netdev.e1000e.registered]", 13, 10, 0
 str_e1000e_link_up:    db "[PAOS64] L2 netdev: e1000e link up from live STATUS.LU read [netdev.e1000e.link.up]", 13, 10, 0
 str_net_i219_ready: db "[PAOS64] L2 netdev: Intel I219 native datapath ready (live link + firmware MAC + armed rings) [net.intel.i219.ready]", 13, 10, 0
@@ -4129,6 +4467,7 @@ str_e1000e_addr_hp_ct: db "[PAOS64] L2 netdev: e1000e 82574L on AuthenticAMD met
 str_e1000e_addr_hp_ct_tail: db " [netdev.e1000e.addr.hp_ct]", 13, 10, 0
 str_e1000e_skipped:    db "[PAOS64] L2 netdev: e1000e skipped (no Intel Ethernet on bus 0) [netdev.e1000e.skipped]", 13, 10, 0
 str_e1000e_bar_bad:    db "[PAOS64] L2 netdev: e1000e BAR0 unusable (I/O, zero or above 4 GiB): no MMIO, degraded", 13, 10, 0
+str_e1000e_rst_timeout: db "[PAOS64] L2 netdev: e1000e reset did not complete (CTRL.RST stuck): no MMIO, degraded", 13, 10, 0
 str_e1000e_diag:       db "[PAOS64] L2 netdev: e1000e.diag dev=", 0
 str_e1000e_diag_fn:    db " fn=", 0
 str_e1000e_diag_id:    db " devid=", 0

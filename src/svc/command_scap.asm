@@ -1,6 +1,6 @@
 ;; MODULE svc/command_scap
 ;; LAYER 5
-;; EXPORTS scap_frame_probe_op, scap_context_probe_op, scap_poll, scap_pending, scap_cancel, scap_init, scap_profile_enabled, scap_on_screen, scap_on_screen2, scap_grant_open, scap_grant_close, scap_capture_admitted, scap_request_admitted, scap_grant_stage_refusal, scap_out_ready, scap_out_buf, scap_peer_handle
+;; EXPORTS scap_snapshot_pending, scap_frame_probe_op, scap_context_probe_op, scap_poll, scap_pending, scap_cancel, scap_init, scap_profile_enabled, scap_on_screen, scap_on_screen2, scap_grant_open, scap_grant_close, scap_capture_admitted, scap_request_admitted, scap_grant_stage_refusal, scap_out_ready, scap_out_buf, scap_peer_handle
 ;; IMPORTS boot/serial, boot/gop, core/time, core/heap, core/lib/cksum, net/netdev
 ;; CAPS
 ;; OWNER saga:screenshot
@@ -724,6 +724,21 @@ scap_queue_begin:
 ; cannot throttle the 500us pacing; every pass still serves the whole idle loop.
 scap_pending:
     movzx eax, byte [rel scap_sending]
+    ret
+
+; Read-only decoration hint: an admitted challenged capture is preparing its
+; private pre-START snapshot. It changes no grant, deadline, owner or bound.
+; Actual scene/input changes remain free to invalidate that snapshot.
+scap_snapshot_pending:
+    xor eax, eax
+    cmp byte [rel scap_sending], 0
+    je .out
+    cmp byte [rel scap_challenged], 0
+    je .out
+    cmp byte [rel scap_phase], 1
+    jne .out
+    inc eax
+.out:
     ret
 
 scap_poll:

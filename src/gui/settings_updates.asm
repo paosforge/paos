@@ -1,7 +1,7 @@
 ;; MODULE gui/settings_updates
 ;; LAYER 6
-;; EXPORTS updates_scan, settings_updates_loaded, settings_updates_click, settings_updates_key, settings_updates_tick, settings_updates_status_text, settings_updates_backend_set, settings_updates_take, settings_updates_complete, settings_updates_current, settings_updates_discovery_loaded, settings_updates_checked_text, settings_updates_daily_enqueue, settings_updates_daily_attempt_age
-;; IMPORTS sec/update_request, gui/form_loader, gui/start_programs, gui/widget, gui/window_mgmt, sec/session, svc/command, svc/command_auth, core/time
+;; EXPORTS updates_pane_declare, updates_pane_reply_retire, updates_scan, settings_updates_loaded, settings_updates_click, settings_updates_key, settings_updates_tick, settings_updates_status_text, settings_updates_backend_set, settings_updates_take, settings_updates_complete, settings_updates_current, settings_updates_discovery_loaded, settings_updates_checked_text, settings_updates_daily_enqueue, settings_updates_daily_attempt_age, settings_updates_check_observe
+;; IMPORTS gui/command_gui, sec/update_request, gui/form_loader, gui/start_programs, gui/widget, gui/window_mgmt, sec/session, svc/command, svc/command_auth, core/time, core/lib/fmt
 ;; CAPS CAP_GUI
 ;; OWNER rc-input-claude
 ; BSP-only Updates front door, driven by the EXISTING start_programs tick.
@@ -29,6 +29,113 @@
 ; return after reboot or one-slot DATA A->B->A; no durable floor is claimed.
 ; Payload signature, rollback/revocation guards and explicit restart remain.
 
+; UPDATESPANE_COMMAND_BEGIN
+; Read original bounded public status and checked-age labels only. Native
+; freshness refusals remain; no policy, input, backend or private identity output.
+updates_pane_declare:
+    lea  rdi, [rel str_verb_updatespane]
+    lea  rsi, [rel cmd_verb_updatespane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_updatespane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call updates_pane_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call updates_pane_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+updates_pane_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+
+updates_pane_reply:
+    push rbx
+    lea rdi,[rel str_upr_status]
+    call gui_out_str
+    call settings_updates_status_text
+    mov rdi,rax
+    call gui_out_str
+    lea rdi,[rel str_upr_checked]
+    call gui_out_str
+    call settings_updates_checked_text
+    mov rdi,rax
+    call gui_out_str
+    call updates_pane_check_record
+    mov byte [rel gui_out_ready],1
+    pop rbx
+    ret
+
+; UCO1/96 as 192 lowercase hex, last field of this reply. Here and not in CLOCK:
+; CLOCK with a saved preference record leaves no room for it in one datagram.
+; Its running clock (bytes 8..15) goes out on its own as update_check_now= and is
+; zero inside the record, so HOOK OBSERVE reports a change only when one happened.
+; Fixed public observation only; no completion/effect input is accepted.
+updates_pane_check_record:
+    push rbx
+    push r12
+    push r13
+    call settings_updates_check_observe
+    mov rbx, rax
+    lea rdi, [rel str_upr_now]
+    call gui_out_str
+    lea r12, [rbx+8]
+    lea r13, [rbx+16]
+    call .bytes
+    mov qword [rbx+8], 0
+    lea rdi, [rel str_upr_record]
+    call gui_out_str
+    mov r12, rbx
+    lea r13, [rbx+96]
+    call .bytes
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bytes:                                  ; hex of [r12, r13)
+    sub rsp, 8
+.next:
+    movzx edi, byte [r12]
+    mov rsi, [rel gui_out_cur]
+    mov edx, 2
+    call fmt_hex
+    add [rel gui_out_cur], rax
+    inc r12
+    cmp r12, r13
+    jb .next
+    add rsp, 8
+    ret
+str_verb_updatespane: db "UPDATESPANE",0
+str_upr_status: db " UPDATESPANE status=",0
+str_upr_checked: db " checked=",0
+str_upr_now: db " update_check_now=",0
+str_upr_record: db " update_check_record=",0
+; UPDATESPANE_COMMAND_END
+
 %include "core/abi/wdata.inc"
 %include "sec/update_request.asm"
 UPD_CHECK equ 1
@@ -45,6 +152,8 @@ UPD_REFUSED equ 6
 UPD_UNAVAILABLE equ 7
 UPD_W_COUNT equ 10
 UPD_HOME_COUNT equ 11
+UPD_BADGE_HOME_COUNT equ 29
+UPD_BADGE_INDEX equ 28
 UPD_ABOUT_COUNT equ 8
 UPD_ARM_FIRST equ 19
 
@@ -68,6 +177,10 @@ settings_updates_loaded:
 ; Updates or recovery opened successfully. Queue only the ordinary read-only
 ; CHECK for the existing idle tick, never a download, focus change or reboot.
 settings_updates_discovery_loaded:
+    push rdi
+    lea rdi, [rel upd_check_opens]
+    call updates_observe_increment
+    pop rdi
     cmp dword [rel upd_phase], 0
     jne .out
     cmp dword [rel upd_action], 0
@@ -174,9 +287,22 @@ updates_context_absent:
     xor eax, eax
     ret
 
+; Presentation reads observe the ambient completed-check context. A public
+; WINTREE read must not poison About's cached text merely because it is being
+; dispatched remotely. This grants no request/take/complete or effect authority;
+; those paths retain their original discovery/valid/local-gesture guards.
+updates_display_context:
+    call settings_updates_check_observe
+    test dword [rax+80], 4
+    jz updates_context_absent
+    mov rdx, [rax+8]
+    sub rdx, [rax+48]
+    mov eax, 1
+    ret
+
 ; Stock31B label; never a completed-check claim from request dispatch/fetch.
 settings_updates_checked_text:
-    call updates_checked_context
+    call updates_display_context
     test eax, eax
     jz .unknown
     mov rax, rdx
@@ -221,6 +347,101 @@ settings_updates_checked_text:
     lea rax, [rel upd_checked_old]
     ret
 
+; Passive UCO1/96 projection. Historical counters, boot-clock timestamps and
+; live-context booleans only: never owner/session credentials or effect handles.
+; The public UPDATESPANE reply may read it during dispatch; no updates_current authority.
+; RAX -> module-owned public scratch, EDX=96. No take, enqueue or backend effect.
+settings_updates_check_observe:
+    push rbx
+    push r12
+    lea rbx, [rel upd_check_public]
+    mov dword [rbx], 'UCO1'
+    mov word [rbx+4], 1
+    mov word [rbx+6], 96
+    call boot_ms_now
+    mov r12, rax
+    mov [rbx+8], rax
+    mov rax, [rel upd_check_starts]
+    mov [rbx+16], rax
+    mov rax, [rel upd_check_auto_starts]
+    mov [rbx+24], rax
+    mov rax, [rel upd_check_completions]
+    mov [rbx+32], rax
+    mov rax, [rel upd_attempt_ms]
+    mov [rbx+40], rax
+    mov rax, [rel upd_checked_ms]
+    mov [rbx+48], rax
+    mov rax, [rel upd_serial]
+    mov [rbx+56], rax
+    mov rax, [rel upd_check_completed_serial]
+    mov [rbx+64], rax
+    mov rax, [rel upd_check_opens]
+    mov [rbx+72], rax
+    movzx eax, byte [rel upd_check_overflow]
+    shl eax, 3
+    mov [rbx+80], eax
+    cmp byte [rel upd_backend], 1
+    jne .state
+    or dword [rbx+80], 1
+    ; This is a passive snapshot inside a public reply, not an effect-authority grant.
+    ; Remote dispatch must not mask the ambient session facts being observed.
+    ; Match the current bound owner/epoch internally; export only booleans.
+    cmp byte [rel session_locked], SESSION_UNLOCKED
+    jne .state
+    cmp byte [rel session_injected_input], 0
+    jne .state
+    cmp qword [rel session_key_handle], 0
+    je .state
+    mov rax, [rel session_bound_pid]
+    cmp rax, PRIN_OWNER
+    jne .state
+    mov rdx, [rel session_authority]
+    test rdx, rdx
+    jz .state
+    cmp rdx, [rel session_authority_epoch]
+    jne .state
+    cmp byte [rel upd_attempt_valid], 1
+    jne .checked
+    cmp rax, [rel upd_attempt_pid]
+    jne .checked
+    cmp rdx, [rel upd_attempt_token]
+    jne .checked
+    cmp r12, [rel upd_attempt_ms]
+    jb .checked
+    or dword [rbx+80], 2
+.checked:
+    cmp byte [rel upd_checked_valid], 1
+    jne .state
+    cmp rax, [rel upd_checked_pid]
+    jne .state
+    cmp rdx, [rel upd_checked_token]
+    jne .state
+    cmp r12, [rel upd_checked_ms]
+    jb .state
+    or dword [rbx+80], 4
+.state:
+    mov eax, [rel upd_phase]
+    mov [rbx+84], eax
+    mov eax, [rel upd_status]
+    mov [rbx+88], eax
+    mov eax, [rel upd_op]
+    mov [rbx+92], eax
+    mov rax, rbx
+    mov edx, 96
+    pop r12
+    pop rbx
+    ret
+
+; Observation-only counters cannot authorize or prevent a product operation.
+updates_observe_increment:
+    cmp qword [rdi], -1
+    je .overflow
+    inc qword [rdi]
+    ret
+.overflow:
+    mov byte [rel upd_check_overflow], 1
+    ret
+
 updates_scan:
     mov edi, FORM_UPDATES_INDEX
     mov esi, UPD_W_COUNT
@@ -242,7 +463,7 @@ settings_updates_status_text:
     ; About can read before idle tick notices lock/logout. Reuse the same
     ; genuine completed-check context as checked age and the Settings badge.
     sub rsp, 8
-    call updates_checked_context
+    call updates_display_context
     add rsp, 8
     test eax, eax
     jnz .reload
@@ -276,7 +497,7 @@ settings_updates_status_text:
 ; CHECK context, including live backend/owner/session/clock guards, even before
 ; the idle tick invalidates an old session. No request/effect authority changes.
 updates_entry_text:
-    call updates_checked_context
+    call updates_display_context
     test eax, eax
     jz .plain
     cmp dword [rel upd_status], 3
@@ -556,6 +777,13 @@ updates_begin:
     mov rax, [rel upd_token]
     mov [rel upd_attempt_token], rax
     mov byte [rel upd_attempt_valid], 1
+    lea rdi, [rel upd_check_starts]
+    call updates_observe_increment
+    cmp byte [rel upd_check_origin_auto], 1
+    jne .check_counted
+    lea rdi, [rel upd_check_auto_starts]
+    call updates_observe_increment
+.check_counted:
     call settings_update_daily_note_attempt
 .status:
     mov dword [rel upd_status], 1
@@ -618,6 +846,10 @@ settings_updates_complete:
     mov rax, [rel upd_token]
     mov [rel upd_checked_token], rax
     mov byte [rel upd_checked_valid], 1
+    lea rdi, [rel upd_check_completions]
+    call updates_observe_increment
+    mov rax, [rel upd_serial]
+    mov [rel upd_check_completed_serial], rax
     jmp .accepted
 .download:
     cmp eax, UPD_DOWNLOAD
@@ -731,6 +963,8 @@ settings_updates_tick:
     cmp eax, [rel upd_action_gen]
     jne .paint
 .authorized:
+    mov al, [rel upd_auto_check]
+    mov [rel upd_check_origin_auto], al
     mov byte [rel upd_auto_check], 0
     cmp ebx, UPD_RESTART
     je .restart
@@ -786,7 +1020,50 @@ updates_paint:
     mov rsi, rax
     mov edi, [rel upd_home_ids+10*4]
     call updates_set_text
+    call updates_badge_paint
 .out:
+    ret
+
+; The declared sidebar slot is independent of the selected Settings page.
+; A staged status alone is insufficient: show only in its live authenticated
+; completed-check context, and erase the old pixels when that context is lost.
+updates_badge_paint:
+    push rbx
+    push r12
+    push r13
+    mov edi, FORM_SETTINGS_INDEX
+    mov esi, UPD_BADGE_HOME_COUNT
+    lea rdx, [rel upd_badge_ids]
+    call sp_form_widgets_n
+    cmp eax, UPD_BADGE_HOME_COUNT
+    jne .out
+    mov ebx, [rel upd_badge_ids+UPD_BADGE_INDEX*4]
+    xor r12d, r12d
+    cmp dword [rel upd_status], 5
+    jne .state
+    call updates_display_context
+    test eax, eax
+    setnz r12b
+.state:
+    mov edi, ebx
+    call wgt_slot_ptr
+    mov r13d, [rax+WGI_FLAGS]
+    and r13d, 1
+    and dword [rax+WGI_FLAGS], ~1
+    or [rax+WGI_FLAGS], r12d
+    test r12d, r12d
+    jz .visibility
+    mov edi, ebx
+    lea rsi, [rel upd_badge_ready]
+    call updates_set_text
+.visibility:
+    cmp r13d, r12d
+    je .out
+    call wmx_draw_all
+.out:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
  ; Compare the bounded stock value before repainting on the existing idle tick.
@@ -811,6 +1088,7 @@ updates_set_text:
 .out:
     ret
 
+upd_badge_ready: db 'Update ready',0
 upd_not_checked: db 'Not checked',0
 upd_checked_prefix: db 'Checked '
 upd_checked_suffix: db ' min ago',0
@@ -836,6 +1114,15 @@ upd_auto_on: db 'Disable auto download/apply',0
 
 %macro WDATA_gui_settings_updates 0
 align 8, db 0
+upd_check_starts: dq 0
+upd_check_auto_starts: dq 0
+upd_check_completions: dq 0
+upd_check_completed_serial: dq 0
+upd_check_opens: dq 0
+upd_check_public: times 96 db 0
+upd_check_overflow: db 0
+upd_check_origin_auto: db 0
+align 8, db 0
 upd_attempt_ms: dq 0
 upd_attempt_pid: dq 0
 upd_attempt_token: dq 0
@@ -846,6 +1133,7 @@ upd_action_pid: dq 0
 upd_action_token: dq 0
 upd_ids: times UPD_W_COUNT dd -1
 upd_home_ids: times UPD_HOME_COUNT dd -1
+upd_badge_ids: times UPD_BADGE_HOME_COUNT dd -1
 upd_about_ids: times UPD_ABOUT_COUNT dd -1
 upd_slot: dd -1
 upd_action: dd 0

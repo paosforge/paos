@@ -22,10 +22,26 @@ ssh_cli_profile_snapshot:
     cmp  rax, PRIN_OWNER
     jne  .refused
 .owner:
+%ifdef PAOS_PUBLICITY_LAB_PROFILE
+%if PAOS_PUBLICITY_LAB_PROFILE
+    ; A fault observation must preserve the exact pre-retirement authority.
+    ; Reloading here can consume an injected read or revoke uncertain state.
+    ; Only the existing lab controller's OWNER context may read this cache;
+    ; the paired fault STATUS carries the active case, without durable credit.
+    cmp  byte [rel ssh_profile_fault_active], 0
+    je   .load
+    call ssh_cli_fault_owner
+    test eax, eax
+    jnz  .refused
+    jmp  .copy_public
+.load:
+%endif
+%endif
     call ssh_cli_cid_load
     test eax, eax
     jnz  .refused
     call ssh_cli_kh_load
+.copy_public:
     mov  rdi, r13
     xor  esi, esi
     mov  edx, 240

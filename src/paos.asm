@@ -312,6 +312,7 @@ BOOT_BUDGET_ALWAYS ST_VERDICT_BIJECTION,    selftest_verdict_kat
 %include "core/capability.asm" ; PMOD Tier-1 per-invocation capability gate (honest-mistake containment)
 %include "boot/pmod_loader.asm" ; built-in L3-L5 PMOD/BUNDLE verify+sandbox+integration seam
 %include "boot/model_volume_config.asm"
+%include "boot/pci_root_resources.asm" ; firmware root bridge apertures, before EBS
 %include "boot/model_preload.asm" ; S1c fixed-hash file from signed exact-GUID data volume, pre-EBS
 %include "boot/boot_esp_guid.asm" ; RCQ-38 G1b: pre-EBS read-only GPT GUID + removable bit of the volume PaOS was loaded from
 %include "core/native_app.asm" ; bounded restartable native-module execution
@@ -386,7 +387,12 @@ boot_gdt_percpu_load equ gdt_percpu_load
     ; B1/P0 310: the actual LAB listing has 386 registration sites versus 385
     ; rows. Add 16 rows (768 bytes): 401 total, 15 spare at that static ceiling.
     ; Allocation and the original full-registry refusal share this same bound.
-    VERB_MAX %1 + 176                  ; 225 + 176 = 401 rows
+    ; cut471: twenty new read commands met 398 used rows, so the last 17 to
+    ; register were refused on every machine. The build check had read 293 of the
+    ; 421 sites in the listing. Add 64 rows (3072 bytes): 465 total. 418 are used
+    ; by the live build; the check counts 425 at the static ceiling. 469 is the
+    ; most svc/app_analysis can hold (AA_REG_ROWS).
+    VERB_MAX %1 + 240                  ; 225 + 240 = 465 rows
 %endmacro
 %define command_dispatch command_dispatch_registry
 %include "svc/command.asm"  ; THE command MODEL, with a transport-independent session entry gate
@@ -449,8 +455,10 @@ boot_gdt_percpu_load equ gdt_percpu_load
 %include "sec/owner_store.asm" ; owner S1b-1: the pre-EBS owner store pass (after owner_stage_key: needs Z)
 %include "sec/replay_floor.asm" ; SEC-replay-record-mac S1: PaOSReplayFloor (NV|BS) pre-EBS signed-request replay floor (after owner_store: needs ows_floor_seeded)
 %include "svc/command_owner_stat.asm" ; owner S1b-2: OWNERSTAT, the owner store state after EBS (owner only)
+%define PAOS_NODE_IDENTITY_DURABLE_COMPOSITION 1 ; fixed production custody guard
 %include "sec/node_identity.asm" ; authenticated wrapped node signing identity (1239)
-%include "sec/node_identity_store.asm" ; fixed read-only machine/lifecycle-bound production identity consumer
+%include "sec/node_identity_store.asm" ; authenticated read-only legacy identity consumer
+%include "sec/node_identity_reserved.asm" ; boot-only first creation on provisioned DATA
 %include "sec/update_public_policy.asm" ; immutable installed release/channel public authority; default refuses
 %include "sec/wifi_store.asm" ; internal owner-bound sealed profile donor; no public verb/private receiver
 %include "sec/wifi_profile.asm" ; private local owner profile and revocable opaque intent
@@ -702,8 +710,10 @@ command_display_public_observation:
 %include "hv/driver_domain_contained.asm" ; SEC110010 contained-quarantine predicate (outcome 5)
 %include "hv/driver_domain_contained_amdvi.asm" ; AMD fresh backend counterparts
 %include "hv/driver_domain_boot.asm" ; normal verified boot, full domain once
+%include "hv/driver_domain_fallback.asm" ; cold failure only, never live transfer
 %include "hv/nd_isolation.asm" ; NDISO1: isolation-refusal record + the one user-text producer (ROOT110035)
-%include "hv/driver_domain_net.asm" ; exact same-guest bridge observation
+%include "hv/driver_domain_net.asm"
+%include "hv/netmon_outage_owner.asm" ; exact same-guest bridge observation
 %include "hv/driver_domain_command.asm" ; original authenticated command registry
 %include "hv/driver_domain_power.asm" ; bounded driver-domain Shut down (T5-1.C10b-1b)
 %include "hv/nic_observation.asm" ; read-only selected NICS export, no START
@@ -935,6 +945,10 @@ command_display_public_observation:
 %include "gui/compose_job.asm"
 %include "gui/compose_scene.asm"
 %include "gui/compose_glyph.asm"
+; The product PE maps one section; keep the readonly table in that section.
+%define .rodata .text
+%include "gui/clock_rules.asm" ; bounded read-only named-zone conversion diagnostic
+%undef .rodata
 %include "gui/window.asm"     ; M6 (1016): GOP fb primitives + double-buffer/dirty-rect + desktop bg + taskbar clock + window manager w/ open-animation + DPMS tickle + flicker detector (content-graded: verify_gui pixel-checks the two title bars)
 %include "gui/shared_surface_portal.asm" ; Task3456: shared surface/portal widget type + slot-14 handle ABI + KAT
 ; 2122: retain C17's token-only implementation as reference; the public erase
@@ -1174,6 +1188,7 @@ command_display_public_observation:
 %include "gui/account_local.asm" ; native account approval; actual operation offer remains separate
 %include "gui/app_store_install.asm" ; fixed signed candidate catalog writer
 %include "gui/app_remove.asm" ; confirmed exact removal, bounded durable phases
+%include "gui/command_app_remove.asm" ; original bounded owner removal read
 %include "gui/app_isolation.asm" ; local deny-only signed APP admission proof
 %include "gui/app_ingress.asm" ; owner console selected-VFS signed bundle ingress
 %include "gui/card_surface.asm" ; RCQ-40 J2b: the owner action card's window and the owner's key Confirm
@@ -1187,7 +1202,10 @@ command_display_public_observation:
 %include "gui/settings_update_daily_policy.asm" ; separate signed daily choice, real original consent
 %include "svc/settings_update_app_source.asm" ; fixed signed source readiness, unconfigured refuses
 %include "gui/settings_update_backend.asm" ; bounded native updater coordinator, independent FS completion
+%include "gui/settings_update_observation.asm" ; passive original UNO1, public read-only command
+%include "gui/accessibility.asm" ; bounded caption presentation; Settings owns the local action
 %include "gui/settings_prefs.asm" ; RCQ-17: the Settings Preferences apply/cancel/reset the display time zone (saved like TZSET)
+%include "gui/command_approval.asm"
 %include "gui/command_prefcancel.asm"
 %include "gui/command_prefpage.asm"
 %include "gui/command_prefview.asm"
@@ -1198,6 +1216,8 @@ command_display_public_observation:
 %include "gui/command_imageopen.asm"
 %include "gui/hook_edges_imagefile.asm"
 %include "gui/hook_edges_settings.asm"
+%include "gui/command_pkgcard.asm"
+%include "gui/hook_edges_pkgcard.asm"
 %include "gui/text_view.asm" ; T5-15: the Text Viewer (textview type, read-once, line Markdown)
 %include "gui/app_reader.asm" ; G37: bounded app-fed read-only text
 %include "gui/settings_apps.asm" ; Settings > Apps (T5-14)
@@ -1216,8 +1236,25 @@ command_display_public_observation:
 %include "gui/hook_edge_formload.asm" ; bounded FORMLOAD open through original native authority
 %include "gui/hook_edges_forminfo.asm" ; native FORMINFO bounded page chunks
 %include "gui/hook_edges_display.asm" ; native RESINFO/RESMODES read-only observations
+%include "gui/hook_edge_langprefs.asm" ; cached public language state
+%include "gui/hook_edge_kbdprefs.asm" ; cached public keyboard state
+%include "gui/hook_edge_settingsprefs.asm" ; cached public Settings state
+%include "gui/hook_edge_appentry.asm" ; cached public desktop app entry
+%include "gui/hook_edge_wallpaperprefs.asm"
+%include "gui/hook_edges_updates.asm" ; passive UPDATEOBS through original registry
 %include "gui/hook_edges_desk.asm" ; RCQ-15 S5: clock, taskbar, lock, wallpaper, clipboard HOOK edges (native CLOCK/TZSET, TASKBAR/WINATTN, LOCKSTATE/LOCK, WALLPAPER, CLIPINFO)
 %include "gui/hook_edge_calendar.asm"
+%include "gui/hook_edge_chat.asm"
+%include "gui/hook_edge_updatespane.asm"
+%include "gui/hook_edge_terminalnetpane.asm"
+%include "gui/hook_edge_accountpane.asm"
+%include "gui/hook_edge_terminalconsent.asm"
+%include "gui/hook_edge_appspane.asm"
+%include "gui/hook_edge_wifipane.asm"
+%include "gui/hook_edge_formatconfirm.asm"
+%include "gui/hook_edge_adoptconfirm.asm"
+%include "gui/hook_edge_applaunch.asm"
+%include "gui/hook_edge_installpane.asm"
 
 ; ---- L3 dev/input (1016b/1016, qemu rung): PS/2 keyboard (IRQ1) + mouse (IRQ12) input floor ----
 %include "dev/input/ps2.asm"  ; 8042: IRQ1 scancode ring + IRQ12 aux-packet decode selftest (harness QMP-injected key + motion, content-graded); post-motion draws the mouse cursor sprite -> mouse.cursor/mouse.desktop

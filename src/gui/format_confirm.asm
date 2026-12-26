@@ -1,8 +1,8 @@
 ;; MODULE gui/format_confirm
 ;; LAYER 6
 ;; PURPOSE Native removable partition format choice and one-use F1 decision.
-;; EXPORTS format_confirm_init, format_confirm_offer, format_confirm_tick, format_confirm_wipe, format_confirm_retire
-;; IMPORTS fs/format_job, gui/calendar, fs/fs_format, sec/session, sec/principal, core/smp, core/time, core/lib/mem, core/lib/fmt, svc/command, gui/widget, gui/window_mgmt, gui/window, gui/wm_pointer, gui/start_programs, dev/input/ps2, boot/gop
+;; EXPORTS format_confirm_declare, format_confirm_reply_retire, format_confirm_init, format_confirm_offer, format_confirm_tick, format_confirm_wipe, format_confirm_retire
+;; IMPORTS gui/command_gui, fs/format_job, gui/calendar, fs/fs_format, sec/session, sec/principal, core/smp, core/time, core/lib/mem, core/lib/fmt, svc/command, gui/widget, gui/window_mgmt, gui/window, gui/wm_pointer, gui/start_programs, dev/input/ps2, boot/gop
 ;; OWNER saga:fs
 ;; CONTEXT: bsp_only
 ; Format F4a: A3 human-input mechanism, separate native F1 decision and token.
@@ -1156,6 +1156,115 @@ fc4_format:
     mov rax,[rdx+rdi*8]
     add rax,rdx
     ret
+
+; FORMATCONFIRM_COMMAND_BEGIN
+; Read cached presentation only. No grant polling, approval, cancellation,
+; local key/pointer synthesis, arming state, request identity or token.
+format_confirm_declare:
+    lea  rdi, [rel str_verb_formatconfirm]
+    lea  rsi, [rel cmd_verb_formatconfirm]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_formatconfirm:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call format_confirm_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call format_confirm_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+format_confirm_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 cached active,2 shown,3 focused. fc4_scan is the
+; original bounded, read-only title/chrome-owner/generation identity check.
+; No snapshot descriptor, approval answer or captured authority is examined.
+format_confirm_read_state:
+    push rbx
+    xor  r8d, r8d
+    cmp  byte [rel fc4_initialized], 1
+    jne  .out
+    or   r8d, 1
+    cmp  byte [rel fc4_active], 1
+    jne  .out
+    or   r8d, 2
+    call fc4_scan
+    cmp  eax, -1
+    je   .out
+    mov  ebx, eax
+    lea  rdx, [rel wm_state]
+    cmp  dword [rdx + rbx*4], WM_VISIBLE
+    jne  .out
+    or   r8d, 4
+    cmp  ebx, [rel wm_focus]
+    jne  .out
+    or   r8d, 8
+.out:
+    mov  eax, r8d
+    pop  rbx
+    ret
+
+format_confirm_reply:
+    push rbx
+    call format_confirm_read_state
+    mov  ebx, eax
+    lea  rdi, [rel str_fc4r_initialized]
+    call gui_out_str
+    mov  edi, ebx
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_fc4r_active]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 1
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_fc4r_shown]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 2
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_fc4r_focused]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 3
+    and  edi, 1
+    call gui_out_dec
+    mov  byte [rel gui_out_ready], 1
+    pop  rbx
+    ret
+
+str_verb_formatconfirm: db "FORMATCONFIRM", 0
+str_fc4r_initialized: db " FORMATCONFIRM initialized=", 0
+str_fc4r_active: db " active=", 0
+str_fc4r_shown: db " shown=", 0
+str_fc4r_focused: db " focused=", 0
+; FORMATCONFIRM_COMMAND_END
 
 fc4_title: db 'Format removable partition',0
 fc4_device: db 'Device',0

@@ -29,6 +29,8 @@
 ;   3. with no valid copy, migrates: copies Y from a valid v1/v2 PaOSPrincipalCred
 ;      (never regenerates it, so the SSH host key, keep and known_hosts survive),
 ;      writes PaOSSystemSecret and requires a byte-exact read-back.
+; J-003: the formerly public test value is never loaded or migrated. It is
+; deleted from BS storage and principal rotates it after EBS, or fails closed.
 ; Nothing is generated here (the CSPRNG starts after EBS): a fresh estate makes
 ; Y after EBS in the RT record as before, and the next boot migrates it.
 ;
@@ -115,6 +117,14 @@ system_secret_preebs:
     call sysx_blob_valid
     test eax, eax
     jz   .replace
+    lea  rdi, [rel sysx_secret_blob + SYSX_OFF_SECRET]
+    call principal_system_secret_is_known_bad
+    test eax, eax
+    jz   .load_valid
+    lea  rdi, [rel str_sysx_fixture]
+    call serial_string
+    jmp  .replace
+.load_valid:
     lea  rsi, [rel sysx_secret_blob + SYSX_OFF_SECRET]
     lea  rdi, [rel sysx_secret]
     mov  ecx, 32
@@ -154,6 +164,14 @@ system_secret_preebs:
     call sysx_rt_secret_valid           ; a valid v1/v2 record with a non-zero SYSTEM field
     test eax, eax
     jz   .absent
+    lea  rdi, [rel sysx_secret_rt_record + PRIN_REC_SYSTEM]
+    call principal_system_secret_is_known_bad
+    test eax, eax
+    jz   .migrate_valid
+    lea  rdi, [rel str_sysx_fixture]
+    call serial_string
+    jmp  .absent
+.migrate_valid:
     ; build our copy around the RT record's Y
     cld
     lea  rdi, [rel sysx_secret_blob]
@@ -602,3 +620,5 @@ str_sysx_state:    db "[PAOS64] system secret: state=",0
 str_sysx_aware:    db " migration_aware=",0
 str_sysx_replaced: db " replaced=",0
 str_sysx_marker:   db " [sec.sysx.preebs]",13,10,0
+
+str_sysx_fixture: db "[PAOS64] Rejecting public SYSTEM test value before EBS [sec.sysx.fixture]",13,10,0

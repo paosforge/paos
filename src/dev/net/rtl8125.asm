@@ -1,6 +1,6 @@
 ;; MODULE dev/net/rtl8125
 ;; LAYER 3
-;; EXPORTS rtl8125_link_rearm_counts, rtl8125_witness, rtl8125_hw_bringup, rtl8125_ops, rtl8125_inst, rtl8125_bound, rtl8125_matches, rtl8125_released, rtl8125_frame_stats, rtl8125_link_status, rtl8125_carrier_prepare, rtl8125_carrier_set, rtl8125_carrier_observation, rtl8125_carrier_ready, rtl8125_carrier_read, rtl8125_carrier_write, rtl8125_carrier_link, rtl8125_terminal_quiesce
+;; EXPORTS rtl8125_link_rearm_counts, rtl8125_witness, rtl8125_hw_bringup, rtl8125_ops, rtl8125_inst, rtl8125_bound, rtl8125_matches, rtl8125_released, rtl8125_frame_stats, rtl8125_link_status, rtl8125_carrier_prepare, rtl8125_carrier_set, rtl8125_carrier_observation, rtl8125_carrier_ready, rtl8125_carrier_read, rtl8125_carrier_write, rtl8125_carrier_link, rtl8125_terminal_quiesce, rtl8125_assignment_reset
 ;; IMPORTS boot/native_driver_gate, net/netdev, bus/pci, bus/hal, core/dma, core/time, boot/serial, bus/pci_claim, hv/nic_assignment, hv/pci_assign
 ;; CAPS mmio dma
 ;; OWNER saga:net
@@ -128,7 +128,8 @@ struc r5i
     .ll_timeout: resb 1
     .attach_attempted: resb 1          ; final decision for this bring-up, even on failure
     .tx_busy:    resb 1                ; producer admission, taken by XCHG only
-    .attach_pad: resb 2                ; keep the expanded instance stride aligned
+    .gone:       resb 1                ; sticky software withdrawal, DMA custody retained
+    .gone_streak: resb 1                ; consecutive unavailable samples + absent identity
 endstruc
 
 ; --- HAL-gated MMIO on instance RBX (dword only) ---------------------------------
@@ -245,7 +246,7 @@ r5_contain_dma:
 ; service-derived new ISR bits, ACK ISR OR, TX timeouts, owner mismatches, RX polls.
 rtl8125_witness:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .bad
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .bad
@@ -276,7 +277,7 @@ rtl8125_witness_active:
     call rtl8125_carrier_ready
     cmp eax, 1
     jne .bad
-    call r5_self
+    call r5_self_live
     mov r12, [rbx + r5i.tx_ring]
     test r12, r12
     jz .bad
@@ -368,7 +369,7 @@ rtl8125_witness_active:
 rtl8125_carrier_ready:
     NATIVE_DRIVER_REFUSE 6
     push rbx
-    call r5_self
+    call r5_self_live
     jz .bad
     cmp byte [rbx + r5i.registered], 1
     jne .bad
@@ -387,7 +388,7 @@ rtl8125_carrier_ready:
     ret
 rtl8125_carrier_read:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -412,7 +413,7 @@ rtl8125_carrier_read_active:
     call rtl8125_carrier_ready
     cmp eax, 1
     jne .bad
-    call r5_self
+    call r5_self_live
     mov edi, C25_BMCR_OCP
     call r5_phy_read
     jc .bad
@@ -424,7 +425,7 @@ rtl8125_carrier_read_active:
     ret
 rtl8125_carrier_write:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -451,7 +452,7 @@ rtl8125_carrier_write_active:
     jne .bad
     test esi, 0xffff0000
     jnz .bad
-    call r5_self
+    call r5_self_live
     mov edx, esi
     mov edi, C25_BMCR_OCP
     call r5_phy_write
@@ -464,7 +465,7 @@ rtl8125_carrier_write_active:
     ret
 rtl8125_carrier_link:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -489,7 +490,7 @@ rtl8125_carrier_link_active:
     call rtl8125_carrier_ready
     cmp eax, 1
     jne .bad
-    call r5_self
+    call r5_self_live
     ; Passive physical observation: no cached-link or DNS policy mutation.
     mov esi, C25_PHY_STATUS
     call r5_rd16
@@ -518,6 +519,17 @@ r5_self:
     xor  ebx, ebx
 .ours:
     test rbx, rbx
+    ret
+
+; Hardware-facing handle admission. Do not use on temporary assignment instances.
+r5_self_live:
+    call r5_self
+    jz .out
+    cmp byte [rbx+r5i.gone],0
+    je .out
+    xor ebx,ebx
+.out:
+    test rbx,rbx
     ret
 
 rtl8125_noop:
@@ -560,7 +572,7 @@ rtl8125_tx:
     push r13
     push r14
     push r15
-    call r5_self
+    call r5_self_live
     jz   .bad_handle
     mov  al, 1
     xchg al, [rbx + r5i.tx_busy]         ; XCHG with memory is implicitly locked
@@ -678,7 +690,7 @@ rtl8125_tx:
 ; RDI=self, RSI=destination, RDX=capacity -> RAX length/0/-1.
 rtl8125_rx_poll:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -704,7 +716,7 @@ rtl8125_rx_poll_active:
     push r13
     push r14
     push r15
-    call r5_self
+    call r5_self_live
     jz   .bad_handle
     cmp  byte [rbx + r5i.rings_ok], 1
     jne  .bad_handle
@@ -881,7 +893,7 @@ r5_link_refresh:
 ; link_status(self) -> RAX bit0 link + Mbps<<8, 0 offline, full -1 unknown.
 rtl8125_link_status:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -903,7 +915,7 @@ rtl8125_link_status:
     ret
 rtl8125_link_status_active:
     push rbx
-    call r5_self
+    call r5_self_live
     jz   .down
     cmp  byte [rbx + r5i.hw_ok], 1
     jne  .down
@@ -937,7 +949,7 @@ rtl8125_link_status_active:
 ; isolated BMCR, unknown or offline link, or recovery in progress refuses.
 rtl8125_carrier_prepare:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -959,7 +971,7 @@ rtl8125_carrier_prepare:
     ret
 rtl8125_carrier_prepare_active:
     push rbx
-    call r5_self
+    call r5_self_live
     jz   .refuse
     cmp  byte [rbx + r5i.registered], 1
     jne  .refuse
@@ -993,7 +1005,7 @@ rtl8125_carrier_prepare_active:
 ; retained for carrier_observation; nothing here synthesizes link state.
 rtl8125_carrier_set:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -1016,7 +1028,7 @@ rtl8125_carrier_set:
 rtl8125_carrier_set_active:
     push rbx
     push r12
-    call r5_self
+    call r5_self_live
     jz   .refuse
     cmp  byte [rbx + r5i.registered], 1
     jne  .refuse
@@ -1196,6 +1208,57 @@ r5_soft_reset:
 .ready:
     xor  eax, eax
     pop  r12
+    ret
+
+; BSP-only outbound assignment reset. RDI=owner-validated HAL region16.
+; The caller holds the exact stopped guest's DMA domain and enables memory
+; decode without bus mastering. This temporary register context is not a
+; registered NIC and publishes no native ownership, rings or DMA allocation.
+; Reuse R2b's exact bounded reset; require supported live XID and CR/IMR proof.
+; EAX=1 proven completion, 0 uncertainty. Caller always disables decode again.
+rtl8125_assignment_reset:
+    push rbx
+    sub rsp, (r5i_size+15)&~15
+    mov rax, [rdi]
+    mov rdx, [rdi+8]
+    mov rbx, rsp
+    mov [rbx+r5i.region], rax
+    mov [rbx+r5i.region+8], rdx
+    test rax, rax
+    jz .bad
+    test rax, 0xffff
+    jnz .bad
+    shr rax, 47
+    jnz .bad
+    cmp rdx, 0x10000
+    jne .bad
+    call r5_identify
+    test eax, eax
+    jz .bad
+    call r5_soft_reset
+    test eax, eax
+    jnz .bad
+    mov esi, C25_COMMAND
+    call r5_rd8
+    jc .bad
+    test al, 0x1c                   ; reset, RX and TX must all read disabled
+    jnz .bad
+    mov esi, C25_MASK
+    xor edx, edx
+    call r5_wr
+    jc .bad
+    mov esi, C25_MASK
+    call r5_rd
+    jc .bad
+    test eax, eax
+    jnz .bad
+    mov eax, 1
+    jmp .out
+.bad:
+    xor eax, eax
+.out:
+    add rsp, (r5i_size+15)&~15
+    pop rbx
     ret
 
 ; CLEANROOM ROUTINE R3: station address, RBX=instance -> EAX 1 valid / 0.
@@ -1505,7 +1568,7 @@ r5_no_link:
 ; recover(self=RDI) -> RAX 0 / -1. Reset, same-MAC identity, re-arm, link read.
 rtl8125_recover:
     push rbx
-    call r5_self
+    call r5_self_live
     jz .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .refuse
@@ -1528,7 +1591,7 @@ rtl8125_recover:
 rtl8125_recover_active:
     NATIVE_DRIVER_REFUSE 6
     push rbx
-    call r5_self
+    call r5_self_live
     jz   .dead_noinst
     cmp  byte [rbx + r5i.recover_busy], 0
     jne  .dead_noinst
@@ -2009,9 +2072,15 @@ r5_record_claims:
 ; rtl8125_hw_bringup — every target: absent -> one marker, nothing registered.
 ; ============================================================================
 rtl8125_hw_bringup:
+    ; Bulk initialization must not erase retained quarantined ownership.
+    cmp byte [rel rtl8125_inst+r5i.gone],0
+    jne .gone_refused
+    cmp byte [rel rtl8125_inst+r5i_size+r5i.gone],0
+    jne .gone_refused
     PCIA_NATIVE_COLD_REFUSE                        ; no unattempted FAILED claim/slot reset
     cmp byte [rel rtl8125_terminal_latched], 0
     je .active_entry
+ .gone_refused:
     mov rax, -1
     ret
 .active_entry:
@@ -2146,6 +2215,11 @@ rtl8125_terminal_quiesce:
     mov dword [r12+96], -1
     mov dword [rbp+1040], 0           ; temporary held producer gates
     mov dword [rbp+1048], 0           ; verified applicable instances
+    ; An unavailable member cannot supply terminal quiescence for the family.
+    cmp byte [rel rtl8125_inst+r5i.gone],0
+    jne .refuse
+    cmp byte [rel rtl8125_inst+r5i_size+r5i.gone],0
+    jne .refuse
     cmp byte [rel rtl8125_terminal_latched], 0
     jne .uncertain
     pushfq
@@ -2568,6 +2642,7 @@ rtl8125_info:
     dd 0
     dd 0
 str_r5_name:       db "rtl8125", 0
+str_r5_gone: db "[PAOS64] rtl8125 unavailable: software quarantine, DMA custody retained",13,10,0
 str_r5_absent:     db "[PAOS64] L2 netdev: RTL8125 (10ec:8125) not present -> not registered [netdev.rtl8125.absent]", 13, 10, 0
 str_r5_unsupported: db "[PAOS64] L2 netdev: RTL8125 unsupported chip -> not registered xid=", 0
 str_r5_unsupported_tail: db " [netdev.rtl8125.unsupported]", 13, 10, 0
@@ -2603,6 +2678,8 @@ r5_lr_tick:
     lea rax, [rbx+r5i.link_rearm]
     REALTEK_LINK_REARM_BODY r5
 r5_lr_sample:
+    cmp byte [rbx+r5i.gone],0
+    jne .unknown
     cmp byte [rbx+r5i.rings_ok], 1
     jne .bad
     cmp qword [rbx+r5i.tx_ring], 0
@@ -2613,16 +2690,49 @@ r5_lr_sample:
     movzx eax, ax
     mov [rbx+r5i.phys_raw], eax
     mov [rbx+r5i.obs_phys], rax    ; retain every actual read, including unavailable 0xffff
-    mov edx, eax                   ; raw PHY status for the diagnostic record
+    mov edx, eax
     cmp eax, 0xffff
-    je .bad
+    je .unavailable
+    mov byte [rbx+r5i.gone_streak],0
     shr eax, 1
     and eax, 1
     ret
 .bad:
+    mov byte [rbx+r5i.gone_streak],0
+.unknown:
     mov edx, REALTEK_LR_UNREAD
     mov rax, -1
     ret
+.unavailable:
+    call r5_gone_observe
+    jmp .unknown
+
+; Accepted unavailable PHY sample; the existing physical-BDF config helper
+; confirms identity absence. No reset, stop, release, rebind or MMIO write.
+r5_gone_observe:
+    cmp byte [rbx+r5i.registered],1
+    jne .reset
+    cmp byte [rbx+r5i.rings_ok],1
+    jne .reset
+    xor ecx,ecx
+    call r5_terminal_cfg
+    cmp eax,-1
+    jne .reset
+    inc byte [rbx+r5i.gone_streak]
+    cmp byte [rbx+r5i.gone_streak],3
+    jb .out
+    mov byte [rbx+r5i.gone],1
+    mov dword [rbx+r5i.dev+dev.health],HEALTH_DEAD
+    mov byte [rbx+r5i.link_up],0
+    mov dword [rbx+r5i.link_speed],0
+    lea rdi,[rel str_r5_gone]
+    call serial_string
+.out:
+    ret
+.reset:
+    mov byte [rbx+r5i.gone_streak],0
+    ret
+
 r5_lr_cmd:
     mov esi, 52                    ; command byte is bits 31:24 of dword 0x34
     call r5_rd

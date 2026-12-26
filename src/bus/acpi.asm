@@ -1,7 +1,7 @@
 ;; MODULE bus/acpi
 %include "core/abi/build_profile.inc"
 ;; LAYER 2
-;; EXPORTS acpi_ownership_snapshot, power_button_ownership_state, power_button_ownership_pm1, acpi_selftest, acpi_irqmap_report, acpi_irqmap_parse, acpi_irqmap_complete, acpi_irqmap_io, acpi_irqmap_io_count, acpi_find_table, acpi_dsdt_contains_pair, acpi_xsdt, acpi_madt, smp_selftest_after_acpi, acpi_table_state, acpi_table_present, acpi_root_state, acpi_apic_count, acpi_apic_ids, acpi_mcfg_count, acpi_mcfg_entries, acpi_fadt_revision, acpi_hpet_base, acpi_hpet_period, acpi_hpet_period_state, acpi_kat_ok, acpi_state_name, acpi_fixed_button_decode, acpi_fixed_button_init, acpi_fixed_button_poll, acpi_fixed_button_state, acpi_fixed_button_disarm, acpi_sci_prepare, acpi_sci_hold, acpi_sci_check, acpi_sci_release, acpi_sci_contain
+;; EXPORTS acpi_ownership_snapshot, power_button_ownership_state, power_button_ownership_pm1, acpi_selftest, acpi_irqmap_report, acpi_irqmap_parse, acpi_irqmap_complete, acpi_irqmap_io, acpi_irqmap_io_count, acpi_find_table, acpi_reset_register, acpi_dsdt_contains_pair, acpi_xsdt, acpi_madt, smp_selftest_after_acpi, acpi_table_state, acpi_table_present, acpi_root_state, acpi_apic_count, acpi_apic_ids, acpi_mcfg_count, acpi_mcfg_entries, acpi_fadt_revision, acpi_hpet_base, acpi_hpet_period, acpi_hpet_period_state, acpi_kat_ok, acpi_state_name, acpi_fixed_button_decode, acpi_fixed_button_init, acpi_fixed_button_poll, acpi_fixed_button_state, acpi_fixed_button_disarm, acpi_sci_prepare, acpi_sci_hold, acpi_sci_check, acpi_sci_release, acpi_sci_contain
 ;; IMPORTS bus/hest, core/mca_cmci, boot/serial, boot/header, boot/paging, core/lib/fmt, core/time
 ;; CAPS io
 ;; OWNER saga:bus
@@ -52,13 +52,13 @@ AF_DUPLICATE equ 7
 AF_ENTRY equ 8
 AF_UNSUPPORTED equ 9
 
-; RDI=start, RSI=length, EDX=0 RAM / 1 qualified HPET/MADT MMIO. CF=unreadable.
+; RDI=start, RSI=length, EDX=0 RAM / 1 qualified ACPI device MMIO. CF=unreadable.
 ; Firmware map buffer/size/stride come from the owned EBS capture, not ACPI.
 ; RAM must have a covering descriptor. GetMemoryMap need not enumerate device
 ; MMIO (including OVMF's HPET). For mode 1 the unique, checksum-valid HPET GAS or MADT IOAPIC
 ; supplies the resource; the whole extent must fit our 16 GiB identity map and
 ; must not overlap RAM/unusable/other non-MMIO descriptors, even partially.
-; A covering reserved/MMIO descriptor is accepted too. Only qualified HPET/SCI decoders and the exact-table-pinned HP S5 resource use
+; A covering reserved/MMIO descriptor is accepted too. Only qualified HPET/SCI/FADT-reset decoders and the exact-table-pinned HP S5 resource use
 ; mode 1, after GAS/MADT type/alignment checks; table reads always require mode 0.
 ; Fixture ranges are private, exact, and enabled only during the boot KAT.
 acpi_range:
@@ -246,6 +246,64 @@ acpi_validate_sdt:
 .out:
     pop  r12
     pop  rbx
+    ret
+
+; acpi_reset_register() -> RAX=qualified byte register, EDX=GAS space(0/1),
+; ECX=RESET_VALUE, CF=unavailable. No read/write of the device here. ACPI 6.5
+; 4.8.3.6/5.2.9: RESET_REG_SUP, natural byte GAS, offset0. The unique FADT's
+; entire extent/checksum is validated by the ordinary bounded lookup. Reject
+; unsupported PCI-config GAS rather than interpreting it as an address.
+; MMIO additionally needs acpi_range's existing non-RAM, mapped device proof.
+acpi_reset_register:
+    push rbx
+    push r12
+    mov edi,'FACP'
+    call acpi_find_table
+    test rax,rax
+    jz .none
+    cmp dword [rax+4],129
+    jb .none
+    cmp byte [rax+8],2
+    jb .none
+    test dword [rax+112],1<<10
+    jz .none
+    cmp byte [rax+117],8
+    jne .none
+    cmp byte [rax+118],0
+    jne .none
+    cmp byte [rax+119],1              ; undefined or explicitly byte access
+    ja .none
+    movzx edx,byte [rax+116]
+    cmp edx,1
+    ja .none
+    movzx r12d,byte [rax+128]
+    mov rbx,[rax+120]
+    test rbx,rbx
+    jz .none
+    test edx,edx
+    jz .mmio
+    cmp rbx,65535
+    ja .none
+    jmp .ok
+.mmio:
+    mov rdi,rbx
+    mov esi,1
+    mov edx,1
+    call acpi_range
+    jc .none
+    xor edx,edx
+.ok:
+    mov rax,rbx
+    mov ecx,r12d
+    pop r12
+    pop rbx
+    clc
+    ret
+.none:
+    xor eax,eax
+    pop r12
+    pop rbx
+    stc
     ret
 
 ; EDI=signature -> RAX=unique valid SDT or 0, EDX=state, ECX=present.

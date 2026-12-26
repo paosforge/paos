@@ -256,22 +256,27 @@ x25519_pack:
 .pready:
     sub  rax, rdx
     sub  rax, r8
-    xor  r8d, r8d
-    test rax, rax
-    jns  .nonneg
-    add  rax, 1 << 16
-    mov  r8d, 1
-.nonneg:
+    mov  r8, rax
+    shr  r8, 63                          ; borrow = sign of the limb difference, no branch
+    mov  rdx, r8
+    shl  rdx, 16
+    add  rax, rdx                        ; + 2^16 when negative
     mov  [r14 + X25_FE_BYTES + rcx*8], rax
     inc  ecx
     cmp  ecx, 16
     jb   .subp
-    test r8d, r8d
-    jnz  .reduce_next                    ; underflow: retain original t
-    mov  rdi, r14
-    lea  rsi, [r14 + X25_FE_BYTES]
-    call x25519_fe_copy
-.reduce_next:
+    dec  r8                              ; underflow (1): mask 0, keep t; else all ones, take m
+    xor  ecx, ecx
+.select:                                 ; TweetNaCl sel25519: masked select, constant work
+    mov  rax, [r14 + rcx*8]
+    mov  rdx, [r14 + X25_FE_BYTES + rcx*8]
+    xor  rdx, rax
+    and  rdx, r8
+    xor  rax, rdx
+    mov  [r14 + rcx*8], rax
+    inc  ecx
+    cmp  ecx, 16
+    jb   .select
     dec  ebx
     jnz  .reduce
     xor  ecx, ecx

@@ -1,7 +1,7 @@
 ;; MODULE dev/net/cdc_ecm
 ;; LAYER 3
 ;; EXPORTS cdc_ecm_port_owned, cdc_ecm_selftest, cdc_ecm_create, cdc_ecm_frame_stats, cdc_ecm_usb_counters
-;; IMPORTS boot/native_driver_gate, usb/enum, net/netdev, boot/serial, core/lib/fmt, core/lib/str, dev/net/ax88179, dev/net/ax88179b, dev/net/ax88179b_attach
+;; IMPORTS dev/blk/usb_msd, dev/usb/hid, boot/native_driver_gate, usb/enum, net/netdev, boot/serial, core/lib/fmt, core/lib/str, dev/net/ax88179, dev/net/ax88179b, dev/net/ax88179b_attach
 ;; CAPS
 ;; OWNER saga:net
 %include "boot/native_driver_gate.inc"
@@ -87,6 +87,19 @@ cdc_ecm_selftest:
     test eax, eax
     jz   .dev_next
     mov  [rel cdc_ecm_port], al
+    ; Earlier HID states retain this HC/root, including pending retirement.
+    ; Never change its configuration or acquire endpoints under that custody.
+    mov  rdi, [rel cdc_ecm_hc]
+    movzx esi, byte [rel cdc_ecm_port]
+    call usb_hid_port_owned
+    test eax, eax
+    jnz  .dev_next
+    ; MSD binds earlier and retains this root through terminal/reprobe states.
+    mov  rdi, [rel cdc_ecm_hc]
+    movzx esi, byte [rel cdc_ecm_port]
+    call usb_msd_port_owned
+    test eax, eax
+    jnz  .dev_next
     ; Never reconfigure a bound vendor port, even if its cached identity differs
     ; from the vendor driver's fresh read. Reserve legacy identities after a
     ; failed bind too; other ASIX devices may expose standard class functions.

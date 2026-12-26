@@ -1,7 +1,7 @@
 ;; MODULE gui/settings_prefs
 ;; LAYER 6
-;; EXPORTS settings_prefs_show, settings_prefs_click, settings_prefs_key, settings_prefs_tick, stp_ids, stp_slot, stp_live, stp_pending, stp_page
-;; IMPORTS gui/widget, gui/wm_pointer, gui/window, gui/command_gui, gui/clock_prefs, gui/kbd_prefs, gui/lang_prefs, gui/config_prefs, gui/input_route, sec/session, sec/principal, svc/command, svc/command_auth, dev/input/ps2, gui/form_loader
+;; EXPORTS settings_prefs_declare, settings_prefs_reply_retire, settings_prefs_show, settings_prefs_click, settings_prefs_key, settings_prefs_tick, stp_ids, stp_slot, stp_live, stp_pending, stp_page
+;; IMPORTS gui/lock_keyboard, gui/accessibility, gui/widget, gui/wm_pointer, gui/window, gui/command_gui, gui/clock_prefs, gui/kbd_prefs, gui/lang_prefs, gui/config_prefs, gui/input_route, sec/session, sec/principal, svc/command, svc/command_auth, dev/input/ps2, gui/form_loader, gui/wallpaper_prefs, gui/start_programs
 ;; CAPS CAP_GUI
 ;; OWNER saga:msi_start_programs_settings
 ; ============================================================================
@@ -89,20 +89,30 @@ STP_SEARCH_ROWS equ 8
 STP_W_PREV      equ 39
 STP_W_NEXT      equ 40
 STP_W_SEARCH_LABEL equ 41
-STP_W_COUNT     equ 42
+STP_W_CONTRAST  equ 42                 ; appended after existing search controls
+STP_W_LARGER    equ 43
+STP_W_WALLPAPER equ 44                 ; appended after frozen search and accessibility controls
+STP_W_TIME_POLICY equ 45                ; C6 public declarations follow existing accessibility controls
+STP_TIME_POLICY_ROWS equ 5
+STP_W_KEYBOARD  equ 50                 ; last control, shown on the access page
+STP_W_COUNT     equ 51
 STP_PAGES       equ 12                  ; section 21.2.6 order (stp_page_names)
 STP_PAGE_SYSTEM equ 0                   ; shown at open
 STP_PAGE_NETWORK equ 2                  ; AV: Terminal network
+STP_PAGE_PERSONAL equ 3
 STP_PAGE_APPS   equ 4
 STP_PAGE_TIME   equ 7                   ; Time and language: the preferences
+STP_PAGE_ACCESS equ 8
 STP_PAGE_UPDATES equ 11
 STP_PG_SYSTEM   equ 1 << STP_PAGE_SYSTEM
 STP_PG_NETWORK  equ 1 << STP_PAGE_NETWORK
+STP_PG_PERSONAL equ 1 << STP_PAGE_PERSONAL
 STP_PG_APPS     equ 1 << STP_PAGE_APPS
 STP_PG_TIME     equ 1 << STP_PAGE_TIME
 STP_PG_UPDATES  equ 1 << STP_PAGE_UPDATES
+STP_PG_ACCESS   equ 1 << STP_PAGE_ACCESS
 STP_PG_ALL      equ (1 << STP_PAGES) - 1
-STP_PG_LATER    equ STP_PG_ALL & ~(STP_PG_SYSTEM | STP_PG_NETWORK | STP_PG_APPS | STP_PG_TIME | STP_PG_UPDATES)
+STP_PG_LATER    equ STP_PG_ALL & ~(STP_PG_SYSTEM | STP_PG_NETWORK | STP_PG_APPS | STP_PG_TIME | STP_PG_UPDATES | STP_PG_ACCESS | STP_PG_PERSONAL)
 STP_PAGE_NAME_SZ equ 24                 ; stp_page_names stride
 STP_LANG_LAST   equ 3                   ; rows 0..3 = lang_prefs ordinals en, es, fr, de
 STP_LANG_TAG_LEN equ 2                  ; stp_lang_tags slot, passed as the tag length
@@ -118,6 +128,10 @@ STP_CANCEL      equ 2
 STP_RESET       equ 3
 STP_APPS        equ 4
 STP_ABOUT       equ 5
+STP_CONTRAST    equ 8
+STP_LARGER      equ 9
+STP_KEYBOARD    equ 10
+STP_WALLPAPER   equ 11
 STP_PAGE        equ 6                   ; T5-14.C4a: a sidebar entry; stp_page_new is the page
 
 STP_SEARCH      equ 7                   ; reveal/focus only, never activate a result
@@ -233,6 +247,18 @@ settings_prefs_click:
     mov  eax, 1
     ret
 .buttons:
+    mov ecx, STP_WALLPAPER
+    cmp edi, [rel stp_ids + STP_W_WALLPAPER*4]
+    je .take
+    mov ecx, STP_KEYBOARD
+    cmp edi, [rel stp_ids + STP_W_KEYBOARD*4]
+    je .take
+    mov  ecx, STP_CONTRAST
+    cmp  edi, [rel stp_ids + STP_W_CONTRAST*4]
+    je   .take
+    mov  ecx, STP_LARGER
+    cmp  edi, [rel stp_ids + STP_W_LARGER*4]
+    je   .take
     mov  ecx, STP_APPLY
     cmp  edi, [rel stp_ids + STP_W_APPLY*4]
     je   .take
@@ -244,11 +270,18 @@ settings_prefs_click:
     jne  .out
 .take:
     mov  [rel stp_pending], cl
-    ; Who pressed it: the local login, for local input only. A click made
-    ; inside a dispatch records none and is refused; the snapshot itself
-    ; refuses injected and remote contexts.
+    ; Capture the local login. The LAB-only C9 exception below accepts only
+    ; a consumed signed LAB1 pointer on the two display preference buttons.
+    ; It keeps the injected origin and the tick revalidates the same epoch.
     xor  eax, eax
     xor  edx, edx
+%ifdef PAOS_LAB_CHANNEL
+    cmp  byte [rel cmd_in_dispatch], 0
+    je   .local_capture
+    call settings_prefs_lab_pointer_authority
+    jmp  .who
+.local_capture:
+%endif
     cmp  byte [rel cmd_in_dispatch], 0
     jne  .who
     call session_shell_local_authority  ; at the click: RAX=PID, RDX=token
@@ -281,6 +314,66 @@ settings_prefs_click:
     jne  .not_action
     call stp_lang_picked
     jmp  .not_action
+
+%ifdef PAOS_LAB_CHANNEL
+; Signed lab pointer input may exercise Apply, contrast and caption-size buttons.
+; Never promote its origin or alter global authority.
+; The deferred tick still requires this exact unlocked local-owner login/epoch.
+; ECX=the already matched button action -> RAX=owner PID, RDX=authority, or 0/0.
+settings_prefs_lab_pointer_authority:
+    cmp  ecx, STP_APPLY
+    je   .pointer
+    cmp  ecx, STP_CONTRAST
+    je   .pointer
+    cmp  ecx, STP_LARGER
+    jne  .bad
+.pointer:
+    cmp  byte [rel cmd_in_dispatch], 1
+    jne  .bad
+    cmp  qword [rel cmd_dispatch_last_source], CMD_SOURCE_UDP
+    jne  .bad
+    cmp  byte [rel wm_pointer_origin], WM_PTR_ORIGIN_INJECTED
+    jne  .bad
+    cmp  byte [rel command_auth_remote_active], 1
+    jne  .bad
+    mov  rdx, [rel command_auth_remote_ticket]
+    test rdx, rdx
+    jz   .bad
+    mov  rax, LAB_TICKET_TAG
+    cmp  [rdx + AUTH_T_ISSUED], rax
+    jne  .bad
+    cmp  qword [rdx + AUTH_T_STATE], AUTH_TS_CONSUMED
+    jne  .bad
+    cmp  qword [rdx + AUTH_T_PRINCIPAL], PRIN_OWNER
+    jne  .bad
+    mov  rax, [rdx + AUTH_T_COMMAND]
+    test rax, rax
+    jz   .bad
+    cmp  dword [rax], 'MOUS'
+    jne  .bad
+    cmp  dword [rax + 4], 'EINJ'
+    jne  .bad
+    ; UDP splits its verified inner line in place before dispatch.
+    cmp  byte [rax + 8], 0
+    jne  .bad
+    cmp  byte [rel session_locked], SESSION_UNLOCKED
+    jne  .bad
+    cmp  qword [rel session_key_handle], 0
+    je   .bad
+    cmp  qword [rel session_bound_pid], PRIN_OWNER
+    jne  .bad
+    mov  rdx, [rel session_authority]
+    test rdx, rdx
+    jz   .bad
+    cmp  rdx, [rel session_authority_epoch]
+    jne  .bad
+    mov  eax, PRIN_OWNER
+    ret
+.bad:
+    xor  eax, eax
+    xor  edx, edx
+    ret
+%endif
 
 ;; settings_prefs_key(EDI = focused widget id, EAX = key) -> EAX 1 handled.
 ;; Only a key on a control of the live Settings window: Up/Down move the zone
@@ -455,6 +548,14 @@ settings_prefs_tick:
     pop  rax
     test ecx, ecx
     jnz  .not_owner
+    cmp eax, STP_WALLPAPER
+    je .wallpaper
+    cmp eax, STP_KEYBOARD
+    je lock_osk_from_settings
+    cmp  eax, STP_CONTRAST
+    je   .contrast
+    cmp  eax, STP_LARGER
+    je   .larger
     cmp  eax, STP_RESET
     je   .reset
     call stp_kbd_unpicked               ; L2-F3: before the zone, so a refusal changes nothing
@@ -562,6 +663,20 @@ settings_prefs_tick:
     jnz  .apps_open
     lea  rsi, [rel stp_s_about_refused] ; the loader refused it: say so
     jmp  stp_say
+.wallpaper:
+    ; Opening the existing picker changes no wallpaper or saved preference.
+    ; Its own original per-choice owner/epoch/identity guards still own effects.
+    sub rsp, 8
+    call sp_disarm
+    mov edi, FORM_WALLPAPERS_INDEX
+    mov edx, 1
+    call form_load_internal
+    call wallpaper_prefs_scan
+    add rsp, 8
+    cmp byte [rel wp_live], 1
+    je .apps_open
+    lea rsi, [rel stp_s_wallpaper_refused]
+    jmp stp_say
 .cancel:
     call stp_unpin
     call stp_zone_row
@@ -570,6 +685,14 @@ settings_prefs_tick:
     call stp_kbd_mark_in_force
     lea  rsi, [rel stp_s_unchanged]
     jmp  stp_say_zone
+.contrast:
+    call accessibility_contrast_toggle
+    jmp  .accessibility
+.larger:
+    call accessibility_larger_toggle
+.accessibility:
+    call stp_accessibility_labels
+    jmp  wmx_draw_all
 .page:
     call sp_disarm_settings             ; SEC R1 F1: arming ignores visibility, so a switch never
     movzx eax, byte [rel stp_page_new]  ; reveals an Apply/Reset armed while hidden
@@ -591,6 +714,13 @@ stp_page_show:
     call stp_search_reset
     mov  eax, r12d
     mov  [rel stp_page], al
+    call stp_accessibility_labels
+    mov  eax, r12d
+    call stp_accessibility_visibility
+    mov eax, r12d
+    call stp_wallpaper_visibility
+    mov  eax, r12d
+    call stp_time_policy_visibility
     xor  ebx, ebx
 .next:
     lea  rax, [rel stp_ids]
@@ -629,6 +759,49 @@ stp_page_show:
     mov  [rel wgt_focus_id], eax
 .focused:
     call wmx_draw_all
+    pop  r12
+    pop  rbx
+    ret
+
+
+stp_wallpaper_visibility:
+    push rbx
+    xor ebx, ebx
+    cmp eax, STP_PAGE_PERSONAL
+    sete bl
+    mov edi, [rel stp_ids + STP_W_WALLPAPER*4]
+    cmp edi, [rel wgt_count]
+    jae .out
+    call wgt_slot_ptr
+    and dword [rax + WGI_FLAGS], ~1
+    or [rax + WGI_FLAGS], ebx
+.out:
+    pop rbx
+    ret
+
+; C6: declarations are ordinary form labels, owned by the Time page. Visibility
+; follows the existing Time page; search hides the labels. This path grants no input authority,
+; does not change a clock choice or touch the independently owned update badge.
+; EAX page, or -1 for search. Existing widget indices stay stable.
+stp_time_policy_visibility:
+    push rbx
+    push r12
+    xor  r12d, r12d
+    cmp  eax, STP_PAGE_TIME
+    setz r12b
+    mov  ebx, STP_W_TIME_POLICY
+.next:
+    lea  rax, [rel stp_ids]
+    mov  edi, [rax + rbx*4]
+    cmp  edi, [rel wgt_count]
+    jae  .skip
+    call wgt_slot_ptr
+    and  dword [rax + WGI_FLAGS], ~1
+    or   dword [rax + WGI_FLAGS], r12d
+.skip:
+    inc  ebx
+    cmp  ebx, STP_W_TIME_POLICY + STP_TIME_POLICY_ROWS
+    jb   .next
     pop  r12
     pop  rbx
     ret
@@ -818,6 +991,11 @@ stp_search_tick:
     inc  ebx
     cmp  ebx, STP_W_PAGED
     jb   .hide_body
+    ; Appended preference buttons are page body controls too.
+    mov  eax, -1
+    call stp_accessibility_visibility
+    mov  eax, -1
+    call stp_time_policy_visibility
     mov  edi, [rel stp_ids + STP_W_SEARCH_STATUS*4]
     lea  rsi, [rel stp_search_found]
     cmp  dword [rel stp_search_count], 0
@@ -906,6 +1084,54 @@ stp_search_open:
 .out:
     pop  rbx
     ret
+
+; Runtime-only, local owner choice. The labels expose the actual state, not a
+; saved preference. Both toggles use the same captured PID/epoch as Apply.
+; EAX page. Appended controls are outside the original contiguous page-mask
+; prefix; the existing badge ownership is unchanged.
+stp_accessibility_visibility:
+    push rbx
+    push r12
+    xor  r12d, r12d
+    cmp  eax, STP_PAGE_ACCESS
+    setz r12b
+    mov  ebx, STP_W_CONTRAST
+.next:
+    lea  rax, [rel stp_ids]
+    mov  edi, [rax + rbx*4]
+    call wgt_slot_ptr
+    and  dword [rax + WGI_FLAGS], ~1
+    or   [rax + WGI_FLAGS], r12d
+    inc  ebx
+    cmp  ebx, STP_W_WALLPAPER
+    jne  .bound
+    mov  ebx, STP_W_KEYBOARD            ; Wallpaper and time policy have their own pages
+.bound:
+    cmp  ebx, STP_W_KEYBOARD
+    jbe  .next
+    pop  r12
+    pop  rbx
+    ret
+
+stp_accessibility_labels:
+    lea  rsi, [rel stp_contrast_off]
+    cmp  byte [rel accessibility_contrast], 0
+    je   .contrast
+    lea  rsi, [rel stp_contrast_on]
+.contrast:
+    mov  edi, [rel stp_ids + STP_W_CONTRAST*4]
+    call wgt_set_text
+    lea  rsi, [rel stp_larger_off]
+    cmp  byte [rel accessibility_larger], 0
+    je   .larger
+    lea  rsi, [rel stp_larger_on]
+.larger:
+    mov  edi, [rel stp_ids + STP_W_LARGER*4]
+    jmp  wgt_set_text
+stp_contrast_off: db "High contrast: Off",0
+stp_contrast_on: db "High contrast: On",0
+stp_larger_off: db "Caption text: Default",0
+stp_larger_on: db "Caption text: Larger",0
 
 ; stp_zone_row -> EAX the list row of the zone in force.
 stp_zone_row:
@@ -1251,6 +1477,198 @@ stp_put_2d:
 
 ; Status wording stays within the label's 31 bytes with the longest zone name
 ; and the layout tag ("Unchanged: America/New_York; FR" is 31).
+; SETTINGSPREFS_COMMAND_BEGIN
+; Public cached UI state only. No lazy Show, local-login authority snapshot,
+; Apply/Reset, picker event, storage IO or pending authority is exposed.
+settings_prefs_declare:
+    lea  rdi, [rel str_verb_settingsprefs]
+    lea  rsi, [rel cmd_verb_settingsprefs]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_settingsprefs:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call settings_prefs_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call settings_prefs_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+settings_prefs_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; Cached live form and an extant (including minimized) window, before any
+; widget pointer arithmetic. Closed/stale/uninitialized slots are unavailable.
+settings_prefs_read_live:
+    xor  eax, eax
+    cmp  byte [rel stp_live], 1
+    jne  .out
+    mov  ecx, [rel stp_slot]
+    cmp  ecx, WM_MAX
+    jae  .out
+    lea  rdx, [rel wm_state]
+    cmp  dword [rdx + rcx*4], WM_VISIBLE
+    je   .yes
+    cmp  dword [rdx + rcx*4], WM_MIN
+    jne  .out
+.yes:
+    mov  eax, 1
+.out:
+    ret
+
+; EDI native widget id, RSI expected form-local id. Return a bounded current
+; draft row or UINT32_MAX. The slot is bounded before wgt_slot_ptr, then its
+; original listview type, window owner and bounded id are checked. No getter
+; hook, selection action, HUMAN generation or pending authority is invoked.
+settings_prefs_read_row:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  r12, rsi
+    cmp  edi, WGT_MAX
+    jae  .bad
+    cmp  edi, [rel wgt_count]
+    jae  .bad
+    call wgt_slot_ptr
+    mov  rbx, rax
+    mov  ecx, [rel wgt_listview_type]
+    test ecx, ecx
+    js   .bad
+    inc  ecx
+    cmp  [rbx + WGI_TYPE], ecx
+    jne  .bad
+    mov  eax, [rel stp_slot]
+    cmp  [rbx + WGI_WIN], eax
+    jne  .bad
+    mov  rdx, [rbx + WGI_ID]
+    test rdx, rdx
+    jz   .bad
+    xor  ecx, ecx
+.id:
+    mov  al, [r12 + rcx]
+    cmp  al, [rdx + rcx]
+    jne  .bad
+    test al, al
+    jz   .row
+    inc  ecx
+    cmp  ecx, 5
+    jb   .id
+    jmp  .bad
+.row:
+    mov  eax, [rbx + WGI_SEL_LO]
+    cmp  eax, 3                         ; all three native Settings lists: 0..3
+    jbe  .out
+.bad:
+    mov  eax, -1
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+settings_prefs_reply:
+    push rbx
+    push r12
+    sub  rsp, 8
+    call settings_prefs_read_live
+    mov  r12d, eax
+    lea  rdi, [rel str_stpr_live]
+    call gui_out_str
+    mov  edi, r12d
+    call gui_out_dec
+    lea  rdi, [rel str_stpr_page]
+    call gui_out_str
+    mov  edi, -1
+    test r12d, r12d
+    jz   .page
+    movzx edi, byte [rel stp_page]
+    cmp  edi, STP_PAGES
+    jb   .page
+    mov  edi, -1
+.page:
+    call gui_out_dec
+    lea  rdi, [rel str_stpr_pending]
+    call gui_out_str
+    xor  edi, edi
+    test r12d, r12d
+    jz   .pending
+    movzx edi, byte [rel stp_pending]
+.pending:
+    call gui_out_dec
+    lea  rdi, [rel str_stpr_zone]
+    call gui_out_str
+    mov  eax, -1
+    test r12d, r12d
+    jz   .zone
+    mov  edi, [rel stp_ids + STP_W_ZONE*4]
+    lea  rsi, [rel str_stpr_id_zone]
+    call settings_prefs_read_row
+.zone:
+    mov  edi, eax
+    call gui_out_dec
+    lea  rdi, [rel str_stpr_kbd]
+    call gui_out_str
+    mov  eax, -1
+    test r12d, r12d
+    jz   .kbd
+    mov  edi, [rel stp_ids + STP_W_KBD*4]
+    lea  rsi, [rel str_stpr_id_kbd]
+    call settings_prefs_read_row
+.kbd:
+    mov  edi, eax
+    call gui_out_dec
+    lea  rdi, [rel str_stpr_lang]
+    call gui_out_str
+    mov  eax, -1
+    test r12d, r12d
+    jz   .lang
+    mov  edi, [rel stp_ids + STP_W_LANG*4]
+    lea  rsi, [rel str_stpr_id_lang]
+    call settings_prefs_read_row
+.lang:
+    mov  edi, eax
+    call gui_out_dec
+    mov  byte [rel gui_out_ready], 1
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+str_verb_settingsprefs: db "SETTINGSPREFS", 0
+str_stpr_live: db " SETTINGSPREFS live=", 0
+str_stpr_page: db " page=", 0
+str_stpr_pending: db " pending=", 0
+str_stpr_zone: db " zone_row=", 0
+str_stpr_kbd: db " kbd_row=", 0
+str_stpr_lang: db " lang_row=", 0
+str_stpr_id_zone: db "zone", 0
+str_stpr_id_kbd: db "kbd", 0
+str_stpr_id_lang: db "lang", 0
+; SETTINGSPREFS_COMMAND_END
+
 stp_s_current:     db "Current: ", 0
 stp_s_saved:       db "Saved: ", 0
 stp_s_unchanged:   db "Unchanged: ", 0
@@ -1271,6 +1689,7 @@ stp_s_lang_not_saved: db "Language not saved", 0
 stp_s_lang_refused: db "Language refused", 0
 stp_s_lang_failed: db "Language not changed", 0
 stp_s_lang_repick: db "Select the language again", 0
+stp_s_wallpaper_refused: db "Wallpapers could not open", 0
 stp_s_apps_refused: db "Close a window to open Apps", 0
 stp_s_about_refused: db "About could not open", 0
 stp_lang_tags:     db "en", "es", "fr", "de" ; row i = lang_prefs ordinal i (lang_prefs_tags order)
@@ -1287,7 +1706,7 @@ stp_s_colon:       db ":", 0
 stp_page_mask:
     dw STP_PG_SYSTEM                    ; facts
     dw STP_PG_TIME                      ; Preferences heading
-    dw STP_PG_SYSTEM | STP_PG_APPS | STP_PG_TIME ; status line
+    dw STP_PG_SYSTEM | STP_PG_APPS | STP_PG_TIME | STP_PG_PERSONAL ; status line
     dw STP_PG_TIME                      ; zone
     dw STP_PG_TIME                      ; Apply
     dw STP_PG_TIME                      ; Cancel

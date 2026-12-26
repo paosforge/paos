@@ -107,14 +107,6 @@ cmd_verb_d4arm:
     jne .refuse
     cmp dword [rel smbios_identity_state],SMB_ST_OK
     jne .refuse
-    lea rdi,[rel smbios_sys_product]
-    call d4_bn_msi_text
-    test eax,eax
-    jnz .refuse
-    lea rdi,[rel smbios_board_product]
-    call d4_bn_msi_text
-    test eax,eax
-    jnz .refuse
     mov ebx,D4ARM_RC_ELIGIBLE
     call boot_d4_deadman_eligible
     test eax,eax
@@ -264,14 +256,6 @@ boot_d4_stall_bootnext_arm:
     jne .refused
     cmp dword [rel smbios_identity_state],SMB_ST_OK
     jne .refused
-    lea rdi,[rel smbios_sys_product]
-    call d4_bn_msi_text
-    test eax,eax
-    jnz .refused
-    lea rdi,[rel smbios_board_product]
-    call d4_bn_msi_text
-    test eax,eax
-    jnz .refused
     mov byte [rel d4_bn_rc],2
     cmp byte [rel pbm_try_media],1
     je .refused
@@ -371,7 +355,8 @@ d4_bn_msi_text:
     ret
 
 ; d4_bn_current_paos_option -> EAX 0: d4_bn_current = BootCurrent and its
-; Boot#### FilePathList contains \EFI\PaOS\ / 1 otherwise. Caller is aligned.
+; Boot#### FilePathList contains \EFI\PaOS\ (ASCII case-insensitive) / 1 otherwise.
+; The existing path bounds and full CHAR16 comparison remain in force.
 d4_bn_current_paos_option:
     push rbx
     push r12
@@ -446,10 +431,16 @@ d4_bn_current_paos_option:
     lea rdx,[rel d4_bn_paos_dir]
     xor ecx,ecx
 .cmp:
-    mov al,[rdi+rcx]
-    cmp al,[rdx+rcx]
+    movzx eax,word [rdi+rcx]
+    cmp eax,'A'
+    jb .folded
+    cmp eax,'Z'
+    ja .folded
+    add eax,'a'-'A'                    ; ASCII only; retain the full CHAR16 high byte
+.folded:
+    cmp ax,[rdx+rcx]
     jne .next
-    inc ecx
+    add ecx,2
     cmp ecx,D4_BN_DIR_BYTES
     jb .cmp
     xor eax,eax
@@ -469,7 +460,7 @@ d4_bn_current_paos_option:
 align 2                                ; CHAR16 names handed to GetVariable (char16_align_check)
 d4_bn_bootcurrent_name: dw 'B','o','o','t','C','u','r','r','e','n','t',0
 d4_bn_option_name:      dw 'B','o','o','t','0','0','0','0',0
-d4_bn_paos_dir:         dw '\','E','F','I','\','P','a','O','S','\'
+d4_bn_paos_dir:         dw '\','e','f','i','\','p','a','o','s','\'
 str_d4_bn_msi_board:    db 'MS-7E19',0
 str_d4_bn_armed:        db "[PAOS64] d4: stall BootNext armed boot=", 0
 str_d4_bn_armed_marker: db " [d4.stall.bootnext.armed]", 13, 10, 0

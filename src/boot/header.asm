@@ -2,8 +2,8 @@
 ;; MODULE boot/header
 %include "core/abi/build_profile.inc"
 ;; LAYER 0
-;; EXPORTS boot_guest_foundation_init, efi_entry, boot_services, runtime_services, image_handle, system_table, boot_ms_now, boot_idle_compositor_ticks, boot_bg4_ebs_tsc, boot_bg5_ready_tsc, boot_bg5b_ack_tsc, boot_bg6_pixel_tsc, boot_p7_tsc, boot_prepixel_tsc, boot_device_cuts_tsc, boot_p1_ckpt_tsc, boot_native_cost_tsc, boot_native_cost_done, boot_nic_ready_tsc, boot_nic_ready_observed, boot_hv_foundation_ready_tsc, boot_hv_foundation_ready_ms, boot_hv_foundation_ready, boot_budget_run_full, boot_budget_gated, boot_budget_class, boot_budget_full_failures, boot_settle_tsc, boot_settle_state
-;; IMPORTS boot/guest_source_preload, gui/compose_job, gui/present_idle, gui/guest_frame_measure, sec/terminal_network_record, gui/format_confirm, gui/adopt_confirm, sec/node_identity_store, gui/app_isolation, hv/app_vm, gui/app_remove, gui/app_install, gui/app_ingress, gui/app_launch_flow, hv/app_transport, gui/app_launcher, boot/native_driver_preload, boot/native_driver_report, svc/boot_failure_control, core/crash_identity, core/maintenance_sources, core/boot_maintenance_source, svc/command_memory_consumer, svc/service_progress, svc/recovery_boot, svc/recovery_controller, svc/device_failure_record, hv/warm_lifecycle, svc/lab_return, gui/power_exec, gui/lock_fade, core/mca_poll, core/mca_init, cognition/ai_intent_controller, hv/vmx, hv/hv_ops, sec/airlock, svc/boot_clock, boot/boot_menu, boot/serial, boot/paging, boot/pmod_loader, boot/gdt, boot/gop, boot/boot_v2_health, boot/menu_labels_qemu, bus/acpi, config/keep_config, core/idt, core/diag, core/lib/str, core/lib/fmt, core/lib/strmem_kat, core/log, core/heap, core/memmap, core/time, core/sched, core/dma, net/tls13, gui/console, gui/liveness_panel, sec/job_receipt, svc/hotpatch, svc/command_filmstrip, svc/command_compat, dev/net/e1000e, dev/net/cdc_ecm, dev/net/cdc_ncm, dev/net/ax88179, net/netdev, hv/vtd, hv/amdvi, gui/lock_screen, sec/session, core/reset_wipe, sec/owner_stage_key, sec/app_store_seal, dev/snd/hda_boot_handoff, boot/firmware_logo, boot/indicator, core/deadman_identity, svc/normal_deadman_live, gui/config_prefs, gui/command_idle_service, gui/terminal_consent, gui/account_local, hv/a1_service_selection
+;; EXPORTS boot_guest_foundation_init, efi_entry, boot_services, runtime_services, image_handle, system_table, boot_ms_now, boot_idle_compositor_ticks, boot_bg4_ebs_tsc, boot_bg5_ready_tsc, boot_bg5b_ack_tsc, boot_bg6_pixel_tsc, boot_p7_tsc, boot_prepixel_tsc, boot_device_cuts_tsc, boot_p1_ckpt_tsc, boot_native_cost_tsc, boot_native_cost_done, boot_nic_ready_tsc, boot_nic_ready_observed, boot_hv_foundation_ready_tsc, boot_hv_foundation_ready_ms, boot_hv_foundation_ready, boot_budget_run_full, boot_budget_gated, boot_budget_class, boot_budget_full_failures, boot_settle_tsc, boot_settle_state, boot_deadline_tick
+;; IMPORTS gui/command_app_remove, hv/driver_domain_fallback, boot/guest_source_preload, gui/compose_job, gui/present_idle, gui/guest_frame_measure, sec/terminal_network_record, gui/format_confirm, gui/adopt_confirm, sec/node_identity_store, gui/app_isolation, hv/app_vm, gui/app_remove, gui/app_install, gui/app_ingress, gui/app_launch_flow, hv/app_transport, gui/app_launcher, boot/native_driver_preload, boot/native_driver_report, svc/boot_failure_control, core/crash_identity, core/maintenance_sources, core/boot_maintenance_source, svc/command_memory_consumer, svc/service_progress, svc/recovery_boot, svc/recovery_controller, svc/device_failure_record, hv/warm_lifecycle, svc/lab_return, gui/power_exec, gui/lock_fade, core/mca_poll, core/mca_init, cognition/ai_intent_controller, hv/vmx, hv/hv_ops, sec/airlock, svc/boot_clock, boot/boot_menu, boot/serial, boot/paging, boot/pmod_loader, boot/gdt, boot/gop, boot/boot_v2_health, boot/menu_labels_qemu, bus/acpi, config/keep_config, core/idt, core/diag, core/lib/str, core/lib/fmt, core/lib/strmem_kat, core/log, core/heap, core/memmap, core/time, core/sched, core/dma, net/tls13, gui/console, gui/liveness_panel, sec/job_receipt, svc/hotpatch, svc/command_filmstrip, svc/command_compat, dev/net/e1000e, dev/net/cdc_ecm, dev/net/cdc_ncm, dev/net/ax88179, net/netdev, hv/vtd, hv/amdvi, gui/lock_screen, sec/session, core/reset_wipe, sec/owner_stage_key, sec/app_store_seal, dev/snd/hda_boot_handoff, boot/firmware_logo, boot/indicator, core/deadman_identity, svc/normal_deadman_live, gui/config_prefs, gui/command_idle_service, gui/terminal_consent, gui/account_local, hv/a1_service_selection, gui/settings_update_observation, gui/hook_edges_updates, net/tcp
 ;; (boot/header is the boot orchestrator — the upward L0->L1 call to core/idt is
 ;;  the documented modlint exception, like the L3->L4 register() edge)
 ;; CAPS
@@ -606,9 +606,11 @@ efi_entry:
     call terminal_grants_store_after_owner_preebs ; bind committed owner without consuming principal's handoff
     call public_documents_seal_after_owner_preebs ; bind public Documents to committed owner handoff
     call replay_floor_preebs            ; SEC-replay-record-mac S1: PaOSReplayFloor (NV|BS) B/F' + RT mirror, needs ows_floor_seeded above
+    PAOS_NATIVE_PROGRESS 5              ; replay-floor call returned; diagnostic observation only
     call secureboot_snapshot           ; SB-sense: capture SecureBoot/SetupMode/MokListRT pre-EBS (firmware runtime live)
     call a1_service_select            ; signed guest-only reservation before any native PCI NIC bind
-    call node_identity_store_preebs    ; read-only authenticated identity before SYSTEM Y is taken
+    call node_identity_store_preebs    ; read-only legacy snapshot before SYSTEM Y is taken
+    call node_identity_store_custody_preebs ; distinct owner/node-bound DATA-purpose handoff
     call recovery_boot_preload          ; after Secure Boot + SMBIOS snapshot; optional owner-RSA grant stays OFF absent
     call usb_boot_media_snapshot        ; HUB0: read-only LoadedImage DevicePath -> USB boot-media port chain (hub policy)
     call boot_esp_guid_capture          ; RCQ-38 G1b: read-only boot-ESP partition GUID + removable bit (res_pack locator, Try admission)
@@ -1173,6 +1175,9 @@ efi_entry:
     test eax, eax
     jnz  .identity_foundation_done
     BOOT_SELFTEST ST_NODE_IDENTITY
+    test eax,eax
+    jnz .identity_foundation_done
+    or byte [rel nis_boot_checks],1
 .identity_foundation_done:
 
     ; --- L2 data legacy compatibility KAT (1074).  This retains the old
@@ -1186,12 +1191,44 @@ efi_entry:
     ;     field, runs the OWNER->OWNER paging-domain switch (real CR3 reload),
     ;     and runs the KDF auth derive KAT. Emits principal.owner/tagged/switch/
     ;     kdf iff every seam holds. ---
+    ; This older KAT has early exits without a status result. Its eight
+    ; earned native flags, cleared here before invocation, are the contract.
+    mov byte [rel prin_m_owner],0
+    mov byte [rel prin_m_tagged],0
+    mov byte [rel prin_m_switch],0
+    mov byte [rel prin_m_kdf],0
+    mov byte [rel prin_m_auth_bind],0
+    mov byte [rel prin_m_auth_method],0
+    mov byte [rel prin_m_auth_pbkdf2],0
+    mov byte [rel prin_m_auth_system],0
     BOOT_SELFTEST ST_PRINCIPAL
+    cmp byte [rel prin_m_owner],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_tagged],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_switch],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_kdf],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_auth_bind],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_auth_method],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_auth_pbkdf2],1
+    jne .node_st_principal_failed
+    cmp byte [rel prin_m_auth_system],1
+    jne .node_st_principal_failed
+    or byte [rel nis_boot_checks],4
+.node_st_principal_failed:
 
     ; --- L2/L3 DATA crypto foundation (1054): RFC5869 auth->KEK,
     ;     authenticated DEK wrap and AES-256-GCM record envelope. The KAT also
     ;     proves foreign-principal + wrong-credential authentication refusal. ---
     BOOT_SELFTEST ST_DATA_CRYPTO
+    test eax,eax
+    jnz .node_st_data_crypto_failed
+    or byte [rel nis_boot_checks],8
+.node_st_data_crypto_failed:
 
     ; --- L2/L5 DATA store (1057): a forever-header KV row is sealed through the
     ;     1054 envelope in RAM, opened byte-identical, scanned to prove its value
@@ -1203,7 +1240,10 @@ efi_entry:
     ;     principal/data prerequisites, then is cleared on return. ---
     lea  rdi, [rel job_receipt_selftest]
     BOOT_SELFTEST ST_NODE_ID_CONSUMER
-    call node_identity_store_activate ; KAT cleared synthetic identity; import only authenticated durable handoff
+    test eax,eax
+    jnz .identity_consumer_done
+    or byte [rel nis_boot_checks],2
+.identity_consumer_done:
 
     ; --- L1 core (1075, qemu rung): SMP lock-SITE RETRO-AUDIT of the pre-C3
     ;     subsystems (bus/hal 1005 + net/netdev 1009). Each retro-declared lock
@@ -1243,6 +1283,10 @@ efi_entry:
     BOOT_SELFTEST ST_VIRTIO_DOMAIN       ; 1013: netdev_ops -> domain TX/RX rings KAT
     BOOT_SELFTEST ST_NET_STACK           ; C10a (1042): ARP reply + dispatch
     BOOT_SELFTEST ST_BLOCK               ; C7 (1007): blockdev class + reinit
+    test eax,eax
+    jnz .node_st_block_failed
+    or byte [rel nis_boot_checks],16
+.node_st_block_failed:
     BOOT_SELFTEST ST_SND                 ; A1 (3201): snd class core + nullsnd ABI-v2 accounting KAT (self-contained; serial + driver ABI framework are up here)
     call reinit_declare                  ; C7/1065: DECLARE + self-test the driver reinit contract -> reinit.contract.declared/idempotent.selftest/quiesce_resume/verify_after
     call command_blk_init                ; C7/1027b: BLK* verbs over the blockdev dispatch + earned blk.* BOOTLOG flags -> blk.verbs.registered
@@ -1257,6 +1301,7 @@ efi_entry:
     call guest_frame_measure_init          ; owner-only native frame-copy observation
     call command_auth_init               ; 2020: load durable replay floor + declare public HELP/AUTHSTAT
     call keep_presentation_load           ; 2505: validate persisted target; missing/corrupt stays GUI
+    call settings_update_observation_declare ; passive UNO1 public observation
     call filmstrip_declare               ; 2302: canonical public T0 FILMSTRIP registry metadata
     ; 2100: reserve the ladder vocabulary early enough that bounded generated
     ; CATALOG output cannot truncate these names behind the older registry tail.
@@ -1296,6 +1341,10 @@ efi_entry:
     call hp_perf_declare                 ; 1312: register PERF (crc32 rdtsc micro-bench verb) + earn tourn.hotpatch_crc32.kat/guard/perf
     call fault_verb_declare              ; 1116a: arp_cache_insert adversarial battery + earn cmd.fault.verb.ok on FAULT row and contained==total
     BOOT_SELFTEST ST_VFS                 ; C8 (1008): VFS write/read-back over block layer
+    test eax,eax
+    jnz .node_st_vfs_failed
+    or byte [rel nis_boot_checks],32
+.node_st_vfs_failed:
     call filmstrip_capture_storage       ; checkpoint 1: storage/VFS stack has earned readback
     call filmstrip_capture_net           ; checkpoint 2: the software net stack is already initialized and ready
     call guestfile_declare               ; 1095a2: register GUESTFILE STAT/READAT/KAT over the mounted fs_ops handle
@@ -1341,7 +1390,13 @@ efi_entry:
     ; RCQ-18: the earliest shared floor with storage, auth and native DMA ready.
     call boot_guest_foundation_init
     BOOT_PREPIXEL_STAMP 4
+    ; Shared GUI/CLI boundary: actual identity/job, principal, DATA, block and
+    ; VFS KATs have returned. No late node KAT runs after this real activation.
+    mov byte [rel nis_data_boot_window],1
+    call node_identity_store_bootstrap
+    mov byte [rel nis_data_boot_window],0
     call hv_linux_boot_start             ; signed normal boot only; no prompt claim
+    call nd_cold_fallback_poll           ; immediate preSTART refusal, depth zero
 
     ; --- L3 dev/input (1016b, qemu rung): PS/2 keyboard (IRQ1) + mouse (IRQ12) input floor.
     ;     Installs the IRQ1/IRQ12 handlers (IDT built by core/idt, PIC remapped + sti by
@@ -1373,6 +1428,7 @@ efi_entry:
 %endif
     call bm_face_retire                 ; CLI now owns every framebuffer write
     call ps2_input_selftest
+    call app_remove_command_declare     ; passive original removal state
     call session_shell_init
     call headless_cli_declare
     call cons_declare
@@ -1502,6 +1558,8 @@ efi_entry:
     BOOT_SELFTEST ST_FORM_LOADER
     call form_cadence_live_init
     call gui_declare
+    call approval_declare
+    call pkgcard_declare
     call prefcancel_declare
     call prefpage_declare
     call prefview_declare
@@ -1510,13 +1568,46 @@ efi_entry:
     call image_open_declare
     call gui_dpms_declare               ; RCQ-27 L3: DPMS [BLANK|WAKE] (owner-signed)
     call calendar_declare
+    call lang_prefs_declare             ; cached public language state only
+    call kbd_prefs_declare             ; cached public keyboard state only
+    call settings_prefs_declare             ; cached public Settings state only
+    call app_launcher_declare              ; cached public app entry only
+    call wallpaper_prefs_declare            ; cached wallpaper observation
+    call updates_pane_declare
+    call settings_terminal_network_declare
+    call account_local_pane_declare
+    call terminal_consent_declare
+    call settings_apps_pane_declare
+    call wifi_pane_declare
+    call format_confirm_declare
+    call adopt_confirm_declare
+    call app_launch_flow_declare
+    call app_install_pane_declare
     call command_hook_declare           ; RCQ-15: HOOK <op> <edge>[:<inst>] (public; native authority)
     call hook_calendar_edge_declare
+    call hook_chat_edge_declare
+    call hook_updatespane_edge_declare
+    call hook_terminalnetpane_edge_declare
+    call hook_accountpane_edge_declare
+    call hook_terminalconsent_edge_declare
+    call hook_appspane_edge_declare
+    call hook_wifipane_edge_declare
+    call hook_formatconfirm_edge_declare
+    call hook_adoptconfirm_edge_declare
+    call hook_applaunch_edge_declare
+    call hook_installpane_edge_declare
     call hook_settings_edge_declare
     call hook_textview_edge_declare
     call hook_textfile_edge_declare
     call hook_imagefile_edge_declare
+    call hook_pkgcard_edge_declare
+    call hook_langprefs_edge_declare    ; cached language state only
+    call hook_kbdprefs_edge_declare    ; cached keyboard state only
+    call hook_settingsprefs_edge_declare    ; cached Settings state only
+    call hook_appentry_edge_declare         ; cached app entry only
+    call hook_wallpaperprefs_edge_declare   ; no selection or persistence
     call hook_gui_edges_declare         ; RCQ-15 S1: term, widget, dpms edges
+    call hook_approval_declare
     call hook_svc_edges_declare         ; RCQ-15 S2: fs, fsjob, net, guest, job edges
     call hook_command_declare           ; T2-7: all live verbs, unchanged caller/native authority
     call hook_dev_edges_declare         ; RCQ-15 S3: usb, aer, pci, backlight, session edges
@@ -1533,6 +1624,7 @@ efi_entry:
     call hook_forminfo_edge_declare     ; native FORMINFO read-only chunks
     call hook_formload_edge_declare     ; native FORMLOAD open, original mutation gate
     call hook_display_edge_declare      ; native RESINFO/RESMODES read-only observations
+    call hook_updates_edge_declare      ; passive UPDATEOBS, unchanged native authority
     call card_declare                   ; RCQ-40 J2a: CARDPROPOSE/CARDSTAT/CARDCANCEL/AITAINT (+ lab CARDPROBE)
 %if !PAOS_PUBLIC_BUILD
     call household_declare              ; RC household voice principal: HHMARK/HHMARKS, generation 1 (marks saved=boot)
@@ -1550,6 +1642,7 @@ efi_entry:
     call res_pack_boot                  ; RCQ-38 R1: bind a validated pack for the saved language, else English
     call lock_screen_init               ; compose/register before the sole gate decides boot policy
     call lock_screen_sync               ; render the locked floor before either policy transition
+    call app_remove_command_declare     ; passive original removal state
     call session_shell_init             ; SS-1 owns locked boot and post-bind restore
     call headless_cli_declare            ; same persistent target verb/KAT on the GUI front end
     call lock_screen_sync
@@ -1796,6 +1889,7 @@ IDLE_PROF_OWNERS equ 48
 .halt:
     cmp  byte [rel reset_wipe_done], 0
     jne  reset_wipe_halt                 ; a CPU wiped the keys (fatal fault): PaOS stops (srcreview R2)
+    call nd_cold_fallback_poll           ; loader returned, never from VMexit/IRQ
 %ifdef PAOS_LAB_CHANNEL               ; D4 runtime arm: budget 0 (no D4ARM) returns at once
     call boot_d4_deadman_live           ; only the real completed idle sweep renews
 %endif
@@ -2766,6 +2860,11 @@ boot_settle_tick:
 .none:
     ret
 ; RCQ32_SETTLE_END
+; IRQ0's cross-layer orchestration stays in the boot entry module. TCP's
+; hook is only a nonblocking expiry scan, never its wire/callback poll.
+boot_deadline_tick:
+    jmp  tcp_client_syn_deadline_tick
+
 ; boot_ms_now -> RAX = milliseconds since boot_tsc_start (0 if TSC uncalibrated
 ;   or the sample precedes boot_tsc_start, matching boot_gates_ms).
 ;   clobbers RAX,RCX,RDX.

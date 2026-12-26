@@ -15,7 +15,10 @@
 ;   BLKINFO  <backend>                  -> BLK INFO dev=<name> MODEL=<id-model> LBA=<ss> lba_max=<n>
 ;   BLKREAD  <backend> <lba>            -> BLKDATA lba=0x<lba> hex=<1024 hex chars>
 ;   BLKWRITE <backend> <lba> <hex1024>  -> BLK WRITE ok  (gated: reserved-LBA allowlist ONLY;
-;                                          a disk behind Intel VMD -> BLK ERR vmd_raid_member)
+;                                          a disk behind Intel VMD -> BLK ERR vmd_raid_member;
+;                                          a sector holding UTF-16 "PAOS-LAB" -> BLK ERR volume_mark;
+;                                          an LBA inside a GPT/MBR partition -> BLK ERR lba_in_partition;
+;                                          an unreadable/unparseable table -> BLK ERR partition_table)
 ;   BLKFLUSH <backend>                  -> BLK FLUSH ok
 ;
 ; WRITE GATE (SECURITY.md §4, driver_classes.inc blk_ops.write note): the upper
@@ -638,6 +641,15 @@ cmd_verb_blkwrite:
     ; reservation); a raw owner write serializes with their RMW owners and bumps
     ; persist_gap_epoch. Held from the gate to the flush, released on every exit.
     call persist_gap_lock_acquire
+    lea  rdi, [rel blk_data_buf]
+    call blk_volume_mark                 ; never write the NTFS ownership mark raw (rc-root 19:43 (a))
+    test rax, rax
+    jnz  .mark
+    mov  rdi, rbx
+    mov  rsi, r12
+    call blk_gap_inside                  ; the gap sector must lie in no partition (rc-root 21:01)
+    test rax, rax
+    jnz  .partition
     mov  rdi, rbx
     mov  rsi, r12
     mov  edx, 1
@@ -649,7 +661,7 @@ cmd_verb_blkwrite:
     mov  rsi, r12
     mov  rdx, 1
     lea  rcx, [rel blk_data_buf]
-    call blk_write                       ; the ONE class dispatch (gate already passed)
+    call blk_write_gap                   ; the checked raw-sector entry (gate already passed)
     test rax, rax
     jnz  .wfail
     ; An ACKed write must survive a reset: DRAM-less NVMe (Beelink Maxio) keeps
@@ -683,9 +695,71 @@ cmd_verb_blkwrite:
 .wfail_reply:
     call blk_out_str
     mov  byte [rel blk_out_ready], 1
+    jmp  .out
+.mark:
+    call persist_gap_lock_release        ; no gate asked, no write, no flush
+    lea  rdi, [rel str_blk_e_mark]       ; " BLK ERR volume_mark"
+    call blk_out_str
+    mov  byte [rel blk_out_ready], 1
+    jmp  .out
+.partition:
+    push rax
+    call persist_gap_lock_release        ; no gate asked, no write, no flush
+    pop  rax
+    lea  rdi, [rel str_blk_e_ptable]     ; " BLK ERR partition_table"
+    cmp  rax, 1
+    jne  .partition_reply
+    lea  rdi, [rel str_blk_e_inpart]     ; " BLK ERR lba_in_partition lba=0x"
+    call blk_out_str
+    mov  rdi, r12
+    call blk_out_hex
+    mov  byte [rel blk_out_ready], 1
+    jmp  .out
+.partition_reply:
+    call blk_out_str
+    mov  byte [rel blk_out_ready], 1
 .out:
     pop  r12
     pop  rbx
+    ret
+
+
+; blk_volume_mark(RDI = the decoded 512-byte sector) -> RAX 0, or -1 when it holds
+; the NTFS ownership mark: UTF-16LE "PAOS-LAB" starting at any byte offset 0..496.
+; Bytes 510..511 match anything: an NTFS record keeps the real value of its
+; fixup positions in the update sequence array, not in place. A mark that runs
+; past the sector end is not seen here; BLKWRITE reaches only LBA 0x700/0x708.
+blk_volume_mark:
+    sub  rsp, 24
+    mov  rax, 0x0053004F00410050         ; "PAOS"
+    mov  [rsp], rax
+    mov  rax, 0x00420041004C002D         ; "-LAB"
+    mov  [rsp + 8], rax
+    xor  ecx, ecx                        ; start offset
+.at:
+    cmp  ecx, 496
+    ja   .none
+    xor  edx, edx                        ; mark byte
+.byte:
+    lea  eax, [rcx + rdx]
+    cmp  eax, 510
+    jae  .any
+    movzx r8d, byte [rdi + rax]
+    cmp  r8b, [rsp + rdx]
+    jne  .next
+.any:
+    inc  edx
+    cmp  edx, 16
+    jb   .byte
+    add  rsp, 24
+    mov  rax, -1
+    ret
+.next:
+    inc  ecx
+    jmp  .at
+.none:
+    add  rsp, 24
+    xor  eax, eax
     ret
 
 ; BLKFLUSH <backend> — real flush through the dispatch (NAND-commit the write).
@@ -748,6 +822,11 @@ cmd_verb_blkrw:
     ; Held from the gate through write, flush and readback; released at .stage
     ; and .fail. The nonce stays in the sector (S5 quiesce proof re-reads it).
     call persist_gap_lock_acquire
+    mov  rdi, rbx
+    mov  rsi, BLK_ALLOW_LBA0
+    call blk_gap_inside                  ; the gap sector must lie in no partition (rc-root 21:01)
+    test rax, rax
+    jnz  .partition
     ; --- storage-access gate (explicit owner authority for a sensitive target) ---
     mov  rdi, rbx
     mov  rsi, BLK_ALLOW_LBA0
@@ -761,7 +840,7 @@ cmd_verb_blkrw:
     mov  rsi, BLK_ALLOW_LBA0             ; 0x700 — the reserved scratch gap sector
     mov  rdx, 1
     lea  rcx, [rel blk_data_buf]
-    call blk_write
+    call blk_write_gap                   ; the checked raw-sector entry
     test rax, rax
     jnz  .fail
     mov  rdi, rbx
@@ -820,6 +899,18 @@ cmd_verb_blkrw:
     lea  rdi, [rel str_blk_rw_m_nvme]
     call serial_string                   ; [blk.nvme.rw.baremetal]
     jmp  .out
+.partition:
+    push rax
+    call persist_gap_lock_release        ; no gate asked, no write, no flush
+    pop  rax
+    lea  rdi, [rel str_blk_rw_e_inpart]  ; " BLK_RW ERR lba_in_partition"
+    cmp  rax, 1
+    je   .partition_reply
+    lea  rdi, [rel str_blk_rw_e_ptable]  ; " BLK_RW ERR partition_table"
+.partition_reply:
+    call blk_out_str
+    mov  byte [rel blk_out_ready], 1
+    jmp  .out
 .fail:
     call persist_gap_lock_release        ; every .fail follows the acquire above
     lea  rdi, [rel str_blk_rw_err]       ; " BLK_RW ERR io_failed st=0x"
@@ -876,6 +967,11 @@ str_blk_e_vmd:      db " BLK ERR vmd_raid_member", 0
 str_blk_e_flush:    db " BLK ERR flush_failed", 0
 str_blk_e_lba:      db " BLK ERR lba_not_allowed lba=0x", 0
 str_blk_e_hex:      db " BLK ERR badhex len=", 0
+str_blk_e_mark:     db " BLK ERR volume_mark", 0   ; the sector holds the NTFS PAOS-LAB mark
+str_blk_e_inpart:   db " BLK ERR lba_in_partition lba=0x", 0
+str_blk_e_ptable:   db " BLK ERR partition_table", 0  ; a table could not be read or parsed
+str_blk_rw_e_inpart: db " BLK_RW ERR lba_in_partition", 0
+str_blk_rw_e_ptable: db " BLK_RW ERR partition_table", 0
 str_blk_e_st:       db " st=0x", 0
 str_blk_i_csts:     db " csts=0x", 0
 str_blk_i_cc:       db " cc=0x", 0
@@ -897,3 +993,4 @@ str_verb_blkpolicy: db "BLKPOLICY",0
 %include "svc/command_blk_policy.asm"
 
 %include "svc/command_blk_probe.asm"
+

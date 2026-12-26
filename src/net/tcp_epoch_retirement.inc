@@ -1,5 +1,5 @@
 ; Actual completed SYN_SENT timeout, exact never-reused receive incarnation.
-; Poll alone calls this internal helper after its real deadline/retry checks,
+; Poll or the bounded timer service calls this internal helper after its real deadline/retry checks,
 ; under tcp_live_lock and with SERVICE_ACTIVE != 1. No other free path records.
 ; RDI=validated TCB. Timestamp is sampled AFTER the actual full free completes.
 tcp_client_syn_timeout_free_locked:

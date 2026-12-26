@@ -1,8 +1,8 @@
 ;; MODULE core/time
 ; Task1230e1 seam: NTP may publish only through the canonical wall-offset record.
 ;; LAYER 1
-;; EXPORTS timer_diagnostic_hook, tsc_now, tsc_calibrate, tsc_delay_us, time_selftest, tsc_khz, time_monotonic_now_us, time_wall_set_us, time_wall_now_us, time_wall_now_s, time_wall_utc_now_s, wall_offset, time_wall_seq, time_wall_valid, time_wall_source, time_wall_clear, time_wall_selftest_run, time_wall_window_now_s, time_wall_local_issue_s, time_wall_local_issue_end, time_rtc_read_count, time_rtc_write_count, timer_init, timer_selftest, timer_ticks, timer_irq0_count, timer_irq0_snapshot, preempt_selftest, time_zone_hook, time_utc_offset, time_local_to_utc
-;; IMPORTS boot/serial, core/idt, core/heap, boot/indicator, core/normal_deadman
+;; EXPORTS timer_diagnostic_hook, ntp_timeout_guard_tick, ntp_guard_start_ms, ntp_guard_deadline_ms, ntp_guard_fire_ms, ntp_guard_armed, ntp_guard_fired, tsc_now, tsc_calibrate, tsc_delay_us, time_selftest, tsc_khz, time_monotonic_now_us, time_wall_set_us, time_wall_now_us, time_wall_now_s, time_wall_utc_now_s, time_wall_rtc_now_s, wall_offset, time_wall_seq, time_wall_valid, time_wall_source, time_wall_clear, time_wall_selftest_run, time_wall_window_now_s, time_wall_local_issue_s, time_wall_local_issue_end, time_rtc_read_count, time_rtc_write_count, timer_init, timer_selftest, timer_ticks, timer_irq0_count, timer_irq0_snapshot, preempt_selftest, time_zone_hook, time_utc_offset, time_local_to_utc
+;; IMPORTS boot/header, boot/serial, core/idt, core/heap, boot/indicator, core/normal_deadman
 ;; CAPS
 ;; OWNER saga:core
 ; The compiled D4 deadman budget is retired (rc-root 11-21 13:02 (d)): IRQ0's
@@ -615,9 +615,9 @@ time_local_to_utc:
 ; sets the wall from UTC. The CMOS seed is local time on a dual-boot RTC that
 ; Windows keeps (Reatan/Dell/Beelink stamped UTC-7h), and nothing here can tell a
 ; local RTC from a UTC one, so an RTC-seeded or unseeded wall reads zero: a
-; caller that must write UTC (NTFS FILETIME) refuses rather than stamp a local
-; or invented time. No offset is guessed and the RTC is never written. The
-; source and the wall come from one seq-coherent snapshot.
+; caller that requires UTC can distinguish it from approximate RTC time. No
+; offset is guessed and the RTC is never written. The source and wall come
+; from one seq-coherent snapshot.
 time_wall_utc_now_s:
     push rbx
 .snapshot:
@@ -638,9 +638,33 @@ time_wall_utc_now_s:
     pop  rbx
     ret
 
+; time_wall_rtc_now_s() -> the RTC-seeded wall, or zero. Keep the source and
+; seconds in one snapshot, as for the UTC getter. The RTC can be local time;
+; callers using this fallback must identify it as approximate RTC time.
+time_wall_rtc_now_s:
+    push rbx
+.snapshot:
+    mov  ebx, [rel time_wall_seq]
+    test bl, 1
+    jnz  .snapshot
+    cmp  byte [rel time_wall_source], TIME_SRC_RTC
+    jne  .none
+    call time_wall_now_s
+    cmp  ebx, [rel time_wall_seq]
+    jne  .snapshot
+    pop  rbx
+    ret
+.none:
+    cmp  ebx, [rel time_wall_seq]
+    jne  .snapshot
+    xor  eax, eax
+    pop  rbx
+    ret
+
 ; CMOS RTC seed.  It is intentionally approximate (dual-boot RTCs may be local
-; time); its only job is to put T1/T4 within the one-day anti-spoof envelope so
-; the first authenticated-by-originate SNTP sample can correct the epoch.
+; time). It seeds the approximate wall for offline use and puts T1/T4 within
+; the one-day anti-spoof envelope so the first authenticated-by-originate SNTP
+; sample can correct the epoch.
 time_wall_seed_rtc:
     push rbx
     push rbp
@@ -1000,6 +1024,25 @@ struc ptask
   .id:    resd 1
 endstruc
 
+; Clock-owned synchronization witness; receipt names remain unchanged.
+; IRQ0 services only this RAM/TSC leaf, never the NTP network transaction.
+; A foreground ntp_tick can also arrive here: claim once before publication.
+ntp_timeout_guard_tick:
+    cmp  byte [rel ntp_guard_armed], 1
+    jne  .guard_out
+    call boot_ms_now
+    cmp  rax, [rel ntp_guard_deadline_ms]
+    jb   .guard_out
+    mov  rdx, rax
+    xor  eax, eax
+    xchg al, [rel ntp_guard_armed]  ; atomic byte claim across IRQ/foreground
+    cmp  al, 1
+    jne  .guard_out
+    mov  [rel ntp_guard_fire_ms], rdx
+    mov  byte [rel ntp_guard_fired], 1
+.guard_out:
+    ret
+
 ; timer_irq — IRQ0 handler: save full context, tick, EOI, optionally preempt
 timer_irq:
     push rax
@@ -1038,6 +1081,8 @@ timer_irq:
     call normal_deadman_irq            ; BEFORE serial / indicator callbacks
 .d4_no_lease:
 %endif
+    call ntp_timeout_guard_tick       ; monotonic witness before slow callbacks
+    call boot_deadline_tick            ; bounded native expiry before slow callbacks
     ; Native startup FIFO progresses even before the application idle loop.
     ; One try only: an interrupted UART owner must never deadlock IRQ0.
     ; The canonical drain remains capped at 16 bytes / 250us, no THRE spin.
@@ -1336,6 +1381,12 @@ preempt_selftest:
 ; Writable state below is deferred to the page-isolated WDATA region (core/abi/wdata.inc):
 ; stores to it never land in a page that holds translated code (TCG SMC slow path).
 %macro WDATA_time 0
+ntp_guard_start_ms:      dq 0
+ntp_guard_deadline_ms:   dq 0
+ntp_guard_fire_ms:       dq 0
+ntp_guard_armed:    db 0
+ntp_guard_fired:    db 0
+align 8, db 0
 timer_diagnostic_hook: dq 0
 timer_irq0_count: dq 0
 timer_irq0_test_state: dq 0

@@ -575,6 +575,10 @@ f1_cmd_verb_wintree:
     lea  rdi, [rel str_wimg_fit_tile]
     cmp  dword [r15 + WIS_FIT], WIMG_FIT_TILE
     je   .image_fit_emit
+    ; A cover image (the lock photograph) is reported as cover, not scale.
+    lea  rdi, [rel str_wimg_fit_cover]
+    cmp  dword [r15 + WIS_FIT], WIMG_FIT_COVER
+    je   .image_fit_emit
     lea  rdi, [rel str_wimg_fit_scale]
 .image_fit_emit:
     call gui_ladder_put_str

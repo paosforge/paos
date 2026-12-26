@@ -588,6 +588,8 @@ ff_probe_kind:
 ; fs_format_label_valid(EDI=filesystem, RSI=label, EDX=length) -> EAX 0 / -1.
 ; The guest's one portable rule for all four (guest_drive_rename.valid_label, pinned by test):
 ; [A-Z][A-Z0-9 _-]{0,10}, no trailing space. The filesystem must be 1..4.
+; Never "PAOS-LAB": that NTFS ownership mark is set only by the runner's host
+; staging (rc-root 2026-12-17), never by a PaOS format of any filesystem.
 fs_format_label_valid:
     lea  eax, [edi - 1]
     cmp  eax, 3
@@ -625,6 +627,12 @@ fs_format_label_valid:
 .end:
     cmp  byte [rsi + rdx - 1], ' '
     je   .bad
+    cmp  edx, 8
+    jne  .good
+    mov  rax, 'PAOS-LAB'
+    cmp  [rsi], rax
+    je   .bad                             ; the reserved NTFS ownership mark
+.good:
     xor  eax, eax
     ret
 .bad:

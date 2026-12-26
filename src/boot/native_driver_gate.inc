@@ -42,6 +42,21 @@
 %endif
 %endmacro
 
+; Do not publish phantom native Ethernet members on a reserved one-NIC
+; boot: strict VT-d native absence must reflect the real prebind ownership.
+; Candidate gates still guard every actual probe, including late ones.
+%macro A1_NATIVE_SOLE_REFUSE 0
+%ifdef PAOS_A1_SERVICE_LINKED
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    cmp dword [rel a1_normal_sole],1
+    jne %%native
+    mov rax,-1
+    ret
+%%native:
+%endif
+%endif
+%endmacro
+
 ; A's private complete reservation set excludes NEW PCI NIC binds, including
 ; when common bytes are stale or POISON. This is not the class6 policy gate:
 ; existing native TX/link/recovery never calls it. A's query touches only RAX.

@@ -2,7 +2,7 @@
 ;; MODULE sec/principal
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
-;; EXPORTS prin_login_stage, prin_login_step, prin_pw_fail_step, prin_stage_disclosure, prin_stage_not_applied, principal_owner_change_ready, principal_try_local_begin, principal_first_owner_available, principal_first_owner_stage, principal_selftest, principal_authorization_selftest, principal_declare, principal_switch, principal_current, principal_execution_snapshot, principal_restore_execution, principal_restore_active, principal_capabilities, principal_derive, principal_credential, principal_system_auth_credential, principal_credentials_init, principal_enter_system, principal_leave_system, principal_clear_bound, principal_boot_fixture_begin, principal_boot_fixture_end, principal_boot_fixture_close, authenticate_bind, cmd_verb_prinwrite, cmd_verb_prinread, cmd_verb_prinswitch, cmd_verb_prinkdf, principal_local_password, principal_local_password_recheck, principal_push_handle, principal_wipe_owner_boot_key, principal_system_status_append
+;; EXPORTS principal_recovery_document_stage, prin_login_stage, prin_login_step, prin_pw_fail_step, prin_stage_disclosure, prin_stage_not_applied, principal_owner_change_ready, principal_try_local_begin, principal_first_owner_available, principal_first_owner_stage, principal_selftest, principal_authorization_selftest, principal_declare, principal_switch, principal_current, principal_execution_snapshot, principal_restore_execution, principal_restore_active, principal_capabilities, principal_derive, principal_credential, principal_system_auth_credential, principal_credentials_init, principal_system_secret_is_known_bad, principal_enter_system, principal_leave_system, principal_clear_bound, principal_boot_fixture_begin, principal_boot_fixture_end, principal_boot_fixture_close, authenticate_bind, cmd_verb_prinwrite, cmd_verb_prinread, cmd_verb_prinswitch, cmd_verb_prinkdf, principal_local_password, principal_local_password_recheck, principal_push_handle, principal_wipe_owner_boot_key, principal_system_status_append, principal_account_inventory_stage
 ;; IMPORTS core/smp, sec/wifi_profile, boot/boot_v2_handoff, core/capability, core/lock, core/lib/ed25519, svc/ssh_auth, core/lib/auth_derive, core/lib/pbkdf2_sha256, core/lib/hkdf_sha256, core/lib/aes256_gcm, core/csprng, core/time, core/lib/fmt, core/lib/mem, data/kvstore, fs/safe_write, sec/session, svc/command, svc/command_auth, svc/command_aihook, svc/command_udp, svc/push_auth, boot/serial, fs/storage_access, boot/nvram_access, config/keep_config, core/reset_wipe, sec/system_secret, sec/replay_floor, sec/owner_store, sec/wifi_store, sec/keyprov
 ;; CAPS
 ;; OWNER saga:sec
@@ -405,6 +405,118 @@ prin_credential_lock_acquire:
 prin_credential_lock_release:
     lea  rdi, [rel prin_credential_lock]
     jmp  spin_release
+
+; AUTHSTAT ACCOUNTS: read the same credential binding table used by
+; authenticate_bind, not a constant account count or the capability-role table.
+; Each RC human login method must bind the one owner; SYSTEM_KEY is non-human.
+; Unknown methods, foreign targets and duplicate/missing methods remain visible.
+; This is read-only on both shipped and lab profiles; no credential is emitted.
+principal_account_inventory_stage:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub  rsp, 48                     ; human, foreign, unknown, password, system, mask
+    xor  eax, eax
+    mov  [rsp], rax
+    mov  [rsp + 8], rax
+    mov  [rsp + 16], rax
+    mov  [rsp + 24], rax
+    mov  [rsp + 32], rax
+    mov  [rsp + 40], rax
+    call prin_state_lock_acquire
+    lea  r12, [rel authenticate_bind_table]
+    mov  r13d, AUTH_BIND_TABLE_ROWS
+    xor  r14d, r14d
+.rows:
+    test r13d, r13d
+    jz   .rows_done
+    inc  r14d
+    mov  rcx, [r12 + AUTH_BIND_ROW_METHOD]
+    cmp  rcx, AUTH_BIND_SYSTEM_KEY
+    je   .system
+    cmp  rcx, AUTH_BIND_OWNER_RSA
+    je   .human
+    cmp  rcx, AUTH_BIND_PASSWORD
+    je   .password
+    cmp  rcx, AUTH_BIND_ED25519
+    je   .human
+%if !PAOS_PUBLIC_BUILD
+    cmp  rcx, AUTH_BIND_PUSH
+    jne  .unknown
+    mov  ecx, 5                       ; compact census bit, PUSH method is 0x2504
+    jmp  .human
+%endif
+.unknown:
+    inc  qword [rsp + 16]
+    jmp  .next
+.system:
+    cmp  qword [r12 + AUTH_BIND_ROW_PID], PRIN_SYSTEM
+    jne  .unknown
+    inc  qword [rsp + 32]
+    jmp  .next
+.password:
+    inc  qword [rsp + 24]
+.human:
+    inc  qword [rsp]
+    cmp  qword [r12 + AUTH_BIND_ROW_PID], PRIN_OWNER
+    jne  .foreign
+    dec  ecx
+    bts  qword [rsp + 40], rcx
+    jmp  .next
+.foreign:
+    inc  qword [rsp + 8]
+.next:
+    add  r12, AUTH_BIND_ROW_SIZE
+    dec  r13d
+    jmp  .rows
+.rows_done:
+    call prin_state_lock_release
+    call prin_credential_lock_acquire
+    movzx r15d, byte [rel prin_password_enrolled]
+    call prin_credential_lock_release
+    call command_auth_out_reset
+    lea  rdi, [rel str_prin_accounts_schema]
+    call command_auth_put_str
+    mov  edi, r14d
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_human]
+    call command_auth_put_str
+    mov  rdi, [rsp]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_foreign]
+    call command_auth_put_str
+    mov  rdi, [rsp + 8]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_unknown]
+    call command_auth_put_str
+    mov  rdi, [rsp + 16]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_password]
+    call command_auth_put_str
+    mov  rdi, [rsp + 24]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_system]
+    call command_auth_put_str
+    mov  rdi, [rsp + 32]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_mask]
+    call command_auth_put_str
+    mov  rdi, [rsp + 40]
+    call command_auth_put_dec
+    lea  rdi, [rel str_prin_accounts_enrolled]
+    call command_auth_put_str
+    mov  edi, r15d
+    call command_auth_put_dec
+    mov  byte [rel command_auth_out_ready], 1
+    add  rsp, 48
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
 
 ; principal_capabilities(RDI=principal id) -> RAX = authoritative cap word.
 ; The locked static table is the single standing-authority source.  A missing
@@ -1732,9 +1844,28 @@ principal_selftest:
     pop  rbx
     ret
 
-; Initialize the machine-held SYSTEM secret once. Production uses the one
-; CSPRNG seam. An entropy-less hypervisor receives a KAT-only fixture; physical
-; entropy failure remains fail-closed.
+; J-003: EAX=1 only for the formerly persisted public test value. Inspect all
+; four words before deciding; no secret-dependent early exit. RDI points to Y.
+principal_system_secret_is_known_bad:
+    mov  rax, 0x5a5a5a5a5a5a5a5a
+    mov  rdx, [rdi]
+    xor  rdx, rax
+    mov  rcx, [rdi + 8]
+    xor  rcx, rax
+    or   rdx, rcx
+    mov  rcx, [rdi + 16]
+    xor  rcx, rax
+    or   rdx, rcx
+    mov  rcx, [rdi + 24]
+    xor  rcx, rax
+    or   rdx, rcx
+    test rdx, rdx
+    setz al
+    movzx eax, al
+    ret
+
+; Initialize the machine-held SYSTEM secret once. Entropy failure wipes any
+; partial output and leaves credentials unavailable on physical and VM boots.
 principal_credentials_init:
     call prin_credential_lock_acquire
     cmp  byte [rel prin_system_secret_ready], 1
@@ -1750,17 +1881,37 @@ principal_credentials_init:
     call system_secret_take
     test eax, eax
     jz   .generate
+    lea  rdi, [rel prin_system_secret]
+    call principal_system_secret_is_known_bad
+    test eax, eax
+    jnz  .fixture
     mov  byte [rel prin_system_bs], 1
     lea  rdi, [rel str_prin_sysx_restored]
     call serial_string
     jmp  .set
 .loaded:
     cmp  byte [rel prin_system_lost], 1
-    jne  .ready
+    je   .lost
+    lea  rdi, [rel prin_system_secret]
+    call principal_system_secret_is_known_bad
+    test eax, eax
+    jz   .ready
+.fixture:
+    lea  rdi, [rel str_prin_sysx_fixture]
+    call serial_string
+    ; A failed pre-EBS deletion cannot authorize replacing its BS copy.
+    cmp  byte [rel sysx_state], SYSX_FAILED
+    je   .secret_fail
+    mov  byte [rel prin_system_secret_ready], 0
+    mov  byte [rel prin_system_bs], 0
+    mov  byte [rel prin_sysx_scrub_tried], 0
+    jmp  .rotate
+.lost:
     ; v3 record, BS copy gone with the firmware store: Y is unrecoverable by
     ; design. Make a new one; the record carries it until the next boot moves it.
     lea  rdi, [rel str_prin_sysx_lost]
     call serial_string
+.rotate:
     mov  byte [rel prin_system_lost], 0
     mov  byte [rel prin_record_moved], 0
     mov  qword [rel prin_moved_seq], 0
@@ -1769,17 +1920,16 @@ principal_credentials_init:
     mov  esi, PRIN_CREDENTIAL_LEN
     call csprng_generate
     test eax, eax
-    jz   .set
-    push rbx                            ; cpuid writes ebx: AUTHSYS holds its request in rbx across this call
-    mov  eax, 1
-    cpuid
-    pop  rbx
-    bt   ecx, 31
-    jnc  .fail
+    jnz  .entropy_fail
     lea  rdi, [rel prin_system_secret]
-    lea  rsi, [rel prin_system_kat_secret]
-    mov  edx, PRIN_CREDENTIAL_LEN
-    call memcpy
+    call principal_system_secret_is_known_bad
+    test eax, eax
+    jnz  .entropy_fail
+    jmp  .set
+.entropy_fail:
+    lea  rdi, [rel str_prin_sysx_entropy]
+    call serial_string
+    jmp  .secret_fail
 .set:
     mov  byte [rel prin_system_secret_ready], 1
     call principal_system_scrub         ; a restored BS Y goes straight to v3
@@ -2077,6 +2227,8 @@ principal_reset_password:
 principal_enroll_common:
     mov eax, -2
     ret
+
+%include "sec/owner_recovery.inc"
 
 ; c2a LOCAL request writer + exact record-hash-bound DATA wrap pair.
 ; Owned by sec/principal; same credential lock as AUTHLOGIN and hammer state.
@@ -4064,6 +4216,15 @@ prin_out_hexbytes:
 ; %included AFTER us).
 ; ---------------------------------------------------------------------------
 %include "core/abi/wdata.inc" ; WDATA_DEFER; standalone assemblies expand blocks in place
+str_prin_accounts_schema: db "AUTHSTAT account_schema=single-owner-v1 binding_rows=",0
+str_prin_accounts_human: db " human_bindings=",0
+str_prin_accounts_foreign: db " foreign_human_bindings=",0
+str_prin_accounts_unknown: db " unclassified_bindings=",0
+str_prin_accounts_password: db " password_bindings=",0
+str_prin_accounts_system: db " system_bindings=",0
+str_prin_accounts_mask: db " human_method_mask=",0
+str_prin_accounts_enrolled: db " owner_enrolled=",0
+
 ; Writable state: deferred to the page-isolated WDATA region (core/abi/wdata.inc).
 %macro WDATA_sec_principal_0 0
 align 8
@@ -4171,6 +4332,8 @@ str_prin_nvg_tag: db "principal_record_persist",0
 str_prin_owner_not_zbound:  db "[PAOS64] owner record predates the owner stage key; the RT verifier stands [owner.store_not_zbound]",13,10,0
 str_prin_owner_rt_ignored:  db "[PAOS64] owner store holds the password; the RT verifier differs and is ignored [owner.verifier_rt_ignored]",13,10,0
 str_prin_sysx_disagree:     db "[PAOS64] system secret: RT record disagrees; BS copy kept, record moves [sec.sysx.disagree]",13,10,0
+str_prin_sysx_fixture:      db "[PAOS64] SYSTEM secret was a public test value; rotating (SSH host identity changes) [sec.sysx.fixture]",13,10,0
+str_prin_sysx_entropy:      db "[PAOS64] No secure random source; SYSTEM credentials and SSH unavailable [sec.sysx.entropy]",13,10,0
 str_prin_sysx_lost:         db "[PAOS64] system secret: v3 record and no BS copy; new secret [sec.sysx.lost]",13,10,0
 str_prin_sysx_restored:     db "[PAOS64] system secret: RT record absent; BS copy restored [sec.sysx.restored]",13,10,0
 str_prin_sysx_scrub:        db "[PAOS64] system secret: RT record scrubbed (v3) [sec.sysx.scrub]",13,10,0
@@ -4196,7 +4359,6 @@ prin_kat_verifier:        times 32 db 0
 prin_kat_kek_input:       times 32 db 0
 prin_kat_domain_salt:     db 0x20,0x25,0x08,0x26,0x50,0x61,0x4f,0x53
                           db 0x69,0x64,0x65,0x6e,0x74,0x69,0x74,0x79
-prin_system_kat_secret:   times 32 db 0x5a
 prin_kat_owner_proof:     db "AUTH1-owner-proof-kat"
 .len equ $ - prin_kat_owner_proof
 prin_boot_fixture_salt:   db "PaOS-boot-fixture-salt-v1"

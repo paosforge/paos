@@ -2,7 +2,7 @@
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
 ;; EXPORTS command_netcheck_init, netcheck_out_ready, netcheck_out_buf, netcheck_collect, netcheck_classify, nc_check, netcheck_snapshot_text, netcheck_selected_link
-;; IMPORTS boot/header, core/lib/fmt, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/virtio_domain, net/arp_cache, net/dhcp, net/dns, net/http, net/netdev, hv/nd_isolation, svc/command, svc/command_udp, svc/command_web
+;; IMPORTS hv/netmon_outage_owner, boot/header, core/lib/fmt, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/virtio_domain, net/arp_cache, net/dhcp, net/dns, net/http, net/netdev, hv/nd_isolation, svc/command, svc/command_udp, svc/command_web
 ;; CAPS
 ;; OWNER saga:net
 ; RCQ-40 J3: NETCHECK, the bounded native Network Check (G1). One read-only
@@ -102,6 +102,15 @@ netcheck_snapshot_text:
 ;   a NIC with no sample (a domain NIC, a fleet rebind) is NC_LINK_UNPROBED, never
 ;   down. No driver call.
 netcheck_link_sample:
+    push rdi
+    call nmo_owner_projection
+    pop rdi
+    test edx,edx
+    jz .ordinary
+    cmp rax,-1
+    je .none
+    ret
+.ordinary:
     lea  rax, [rel e1000e_dev]
     cmp  rdi, rax
     je   .shared

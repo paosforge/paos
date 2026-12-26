@@ -133,29 +133,10 @@ fb_draw_char:
     add  rax, r10
     mov  rdi, [rel fb_base]
     lea  rdi, [rdi + rax*4]
-    mov  r10d, 16                       ; row counter
-.row:
-    movzx eax, byte [rsi]
-    inc  rsi
-    push rdi
-    mov  r11d, 8                        ; pixel counter, MSB = leftmost
-.px:
-    test al, 0x80
-    jz   .bg
-    mov  [rdi], ebx                     ; fg pixel
-    jmp  .nx
-.bg:
-    mov  [rdi], ecx                     ; bg pixel (solid cell: clean overdraw)
-.nx:
-    shl  al, 1
-    add  rdi, 4
-    dec  r11d
-    jnz  .px
-    pop  rdi
-    mov  eax, [rel fb_stride]
-    lea  rdi, [rdi + rax*4]             ; next row
-    dec  r10d
-    jnz  .row
+    mov  r10d, [rel fb_stride]
+    shl  r10, 2                        ; destination row bytes
+    mov  r11d, 1
+    call fb_glyph8x16_pixels
     mov  r10d, 8                        ; 2026-09-08: note the cell for the back buffer present
     mov  r11d, 16
     call fb_damage_rect
@@ -165,6 +146,57 @@ fb_draw_char:
     pop  rdi
     pop  rsi
     pop  rax
+    ret
+
+; The same font rasterizer also accepts an explicit private destination. It
+; never reads globals, calls hooks, records damage or publishes text. RSI is
+; a validated font cell, RDI its destination, R10 row bytes, R11=1 or 2 scale.
+; EBX/ECX are foreground/background. All registers are preserved.
+fb_glyph8x16_pixels:
+    push rax
+    push rsi
+    push rdi
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, 16
+.row:
+    movzx eax, byte [rsi]
+    inc rsi
+    mov r15, rdi
+    mov r13d, 8
+.pixel:
+    mov r14d, ecx
+    test al, 0x80
+    cmovnz r14d, ebx
+    mov [rdi], r14d
+    cmp r11d, 2
+    jne .one
+    mov [rdi + 4], r14d
+    mov [rdi + r10], r14d
+    mov [rdi + r10 + 4], r14d
+    add rdi, 4
+.one:
+    add rdi, 4
+    shl al, 1
+    dec r13d
+    jnz .pixel
+    mov rdi, r15
+    add rdi, r10
+    cmp r11d, 2
+    jne .next
+    add rdi, r10
+.next:
+    dec r12d
+    jnz .row
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rdi
+    pop rsi
+    pop rax
     ret
 
 ; ---------------------------------------------------------------------------

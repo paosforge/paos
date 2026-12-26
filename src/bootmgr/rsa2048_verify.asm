@@ -15,7 +15,7 @@
 ;; IMPORTS boot/serial, core/lib/sha256, core/lib/mem
 ;; CAPS
 ;; OWNER saga:boot
-;; LOCK: rsa_verify_lock PROTECTS rsa_add_tmp, rsa_add_top, rsa_mul_result, rsa_mul_x, rsa_mul_tmp, rsa_signature, rsa_pow, rsa_pow_tmp, rsa_em, rsa_message_hash, rsa_pss_em, rsa_pss_db, rsa_pss_mhash, rsa_pss_mgf_input, rsa_pss_mask, rsa_pss_verify_input, rsa_pss_hprime, rsa4096_add_tmp, rsa4096_add_top, rsa4096_mul_result, rsa4096_mul_x, rsa4096_mul_tmp, rsa4096_signature, rsa4096_pow, rsa4096_pow_tmp, rsa4096_em
+;; LOCK: rsa_verify_lock PROTECTS rsa_add_tmp, rsa_add_top, rsa_mul_result, rsa_mul_x, rsa_mul_tmp, rsa_signature, rsa_pow, rsa_pow_tmp, rsa_mont_t, rsa_mont_n0, rsa_mont_r2, rsa_mont_sm, rsa_em, rsa_message_hash, rsa_pss_em, rsa_pss_db, rsa_pss_mhash, rsa_pss_mgf_input, rsa_pss_mask, rsa_pss_verify_input, rsa_pss_hprime, rsa4096_add_tmp, rsa4096_add_top, rsa4096_mul_result, rsa4096_mul_x, rsa4096_mul_tmp, rsa4096_signature, rsa4096_pow, rsa4096_pow_tmp, rsa4096_em
 ; Fixed-exponent RSA-2048 PKCS#1 v1.5/SHA-256 verifier for Boot Manager.
 ; Public numbers and all arithmetic are 32 little-endian 64-bit limbs. The
 ; detached signature is the conventional 256-byte big-endian representation.
@@ -201,8 +201,220 @@ rsa_bn_mul_mod:
     pop  rbx
     ret
 
+; rsa_mont_mul(RDI=dest, RSI=a, RDX=b, RCX=modulus) -> dest = a*b*R^-1 mod n,
+; R = 2^2048. Montgomery CIOS over 32 64-bit limbs. Requires an odd modulus,
+; rsa_mont_n0 = -n^-1 mod 2^64 for it, and a,b < n; the result is fully
+; reduced (< n). dest may alias a or b: rsa_mont_t holds the sum until the end.
+; Public-key arithmetic only (no secret operand), so it is not constant time.
+rsa_mont_mul:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  r12, rdi
+    mov  r13, rsi
+    mov  r14, rdx
+    mov  r15, rcx
+    lea  rdi, [rel rsa_mont_t]
+    xor  eax, eax
+    mov  ecx, RSA_LIMBS + 2
+    rep  stosq
+    lea  rbx, [rel rsa_mont_t]
+    xor  r8d, r8d                     ; i
+.outer:
+    mov  rbp, [r14 + r8*8]            ; b[i]
+    xor  r10d, r10d                   ; carry word
+    xor  r9d, r9d                     ; j
+.mul_row:                             ; t += a * b[i]
+    mov  rax, [r13 + r9*8]
+    mul  rbp
+    add  rax, r10
+    adc  rdx, 0
+    add  rax, [rbx + r9*8]
+    adc  rdx, 0
+    mov  [rbx + r9*8], rax
+    mov  r10, rdx
+    inc  r9d
+    cmp  r9d, RSA_LIMBS
+    jb   .mul_row
+    xor  edx, edx
+    add  r10, [rbx + RSA_LIMBS*8]
+    adc  rdx, 0
+    mov  [rbx + RSA_LIMBS*8], r10
+    mov  [rbx + (RSA_LIMBS + 1)*8], rdx
+    mov  r11, [rbx]                   ; m = t[0] * n0' mod 2^64
+    imul r11, [rel rsa_mont_n0]
+    mov  rax, r11
+    mul  qword [r15]
+    add  rax, [rbx]                   ; low word is 0 by construction of m
+    adc  rdx, 0
+    mov  r10, rdx
+    mov  r9d, 1
+.reduce_row:                          ; t = (t + m*n) / 2^64
+    mov  rax, r11
+    mul  qword [r15 + r9*8]
+    add  rax, r10
+    adc  rdx, 0
+    add  rax, [rbx + r9*8]
+    adc  rdx, 0
+    mov  [rbx + r9*8 - 8], rax
+    mov  r10, rdx
+    inc  r9d
+    cmp  r9d, RSA_LIMBS
+    jb   .reduce_row
+    xor  edx, edx
+    add  r10, [rbx + RSA_LIMBS*8]
+    adc  rdx, 0
+    mov  [rbx + (RSA_LIMBS - 1)*8], r10
+    add  rdx, [rbx + (RSA_LIMBS + 1)*8]
+    mov  [rbx + RSA_LIMBS*8], rdx
+    inc  r8d
+    cmp  r8d, RSA_LIMBS
+    jb   .outer
+    ; t < 2n here; one conditional subtraction reduces it below n. A set
+    ; top word means t >= 2^2048 > n.
+    cmp  qword [rbx + RSA_LIMBS*8], 0
+    jne  .subtract
+    mov  rdi, rbx
+    mov  rsi, r15
+    call rsa_bn_cmp
+    cmp  eax, -1
+    je   .copy
+.subtract:
+    xor  r9d, r9d
+    mov  r8d, RSA_LIMBS
+    clc
+.sub:
+    mov  rax, [rbx + r9*8]
+    sbb  rax, [r15 + r9*8]
+    mov  [rbx + r9*8], rax
+    inc  r9d
+    dec  r8d
+    jnz  .sub
+.copy:
+    mov  rdi, r12
+    mov  rsi, rbx
+    mov  ecx, RSA_LIMBS
+    rep  movsq
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    pop  rbx
+    ret
+
 ; rsa_fixed_65537(RDI=dest, RSI=signature_bn, RDX=modulus)
+; FQ55: the same s^65537 mod n through 30 Montgomery products instead of 17
+; bit-serial double-and-add products (about 50x less work per verify). Both
+; exported callers already refuse an even or short modulus and s >= n before
+; this point; the guard below repeats the odd/full-width condition so no other
+; modulus can reach the inverse, and any such modulus keeps the bit-serial
+; path (rsa_fixed_65537_serial), which stays the reference result.
 rsa_fixed_65537:
+    test byte [rdx], 1
+    jz   rsa_fixed_65537_serial
+    test byte [rdx + RSA_BYTES - 1], 0x80
+    jz   rsa_fixed_65537_serial
+    push rbx
+    push r12
+    push r13
+    mov  r12, rdi
+    mov  r13, rsi
+    mov  rbx, rdx
+    ; n0' = -n^-1 mod 2^64 by Newton: an odd x is its own inverse mod 8,
+    ; and each step doubles the correct low bits (3,6,12,24,48,96).
+    mov  rax, [rbx]
+    mov  rcx, rax
+    mov  r8d, 5
+.newton:
+    mov  rdx, rax
+    imul rdx, rcx
+    neg  rdx
+    add  rdx, 2
+    imul rcx, rdx
+    dec  r8d
+    jnz  .newton
+    neg  rcx
+    mov  [rel rsa_mont_n0], rcx
+    ; R mod n = 2^2048 - n, because 2^2047 <= n < 2^2048.
+    lea  rdi, [rel rsa_mont_r2]
+    xor  r9d, r9d
+    mov  r8d, RSA_LIMBS
+    clc
+.neg_n:
+    mov  rax, 0
+    sbb  rax, [rbx + r9*8]
+    mov  [rdi + r9*8], rax
+    inc  r9d
+    dec  r8d
+    jnz  .neg_n
+    ; 2R mod n is the Montgomery form of 2; eleven squarings give the
+    ; Montgomery form of 2^(2^11) = 2^2048, i.e. R^2 mod n.
+    lea  rdi, [rel rsa_mont_r2]
+    lea  rsi, [rel rsa_mont_r2]
+    lea  rdx, [rel rsa_mont_r2]
+    mov  rcx, rbx
+    call rsa_bn_add_mod
+    mov  r8d, 11
+.r2:
+    push r8
+    push r8
+    lea  rdi, [rel rsa_mont_r2]
+    lea  rsi, [rel rsa_mont_r2]
+    lea  rdx, [rel rsa_mont_r2]
+    mov  rcx, rbx
+    call rsa_mont_mul
+    pop  r8
+    pop  r8
+    dec  r8d
+    jnz  .r2
+    ; sm = s*R mod n
+    lea  rdi, [rel rsa_mont_sm]
+    mov  rsi, r13
+    lea  rdx, [rel rsa_mont_r2]
+    mov  rcx, rbx
+    call rsa_mont_mul
+    lea  rdi, [rel rsa_pow]
+    lea  rsi, [rel rsa_mont_sm]
+    call rsa_bn_copy
+    mov  ecx, 16
+.mont_square:
+    push rcx
+    push rcx
+    lea  rdi, [rel rsa_pow]
+    lea  rsi, [rel rsa_pow]
+    lea  rdx, [rel rsa_pow]
+    mov  rcx, rbx
+    call rsa_mont_mul
+    pop  rcx
+    pop  rcx
+    dec  ecx
+    jnz  .mont_square
+    lea  rdi, [rel rsa_pow_tmp]       ; s^(2^16+1) * R
+    lea  rsi, [rel rsa_pow]
+    lea  rdx, [rel rsa_mont_sm]
+    mov  rcx, rbx
+    call rsa_mont_mul
+    lea  rdi, [rel rsa_mont_r2]       ; the plain 1 leaves the Montgomery domain
+    call rsa_bn_zero
+    mov  qword [rel rsa_mont_r2], 1
+    mov  rdi, r12
+    lea  rsi, [rel rsa_pow_tmp]
+    lea  rdx, [rel rsa_mont_r2]
+    mov  rcx, rbx
+    call rsa_mont_mul
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; rsa_fixed_65537_serial(RDI=dest, RSI=signature_bn, RDX=modulus)
+; The original bounded double-and-add exponentiation; reference for the
+; Montgomery path and the route for any modulus that is not odd full-width.
+rsa_fixed_65537_serial:
     push rbx
     push r12
     push r13
@@ -1053,6 +1265,10 @@ rsa_mul_tmp:       times RSA_BYTES db 0
 rsa_signature:     times RSA_BYTES db 0
 rsa_pow:           times RSA_BYTES db 0
 rsa_pow_tmp:       times RSA_BYTES db 0
+rsa_mont_t:        times (RSA_LIMBS + 2) dq 0
+rsa_mont_n0:       dq 0
+rsa_mont_r2:       times RSA_BYTES db 0
+rsa_mont_sm:       times RSA_BYTES db 0
 rsa_em:            times RSA_BYTES db 0
 rsa_message_hash:  times 32 db 0
 rsa_pss_em:           times 256 db 0

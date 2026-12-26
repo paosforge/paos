@@ -2,7 +2,7 @@
 ;; LAYER 6
 ;; PURPOSE Local photograph shadow for primary sign-in; contained expanded states.
 ;; EXPORTS lock_backdrop_register, lock_backdrop_draw, lock_card_contrast_set
-;; IMPORTS gui/compose_idle, gui/lock_screen, gui/widget, gui/widget_containers, boot/gop, sec/principal
+;; IMPORTS gui/lock_keyboard, gui/compose_idle, gui/lock_screen, gui/widget, gui/widget_containers, boot/gop, sec/principal
 ;; CAPS
 ;; OWNER saga:login_surfaces
 
@@ -40,6 +40,8 @@ lock_card_contrast_set:
 
 lock_backdrop_contained:
     mov  eax, 1
+    cmp byte [rel lock_osk_open], 0
+    jne .out
     cmp  byte [rel lock_card_contrast], 0
     jne  .out
     cmp  byte [rel lock_card_help], 0

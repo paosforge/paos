@@ -1,7 +1,7 @@
 ;; MODULE gui/app_remove
 ;; LAYER 6
 ;; PURPOSE Physical owner REMOVE coordinator for one exact authenticated installed row.
-;; EXPORTS app_remove_begin, app_remove_poll, app_remove_tick, app_remove_intent_check, app_remove_store_busy
+;; EXPORTS app_remove_public_state, app_remove_begin, app_remove_poll, app_remove_tick, app_remove_intent_check, app_remove_store_busy
 ;; IMPORTS gui/settings_apps, gui/app_launch_flow, svc/app_store, svc/app_execution_state, svc/command, sec/session, sec/app_store_seal, sec/app_store_intent, sec/app_install_grants, core/smp
 ;; OWNER saga:app_store
 ;; CONTEXT: bsp_only
@@ -11,6 +11,37 @@ ARM_MARK equ 1
 ARM_QUIESCE equ 2
 ARM_GRANTS equ 3
 ARM_FINAL equ 4
+
+; APPREMOVESTATE_GETTER_BEGIN
+; Passive packed public state, never a ticket, row, token or removal action.
+; status0..4, phase0..4, writer-busy0..1 and existing store-busy predicate.
+; RAX=-1 for an invalid domain; no state is consumed or advanced.
+app_remove_public_state:
+    push rbx
+    mov ebx,[rel arm_status]
+    cmp ebx,4
+    ja .bad
+    mov eax,[rel arm_phase]
+    cmp eax,4
+    ja .bad
+    shl eax,3
+    or ebx,eax
+    movzx eax,byte [rel arm_busy]
+    cmp eax,1
+    ja .bad
+    shl eax,6
+    or ebx,eax
+    call app_remove_store_busy
+    shl eax,7
+    or eax,ebx
+    pop rbx
+    ret
+.bad:
+    mov rax,-1
+    pop rbx
+    ret
+
+; APPREMOVESTATE_GETTER_END
 
 ; begin(RDI exact displayed native row256)->EAX1 accepted/RDXticket,
 ; 3 unavailable/0 refused, RDX0. Only Settings' fixed physical consumer mints

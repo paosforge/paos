@@ -1,6 +1,6 @@
 ;; MODULE dev/blk/ahci
 ;; LAYER 3
-;; EXPORTS ahci_blk_create, ahci_terminal_quiesce, ahci_terminal_preflight, ahci_terminal_observations, ahci_vmd_terminal_observations, ahci_flush_for_reset, ahci_flush_observations, ahci_inactive_observations, ahci_table_observations, ahci_self_exercise, ahci_find_identity, ahci_bind_name_identity, ahci_dev_identity_matches, ahci_identity_absent, ahci_scan_summary, ahci_power_gate, ahci_power_command_gate, ahci_issue_cooperative, ahci_identify_dma_to, ahci_vmd_owner_snapshot, ahci_empty_owner_get, ahci_empty_owner_table, ahci_empty_owner_generation, ahci_boh_owner_acquire, ahci_boh_observations, ahci_boh_terminal_observations, ahci_vmd_boh_initial_root, ahci_vmd_boh_initial_child
+;; EXPORTS ahci_blk_create, ahci_terminal_quiesce, ahci_terminal_preflight, ahci_terminal_preflight_observations, ahci_terminal_observations, ahci_vmd_terminal_observations, ahci_flush_for_reset, ahci_flush_observations, ahci_inactive_observations, ahci_table_observations, ahci_self_exercise, ahci_find_identity, ahci_bind_name_identity, ahci_dev_identity_matches, ahci_identity_absent, ahci_scan_summary, ahci_power_gate, ahci_power_command_gate, ahci_issue_cooperative, ahci_identify_dma_to, ahci_vmd_owner_snapshot, ahci_empty_owner_get, ahci_empty_owner_table, ahci_empty_owner_generation, ahci_boh_owner_acquire, ahci_boh_observations, ahci_boh_terminal_observations, ahci_vmd_boh_initial_root, ahci_vmd_boh_initial_child
 ;; IMPORTS bus/hal, core/time, boot/native_driver_gate, fs/blockdev, fs/storage_access, bus/pci, core/dma, boot/serial, dev/blk/vmd, bus/pci_claim, boot/boot_v2_handoff
 ;; CAPS mmio dma
 ;; OWNER saga:storage
@@ -55,17 +55,16 @@ AHCI_PORT_CMD    equ 0x18      ; Command + Status (PxCMD)
 AHCI_PORT_TFD    equ 0x20      ; Task File Data
 AHCI_PORT_SIG    equ 0x24      ; Signature
 AHCI_PORT_SSTS   equ 0x28      ; SATA Status (DET in bits 3:0)
+AHCI_PORT_SCTL   equ 0x2C      ; SATA Control (DET in bits 3:0)
 AHCI_PORT_SERR   equ 0x30      ; SATA Error
 AHCI_PORT_CI     equ 0x38      ; Command Issue
 AHCI_PXCMD_ST    equ 0x00000001
 AHCI_PXCMD_SUD   equ 0x00000002      ; spin-up device (staggered spin-up)
-AHCI_PXCMD_CLO   equ 0x00000008
 AHCI_PXCMD_FRE   equ 0x00000010
 AHCI_PXCMD_FR    equ 0x00004000
 AHCI_PXCMD_CR    equ 0x00008000
 AHCI_PXIS_TFES   equ 0x40000000
 AHCI_CAP_S64A    equ 0x80000000
-AHCI_CAP_SCLO    equ 0x01000000      ; supports command list override
 AHCI_CAP_SSS     equ 0x08000000      ; supports staggered spin-up
 AHCI_TFD_BSY_DRQ equ 0x88
 AHCI_GHC_AE      equ 0x80000000
@@ -76,6 +75,10 @@ AHCI_ATA_WRITE   equ 0x35      ; WRITE DMA EXT
 AHCI_ATA_FLUSH   equ 0xEA      ; FLUSH CACHE EXT
 AHCI_STOP_SPIN   equ 1000000   ; engine-stop CR|FR spin (proven monolith bound)
 AHCI_CMD_SPIN    equ 10000000  ; per-command CI spin (proven monolith bound)
+AHCI_SCTL_DET    equ 0x0F      ; PxSCTL.DET: 1 = COMRESET while held, 0 = no action
+AHCI_RESET_US    equ 2000      ; COMRESET hold (the specification asks for at least 1 ms)
+AHCI_LINK_MS     equ 1000      ; link back (PxSSTS.DET=3) after COMRESET
+AHCI_READY_MS    equ 10000     ; disk ready (BSY and DRQ clear) after the link is back
 AHCI_MAX_DISKS   equ 8          ; proven Classic port-table bound
 AHCI_MAX_XFER    equ 8          ; sectors per command: the 4 KiB DMA bounce / 512
 ; ahci_enum_uncertain bits (report-only): why the boot scan cannot prove that a
@@ -714,7 +717,8 @@ ahci_detect_cb:
 ;   pause-spin until CI clears (TFES -> error). Bounded, never blocks forever.
 ;   Slot ownership: a poisoned port is refused, and slot 0 is never rebuilt
 ;   while PxCI bit 0 is set (the HBA may still own the table and the buffer);
-;   that, TFES and a spin timeout run ahci_port_recover. A failed recovery
+;   that, TFES and a spin timeout run ahci_port_recover (the first and the last
+;   say that the disk may still hold the command). A failed recovery
 ;   poisons the port (I/O refused, dev.health DEGRADED) until re-creation.
 ; ---------------------------------------------------------------------------
 ; ahci_cmd_admitted(R10B=ATA command, R11B=W) -> EAX 0 admitted / -1 refused.
@@ -805,6 +809,7 @@ ahci_issue:
     test r9d, r9d
     jnz .err                              ; cooperative path never takes recovery
     mov  edi, ebp                           ; slot 0 still owned: reclaim first
+    mov  esi, 1                             ; the disk may still hold that command
     call ahci_port_recover
     xor r9d, r9d
     test eax, eax
@@ -882,13 +887,17 @@ ahci_issue:
 .spin:
     mov  eax, [rsi + AHCI_PORT_IS]
     test eax, AHCI_PXIS_TFES
-    jnz  .recover
+    jnz  .device_error
     mov  eax, [rsi + AHCI_PORT_CI]
     test eax, 1
     jz   .ok
     pause
     dec  ecx
     jnz  .spin
+    mov  esi, 1                             ; timeout: the disk may still hold it
+    jmp  .recover
+.device_error:
+    xor  esi, esi                           ; TFES: the disk ended the command itself
 .recover:
     mov  edi, ebp                           ; TFES / timeout: the command failed;
     call ahci_port_recover                  ; recover the port for the next one
@@ -910,12 +919,17 @@ ahci_issue:
     ret
 
 ; ---------------------------------------------------------------------------
-; ahci_port_recover(EDI=logical slot) -> EAX 0 port idle and restarted / -1
-;   poisoned. AHCI 1.3 section 6.2.2 software recovery, every wait bounded:
+; ahci_port_recover(EDI=logical slot, ESI=0 the disk ended the command with an
+;   error / nonzero the disk may still hold it) -> EAX 0 port idle and restarted /
+;   -1 poisoned. AHCI 1.3 section 6.2.2 software recovery, every wait bounded:
 ;   clear PxCMD.ST, wait PxCMD.CR clear (the HBA clears PxCI), W1C PxSERR and
-;   PxIS, CLO if the device still shows BSY/DRQ (only with CAP.SCLO; no
-;   COMRESET), require PxCI clear, set ST. Failure marks the port poisoned and
-;   its registered dev DEGRADED. Clobbers RAX,RCX,RDX,RSI.
+;   PxIS. If the disk may still hold the command, or still shows BSY/DRQ, send
+;   COMRESET (10.4.2): stopping the HBA does not make the disk forget, and it
+;   would finish the old command inside the next one, which reuses slot 0 and the
+;   bounce buffer. Then require PxCI clear and set ST. A VMD child is poisoned
+;   instead of reset: its disks stay untouched. Failure, or no calibrated clock to
+;   time a COMRESET, marks the port poisoned and its registered dev DEGRADED.
+;   Clobbers RAX,RCX,RDX,RSI.
 ; ---------------------------------------------------------------------------
 ahci_port_recover:
     cld
@@ -932,6 +946,7 @@ ahci_port_recover:
     jz .power_admitted
     ret
 .power_admitted:
+    mov  ecx, esi                          ; the caller's reason
     mov  edx, edi
     lea  rsi, [rel ahci_pbases]
     mov  rsi, [rsi + rdx*8]
@@ -952,27 +967,60 @@ ahci_port_recover:
 .stopped:
     mov  dword [rsi + AHCI_PORT_SERR], 0xFFFFFFFF
     mov  dword [rsi + AHCI_PORT_IS], 0xFFFFFFFF
+    test ecx, ecx
+    jnz  .held
     mov  eax, [rsi + AHCI_PORT_TFD]
     test al, AHCI_TFD_BSY_DRQ
     jz   .idle
-    test dword [rel ahci_cap], AHCI_CAP_SCLO
-    jz   .rfail
-    mov  eax, [rsi + AHCI_PORT_CMD]
-    or   eax, AHCI_PXCMD_CLO
-    mov  [rsi + AHCI_PORT_CMD], eax
-    mov  edx, AHCI_STOP_SPIN
-.clo:
-    mov  eax, [rsi + AHCI_PORT_CMD]
-    test eax, AHCI_PXCMD_CLO
-    jz   .clo_done
+.held:
+    cmp  byte [rel ahci_vmd_child], 0
+    jne  .rfail                             ; VMD child: no reset, refuse the port
+    cmp  qword [rel tsc_khz], 0
+    je   .rfail                             ; no clock: the hold time cannot be kept
+    push rbx
+    push rdi
+    mov  eax, [rsi + AHCI_PORT_SCTL]        ; only DET changes; SPD and IPM stay
+    and  eax, ~AHCI_SCTL_DET
+    or   eax, 1
+    mov  [rsi + AHCI_PORT_SCTL], eax
+    mov  eax, [rsi + AHCI_PORT_SCTL]        ; the write has landed before the hold starts
+    mov  edi, AHCI_RESET_US
+    call tsc_delay_us
+    mov  eax, [rsi + AHCI_PORT_SCTL]
+    and  eax, ~AHCI_SCTL_DET
+    mov  [rsi + AHCI_PORT_SCTL], eax
+    mov  edi, 1000                          ; 1 ms steps; tsc_delay_us keeps RBX,RSI,RDI
+    mov  ebx, AHCI_LINK_MS
+.link:
+    mov  eax, [rsi + AHCI_PORT_SSTS]
+    and  eax, 0x0F
+    cmp  eax, 3
+    je   .link_up
     pause
-    dec  edx
-    jnz  .clo
-    jmp  .rfail
-.clo_done:
-    mov  eax, [rsi + AHCI_PORT_TFD]
+    call tsc_delay_us
+    dec  ebx
+    jnz  .link
+    jmp  .reset_failed
+.link_up:
+    mov  dword [rsi + AHCI_PORT_SERR], 0xFFFFFFFF
+    mov  ebx, AHCI_READY_MS
+.ready:
+    mov  eax, [rsi + AHCI_PORT_TFD]         ; 7Fh, then BSY, until the disk's first FIS
     test al, AHCI_TFD_BSY_DRQ
-    jnz  .rfail
+    jz   .reset_done
+    pause
+    call tsc_delay_us
+    dec  ebx
+    jnz  .ready
+.reset_failed:
+    pop  rdi
+    pop  rbx
+    jmp  .rfail
+.reset_done:
+    pop  rdi
+    pop  rbx
+    mov  dword [rsi + AHCI_PORT_SERR], 0xFFFFFFFF
+    mov  dword [rsi + AHCI_PORT_IS], 0xFFFFFFFF
 .idle:
     test dword [rsi + AHCI_PORT_CI], 1
     jnz  .rfail

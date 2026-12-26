@@ -1,8 +1,8 @@
 ;; MODULE gui/app_launcher
 ;; LAYER 6
 ;; PURPOSE Checked bundle desktop entry and app-owned native form projection.
-;; EXPORTS app_launcher_image_find, app_launcher_image_provenance, app_launcher_form_find, app_launcher_form_member, app_launcher_terminal_activation_begin, app_launcher_terminal_snapshot, app_launcher_terminal_validate, app_launcher_terminal_queue, app_launcher_terminal_current, app_launcher_observe, app_launcher_ended, app_launcher_stopped, app_launcher_init, app_launcher_configure, app_launcher_publish, app_launcher_clear, app_launcher_quiesce, app_launcher_form, app_launcher_tick, app_launcher_status, app_launcher_complete, app_launcher_chat_target, app_launcher_form_staged, app_launcher_failed, app_launcher_timings, app_launcher_click_observe
-;; IMPORTS gui/img/img_cache, core/lib/sha256, core/lib/str, cognition/ai_intent_controller, svc/app_script, svc/command, sec/session, gui/widget, gui/window_mgmt, gui/form_loader, gui/wm_pointer, gui/window, boot/gop, core/time, core/smp, hv/vmx, hv/app_vm_memory
+;; EXPORTS app_launcher_declare, app_launcher_reply_retire, app_launcher_image_find, app_launcher_image_provenance, app_launcher_form_find, app_launcher_form_member, app_launcher_terminal_activation_begin, app_launcher_terminal_snapshot, app_launcher_terminal_validate, app_launcher_terminal_queue, app_launcher_terminal_current, app_launcher_observe, app_launcher_ended, app_launcher_stopped, app_launcher_init, app_launcher_configure, app_launcher_publish, app_launcher_clear, app_launcher_quiesce, app_launcher_form, app_launcher_tick, app_launcher_status, app_launcher_complete, app_launcher_chat_target, app_launcher_form_staged, app_launcher_failed, app_launcher_timings, app_launcher_click_observe
+;; IMPORTS gui/command_gui, gui/img/img_cache, core/lib/sha256, core/lib/str, cognition/ai_intent_controller, svc/app_script, svc/command, sec/session, gui/widget, gui/window_mgmt, gui/form_loader, gui/wm_pointer, gui/window, boot/gop, core/time, core/smp, hv/vmx, hv/app_vm_memory
 ;; OWNER saga:app_launcher
 ; This is checked native data/UI, never a guest executor or binding validator.
 ; Actual isolated VM lifecycle/resolver composition installs the native callback.
@@ -1712,6 +1712,130 @@ al_icon_flatten:
     ret
 
 ; Native constants share the image section; mutable state uses original WDATA.
+; APPENTRY_COMMAND_BEGIN
+; Read cached presentation only. No grant polling, approval, cancellation,
+; local key/pointer synthesis, arming state, request identity or token.
+app_launcher_declare:
+    lea  rdi, [rel str_verb_appentry]
+    lea  rsi, [rel cmd_verb_appentry]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_appentry:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call app_launcher_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call app_launcher_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+app_launcher_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 cached pending,2 shown,3 focused. tc_scan is the
+; original bounded, read-only title/chrome-owner/generation identity check.
+; No snapshot descriptor, approval answer or captured authority is examined.
+app_launcher_read_state:
+    push rbx
+    push r12
+    sub rsp,8
+    xor ebx,ebx
+    mov r12d,0xffffffff
+    cmp byte [rel al_initialized],1
+    jne .out
+    or ebx,1
+    call app_launcher_status
+    cmp eax,AL_STOPPED
+    ja .widget
+    mov r12d,eax
+.widget:
+    cmp qword [rel al_handle],0
+    je .out
+    cmp byte [rel al_withdrawing],0
+    jne .out
+    mov edi,[rel al_widget]
+    call wgt_birth_lifetime
+    test rax,rax
+    jz .out
+    mov edi,[rel al_widget]
+    call wgt_slot_ptr
+    cmp dword [rax+WGI_TYPE],WGT_TYPE_BUTTON
+    jne .out
+    cmp dword [rax+WGI_WIN],WGT_HOST_DESKTOP
+    jne .out
+    cmp dword [rax+WGI_LAYER],0
+    jne .out
+    lea rdx,[rel al_widget_id]
+    cmp [rax+WGI_ID],rdx
+    jne .out
+    test dword [rax+WGI_FLAGS],1
+    jz .out
+    or ebx,2
+.out:
+    mov eax,ebx
+    mov edx,r12d
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+app_launcher_reply:
+    push rbx
+    push r12
+    sub rsp,8
+    call app_launcher_read_state
+    mov ebx,eax
+    mov r12d,edx
+    lea rdi,[rel str_aer_initialized]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_aer_entry_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_aer_status]
+    call gui_out_str
+    mov edi,r12d
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+str_verb_appentry: db "APPENTRY",0
+str_aer_initialized: db " APPENTRY initialized=",0
+str_aer_entry_shown: db " entry_shown=",0
+str_aer_status: db " status=",0
+; APPENTRY_COMMAND_END
+
 al_widget_id: db 'app_launcher_entry',0
 al_role: db 'button',0
 al_launching: db 'Launching...',0

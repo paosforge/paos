@@ -229,7 +229,7 @@ usb_enum_one_hc:
     mov  edx, r13d                   ; dev_addr = port (backend maps port->slot)
     lea  rcx, [rel usb_scratch_desc]
     mov  r8d, USBD_LEN_DEVICE
-    call [r15 + usbhc_ops.control]
+    call usb_control_retry
     cmp  eax, USBD_LEN_DEVICE
     je   .desc_read
     ; short / stall / error -> skip this port (isolate), but SAY so: which port, what rc
@@ -1903,7 +1903,7 @@ usb_hub_configure_one:
     mov  ecx, 0x0200
     xor  r8d, r8d
     mov  r9d, 9
-    call usb_hub_request
+    call usb_hub_request_retry
     mov  r13d, eax
     mov  eax, USB_HUB_R_CONFIG
     cmp  r13d, 9
@@ -1925,7 +1925,7 @@ usb_hub_configure_one:
     mov  ecx, 0x0200
     xor  r8d, r8d
     mov  r9d, r13d
-    call usb_hub_request
+    call usb_hub_request_retry
     cmp  eax, r13d
     mov  eax, USB_HUB_R_CONFIG
     jne  .refuse
@@ -1942,7 +1942,7 @@ usb_hub_configure_one:
     movzx ecx, byte [rel usb_hub_cfg + 5]
     xor  r8d, r8d
     xor  r9d, r9d
-    call usb_hub_request
+    call usb_hub_request_retry
     test rax, rax
     mov  eax, USB_HUB_R_CONFIG
     jnz  .refuse
@@ -1966,7 +1966,7 @@ usb_hub_configure_one:
     shl  ecx, 8
     xor  r8d, r8d
     mov  r9d, r13d
-    call usb_hub_request
+    call usb_hub_request_retry
     ; 0.0.51 gate (2026-10-02): since 27770d782 a control IN returns the bytes actually
     ; RECEIVED, not wLength. A USB2 hub sends bDescLength (7 + DeviceRemovable +
     ; PortPwrCtrlMask; 9 for QEMU's 8-port hub) of the 11 asked for, so the old
@@ -2012,7 +2012,7 @@ usb_hub_configure_one:
     movzx ecx, byte [rbx + usbdev.topo + usb_topo.depth]
     xor  r8d, r8d
     xor  r9d, r9d
-    call usb_hub_request
+    call usb_hub_request_retry
     test rax, rax
     mov  eax, USB_HUB_R_SET_DEPTH
     jnz  .refuse
@@ -2055,7 +2055,7 @@ usb_hub_configure_one:
     mov  edx, USB_HUB_REQ_SET_FEATURE
     mov  ecx, USB_HUB_FEAT_PORT_POWER
     mov  r8d, r14d
-    call usb_hub_port_feature
+    call usb_hub_port_power
     test rax, rax
     jnz  .power_next
     inc  dword [rel usb_hub_cur_powered]
@@ -2267,7 +2267,7 @@ usb_hub_configure_one:
     mov  ecx, 0x0100
     xor  r8d, r8d
     mov  r9d, USBD_LEN_DEVICE
-    call usb_hub_request
+    call usb_hub_request_retry
     cmp  rax, USBD_LEN_DEVICE
     jne  .port_desc_fail
     cmp  byte [rel usb_scratch_desc + USBD_BLENGTH], USBD_LEN_DEVICE
@@ -3067,6 +3067,75 @@ usb_hub_gate_kat:
     pop  rbx
     ret
 USB_HUB_KAT_ALL equ 0x3FFF
+
+; ---------------------------------------------------------------------------
+; Boot-time setup asks again after a FAILED transfer (negative result): one lost
+; transfer must not cost a hub, and everything behind it, until the next restart.
+; Only for requests that may safely repeat: descriptor reads, SET_CONFIGURATION,
+; SET_HUB_DEPTH and PORT_POWER. A short reply is an answer, not a failure. The
+; backend resolves its failed transfer first, or refuses the next one at once.
+; Never called from the resident tick, which must not wait here.
+; ---------------------------------------------------------------------------
+USB_SETUP_TRIES     equ 3
+USB_SETUP_RETRY_MS  equ 10
+
+; usb_control_retry: arguments and RAX as usbhc_ops.control (RDI = hc dev*).
+usb_control_retry:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push rbp
+    mov  rbx, rdi
+    mov  r12, rsi
+    mov  r13d, edx
+    mov  r14, rcx
+    mov  ebp, USB_SETUP_TRIES
+    push r8                          ; capacity; also aligns the calls
+    sub  rsp, 8
+.try:
+    mov  rdi, rbx
+    mov  rsi, r12
+    mov  edx, r13d
+    mov  rcx, r14
+    mov  r8, [rsp + 8]
+    mov  rax, [rbx + dev.ops]
+    call [rax + usbhc_ops.control]
+    test eax, eax
+    jns  .out
+    dec  ebp
+    jz   .out
+    mov  edi, USB_SETUP_RETRY_MS * 1000
+    call tsc_delay_us
+    jmp  .try
+.out:
+    add  rsp, 16
+    pop  rbp
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; usb_hub_port_power: as usb_hub_port_feature. usb_hub_request_retry: as usb_hub_request.
+usb_hub_port_power:
+    shl  edx, 8
+    or   edx, 0x23
+    xor  edi, edi
+    xor  r9d, r9d
+usb_hub_request_retry:
+    lea  rax, [rel usb_hub_setup]
+    mov  [rax + usb_setup.bmRequestType], dl
+    mov  [rax + usb_setup.bRequest], dh
+    mov  [rax + usb_setup.wValue], cx
+    mov  [rax + usb_setup.wIndex], r8w
+    mov  [rax + usb_setup.wLength], r9w
+    mov  rcx, rdi
+    mov  r8d, r9d
+    mov  edx, esi
+    mov  rsi, rax
+    mov  rdi, [rel usb_hub_hc]
+    jmp  usb_control_retry
 
 ; ---- module data ----------------------------------------------------------
 align 8

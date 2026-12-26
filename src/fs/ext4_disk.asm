@@ -245,7 +245,9 @@ EXT_CTX_ALLOC equ ext_ctx_size + 3 * EXT_BUF_BYTES
 ;   Probes every registered block device, mounts up to EXT_MAX_MOUNTS clean,
 ;   supported ext2/3/4 volumes read-only and registers each as a VFS mount.
 ;   Emits [fs.ext4.mounted] per mount, [fs.ext4.refused] per rejected volume,
-;   [fs.ext4.skipped] when nothing mounted. Never writes.
+;   [fs.ext4.skipped] when nothing mounted. Never writes. Full slots stop no
+;   scan: every later ext volume is still validated, a rejected one refused
+;   and recorded, a supported one left unmounted.
 ; ---------------------------------------------------------------------------
 ext4_disk_register:
     push rbx
@@ -259,8 +261,6 @@ ext4_disk_register:
     call ext_build_ops
     xor  r13d, r13d                      ; previous dev*
 .dev:
-    cmp  dword [rel ext4_disk_mount_count], EXT_MAX_MOUNTS
-    jae  .done
     mov  rdi, r13
     xor  esi, esi                        ; every healthy device: pre-2912 backends declare no caps
     xor  edx, edx
@@ -939,13 +939,19 @@ ext_probe:
     cmp  word [rel ext_sb_buf + ESB_MAGIC], EXT_MAGIC
     jne  .out
     mov  ebx, 1
+    xor  r8d, r8d                        ; a free slot: ordinary mount
     cmp  dword [rel ext4_disk_mount_count], EXT_MAX_MOUNTS
-    jae  .out
+    jb   .try
+    ; Both slots are taken. The full native validator still runs, so a rejected
+    ; volume is refused and recorded (EXTREFUSAL); a supported one is parsed and
+    ; never published. No refusal record = no observation, not an absence.
+    lea  r8, [rel ext_no_publish]
+.try:
     mov  rdi, r12
     mov  rsi, r13
     mov  rdx, r14
     mov  ecx, r15d
-    call ext_try_mount
+    call ext_try_mount_checked
 .out:
     mov  eax, ebx
     pop  r15
@@ -953,6 +959,12 @@ ext_probe:
     pop  r13
     pop  r12
     pop  rbx
+    ret
+
+; Pre-publication hook for a volume found when both mount slots are taken:
+; RAX nonzero = validated, not published, no refusal (ext_try_mount_checked).
+ext_no_publish:
+    mov  eax, 1
     ret
 
 ; ext_try_mount(RDI=dev, RSI=lba, RDX=sectors, ECX=scheme): superblock in

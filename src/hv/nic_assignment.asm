@@ -1,7 +1,7 @@
 ;; MODULE hv/nic_assignment
 ;; LAYER 5
-;; EXPORTS nic_assignment_reset_ready, nic_assignment_reset_quarantine, nica_grp_release, nica_grp_backend_detach_admit, nica_grp_quiesce, nica_grp_reset, nica_grp_backend_admit, nic_assignment_attach, nic_assignment_attach_wifi, nic_assignment_release, nic_assignment_receipt, nic_assignment_owned, nic_assignment_admit, nic_assignment_irq, nic_assignment_vpci_in, nic_assignment_vpci_out, nic_assignment_state, nic_assignment_error, nic_assignment_reset_observation, nic_assignment_link_observation, nic_assignment_retention_observation, nic_assignment_prepare_observation, nic_assignment_isolation_admit, nic_assignment_admission_observation, nic_assignment_admission_info
-;; IMPORTS hv/vtd_guest, hv/amdvi_guest, hv/vmx, hv/svm, hv/nic_selection, hv/pci_assign, hv/slat_mmio, hv/hv_ops, hv/amdvi_hda, hv/vtd, hv/amdvi, bus/pci_bdf, bus/acpi, boot/gop, core/time
+;; EXPORTS nica_tp_record, nd_phase_mark, nd_phase_mark_last, nd_phase_mark_count, nd_phase_mark_ring, nic_assignment_release_proven, nic_assignment_reset_ready, nic_assignment_reset_quarantine, nica_grp_release, nica_grp_backend_detach_admit, nica_grp_quiesce, nica_grp_reset, nica_grp_backend_admit, nic_assignment_attach, nic_assignment_attach_wifi, nic_assignment_release, nic_assignment_receipt, nic_assignment_owned, nic_assignment_admit, nic_assignment_irq, nic_assignment_vpci_in, nic_assignment_vpci_out, nic_assignment_state, nic_assignment_error, nic_assignment_reset_observation, nic_assignment_link_observation, nic_assignment_retention_observation, nic_assignment_prepare_observation, nic_assignment_isolation_admit, nic_assignment_admission_observation, nic_assignment_admission_info
+;; IMPORTS boot/pci_root_resources, hv/vtd_guest, hv/amdvi_guest, hv/vmx, hv/svm, hv/nic_selection, hv/pci_assign, hv/slat_mmio, hv/hv_ops, hv/amdvi_hda, hv/vtd, hv/amdvi, bus/pci_claim, bus/pci_bdf, bus/acpi, boot/gop, core/time, dev/net/rtl8125, dev/net/e1000e
 ;; CAPS CAP_MMIO
 ;; OWNER rc-codex-av
 ;; CONTEXT: bsp_only
@@ -24,7 +24,8 @@
 ; Physical INTx/MSI/MSIX remain disabled. Guest sees fixed memory BARs only,
 ; one synthetic bridge + 00:01.0, no capability list. All six physical BARs
 ; (including I/O/64-bit upper halves) restored and read back after reset.
-; Ethernet may use sole-function direct-root-bridge SBR when FLR is absent.
+; Inbound Ethernet SBR remains sole-function/direct-root. Outbound RTL8168
+; additionally resets a proven immediate bus of unclaimed DASH functions.
 ; An unproven reset domain, INTx, memory or resource proof still refuses.
 ; SEC117470 permits a selected firmware-unclaimed Ethernet endpoint's first
 ; attach this boot after marker-only SBR refusal and complete isolated restore.
@@ -35,8 +36,9 @@
 ; claim. nica_reset then quiesces (COMMAND decode/BME off, INTx disabled,
 ; interrupts off) and records phase 13 with result 0: no reset is performed
 ; or claimed. Admission kind 3 discloses it (NDINFO2 admission field 3,
-; reset_proven 0, first_attach_only 1). reset_ok stays zero, so release
-; quiesces then poisons and the boot latch refuses any restart, as for kind 2.
+; reset_proven 0, first_attach_only 1). Without a qualified outbound family
+; reset, release quiesces then poisons. RTL8168 may now prove whole-bus SBR
+; defaults on release; the first-attach latch still refuses another START.
 ; No native driver unbind or compatibility-domain restoration is attempted.
 NICA_IDLE equ 0
 NICA_ARMED equ 1
@@ -45,7 +47,26 @@ NICA_RELEASING equ 3
 NICA_POISON equ 4
 NICA_ARMED_UNPROVEN equ 5
 NICA_NO_RESET equ 3                    ; nica_method: quiesce only, no reset (C2a)
+NICA_AF_FLR equ 4                      ; conventional Advanced Features FLR
 NICA_PHASE_NO_RESET equ 13             ; reset record phase: quiesced, not reset
+NICA_PHASE_AF_D0 equ 16                ; AF reset refused: function not brought to D0
+NICA_PHASE_AF_TP equ 17                ; AF reset refused: TP (I219 flush-required) still set
+ND_MARK_CELL equ 16                    ; lab phase mark: scanout pixels per cell side
+
+; rc-root 12-17 21:10:26 (iii): every reset-record phase is also a lab phase
+; mark (0x02xx) for KVM-3. The mark call exists only in lab builds.
+%ifdef PAOS_LAB_CHANNEL
+%define NICA_MARKS 1
+%endif
+%macro NICA_PHASE 1
+    mov dword [rel nica_reset_record+60], %1
+%ifdef NICA_MARKS
+    push rdi
+    mov edi, 0x0200 | ((%1) & 0xFF)
+    call nd_phase_mark
+    pop rdi
+%endif
+%endmacro
 NICA_IRQ equ 6
 NICA_BAR_GPA equ 0xE0000000
 NICA_BAR_WINDOW equ 0x1000000
@@ -81,6 +102,22 @@ nic_assignment_admit:
     mov eax, 1
 .out: ret
 
+; EDI exact BDF, RSI exact START -> EAX 1 only when that START's live
+; assignment was released through a performed reset and a complete IOMMU
+; detach receipt, and nothing has been attached since. Read-only.
+nic_assignment_release_proven:
+    xor eax, eax
+    cmp byte [rel nica_release_proven], 1
+    jne .out
+    cmp byte [rel nic_assignment_state], NICA_IDLE
+    jne .out
+    cmp edi, [rel nica_release_bdf]
+    jne .out
+    cmp rsi, [rel nica_release_gen]
+    jne .out
+    mov eax, 1
+.out: ret
+
 nic_assignment_attach:
     mov r8d, 0x020000                  ; preserve default Ethernet-only ABI
     jmp nica_attach_class
@@ -88,6 +125,7 @@ nic_assignment_attach:
 nic_assignment_attach_wifi:
     mov r8d, 0x028000                  ; explicit native entry, never a public flag
 nica_attach_class:
+    mov byte [rel nica_release_proven], 0 ; a new attach spends any older proof
     push rbx
     push rbp
     push r12
@@ -218,6 +256,14 @@ nica_attach_class:
     cmp esi, 0xF4
     ja .preflight_refuse_36
 .not_msix:
+    cmp eax, 0x13
+    jne .not_af
+    mov edx, 8
+    cmp esi, 0xF8                     ; AF control/status dword stays in config
+    ja .preflight_refuse_59
+    cmp byte [rsp+rsi+66], 6
+    jne .preflight_refuse_60
+.not_af:
     cmp eax, 0x10
     jne .cap_flags
     mov edx, 4
@@ -230,9 +276,16 @@ nica_attach_class:
     movzx esi, byte [rsp+rsi+65]
     jmp .cap_next
 .caps_done:
-    test r9d, 4
-    jz .preflight_refuse_39
     mov ebx, [rsp+8]
+    test r9d, 4
+    jnz .pcie_cap
+    ; Integrated conventional endpoints can have AF FLR without PCIe.
+    test r9d, 8
+    jz .preflight_refuse_39            ; neither PCIe nor AF capability
+    cmp byte [rsp+22], 0               ; NICS byte remains PCIe-only telemetry
+    jne .preflight_refuse_61
+    jmp .af_cap
+.pcie_cap:
     mov edi, ebx
     mov esi, 0x10
     call pci_find_cap
@@ -255,6 +308,25 @@ nica_attach_class:
     mov dword [rel nica_method], 1
     test eax, eax
     jnz .reset_selected
+.af_cap:
+    cmp dword [rsp+592], 0x020000       ; WiFi entry retains PCIe FLR only
+    jne .preflight_refuse_45
+    mov edi, ebx
+    lea rsi, [rsp+64]
+    call nica_af_cap
+    test eax, eax
+    jz .no_af
+    mov ebp, eax
+    mov dword [rel nica_method], NICA_AF_FLR
+    jmp .reset_selected
+.no_af:
+    ; Existing SBR/no-reset logic requires the original PCIe capability.
+    mov edi, ebx
+    mov esi, 0x10
+    call pci_find_cap
+    test eax, eax
+    jz .preflight_refuse_46
+    mov ebp, eax
     cmp dword [rsp+592], 0x020000       ; WiFi entry remains FLR-only
     jne .preflight_refuse_45
     mov edi, ebx
@@ -760,9 +832,9 @@ nica_attach_class:
     mov rdx,r10
     call nica_prepare_record
     jmp .bad
-.preflight_refuse_39:          ; test r9d, 4; jz refuses
+.preflight_refuse_39:          ; test r9d, 4|8; neither PCIe nor AF refuses
     mov r10d, r9d
-    mov r11, 4
+    mov r11, 0xC
     and r10,r11
     mov edi,39
     mov rsi,r11
@@ -849,6 +921,30 @@ nica_attach_class:
     mov edi, 58
     mov rsi, r11
     mov rdx, r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_59:          ; cmp esi, 0xF8; ja refuses (AF position)
+    mov r10d, esi
+    mov r11d, 0xF8
+    mov edi,59
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_60:          ; cmp byte [rsp+rsi+66], 6; jne refuses (AF length)
+    movzx r10d, byte [rsp+rsi+66]
+    mov r11d, 6
+    mov edi,60
+    mov rsi,r11
+    mov rdx,r10
+    call nica_prepare_record
+    jmp .bad
+.preflight_refuse_61:          ; cmp byte [rsp+22], 0; jne refuses (no-PCIe NICS FLR bit)
+    movzx r10d, byte [rsp+22]
+    xor r11d, r11d
+    mov edi,61
+    mov rsi,r11
+    mov rdx,r10
     call nica_prepare_record
     jmp .bad
 .preflight_refuse_47:          ; cmp eax, 1; ja refuses
@@ -1331,45 +1427,65 @@ nic_assignment_admission_observation:
 
 ; Reset-only singleton preflight. No frozen observation grants authority:
 ; check current ownership, backend identity, and enforcing hardware now.
+; EDX: observation only, 0 ready, else the first refusing check: 1 PCI group
+; held, 2 pcia_state, 3 vtd_owner_guest, 4 vtd_network_mode, 5 unowned with
+; vtdg not retired, 6 unowned with AMD-Vi guest not retired, 7 nica_gen 0,
+; 8 VT-d not enabled, 9 AMD-Vi refused, 10+k vtd_guest_reset_ready's k.
 nic_assignment_reset_ready:
     push rbx
     call pcia_grp_any_held
+    mov edx,1
     test eax,eax
     jnz .no
+    mov edx,2
     cmp byte [rel pcia_state],0
     jne .no
+    mov edx,3
     cmp byte [rel vtd_owner_guest],0
     jne .no
+    mov edx,4
     cmp byte [rel vtd_network_mode],0
     jne .no
     cmp byte [rel nic_assignment_state],NICA_IDLE
     jne .owned
     ; No current NIC owner: a former mapping must actually be retired/unused.
+    mov edx,5
     cmp byte [rel vtdg_state],0
     je .amd_empty
     cmp byte [rel vtdg_state],2 ; native VTDG_RETIRED
     jne .no
 .amd_empty:
+    mov edx,6
     cmp byte [rel amdvi_guest_state],0
     je .yes
     cmp byte [rel amdvi_guest_state],2 ; native AMDVI_GUEST_RETIRED
     jne .no
 .yes:
     xor eax,eax
+    xor edx,edx
     jmp .out
 .owned:
     mov edi,[rel nica_bdf]
     mov rsi,[rel nica_gen]
+    mov edx,7
     test rsi,rsi
     jz .no
     cmp byte [rel amdvi_owned],1
     je .amd
+    mov edx,8
     cmp byte [rel vtd_enabled],1
     jne .no
     call vtd_guest_reset_ready
+    test eax,eax
+    jz .out
+    add edx,10
     jmp .out
 .amd:
     call amdvi_guest_reset_ready
+    xor edx,edx
+    test eax,eax
+    jz .out
+    mov edx,9
     jmp .out
 .no:
     mov eax,1
@@ -1504,6 +1620,8 @@ nica_interrupts_off:
 ; secondary=subordinate bus contains only that function. Unknown/duplicate/
 ; nested/shared windows refuse. No caller can shrink an isolation group.
 nica_sbr_bridge:
+    cmp byte [rel nica_sbr_outbound], 1
+    je nica_sbr_bus_scope
     push rbx
     push r12
     push r13
@@ -1631,7 +1749,7 @@ nica_sbr_bridge:
 ; group scan, receipt acquisition, PCI access, lifecycle or resource mutation.
 ; u32 version,size,method,result,BDF,bridge; u64 START; u32 bridge_buses,
 ; bridge_control_before,actual_assert,actual_clear,Command_before,Command_after,
-; attempt,error. Method1 FLR/2 SBR; result1 only after complete restore readback.
+; attempt,error. Method1 PCIe FLR/2 SBR/4 AF FLR; result1 after restore readback.
 ; Error1 disable,2 interrupts,3 TP,4 fresh group/reset-domain,5 marker,
 ; 6 assert,7 clear,8 identity,9 ignored reset,10 restore,11 attempt overflow.
 nic_assignment_reset_observation:
@@ -2052,6 +2170,270 @@ nica_retention_finish:
 ; 0x3C interrupt line; cap+8 Device Control only; MSI-X Enable and Function Mask.
 nica_retention_compare: dd 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x0000ffff, 0x000000ff, 0x0000ffff, 0xc0000000
 
+; EDI exact BDF, RSI original config256 -> EAX AF offset or zero. The
+; caller's complete capability walk has checked duplicates/loops/extents.
+; Recheck the live header against that immutable snapshot on every reset.
+nica_af_cap:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    mov r12, rsi
+    mov esi, 0x13
+    call pci_find_cap
+    cmp eax, 0x40
+    jb .no
+    cmp eax, 0xF8
+    ja .no
+    test al, 3
+    jnz .no
+    mov r13d, eax
+    mov eax, [r12+r13]
+    cmp al, 0x13
+    jne .no
+    shr eax, 16
+    cmp ax, 0x0306                    ; length6, TP and FLR; reserved bits zero
+    jne .no
+    mov edi, ebx
+    mov esi, r13d
+    call pci_bdf_read
+    cmp eax, [r12+r13]
+    jne .no
+    mov eax, r13d
+    jmp .out
+.no: xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; nd_phase_mark: EDI = phase code, stage<<8 | detail (rc-root 12-17 21:10:26
+; (iii), for KVM-3 on the ASUS HDMI): 0x01 sole selection outcome, 0x02
+; nica_reset phase, 0x03 Linux loader phase, 0x04 domain outcome. Always
+; records the code (last, count, a 32-entry ring). Lab builds (PAOS_LAB_CHANNEL)
+; also paint it at the bottom left of the GOP scanout, and of the GUI shadow
+; when one is attached, so a wedged host leaves its last mark on screen: 20
+; square cells, white, black, the 16 code bits MSB first (white 1, black 0),
+; black, white. Callers emit the call only in lab builds. Calls nothing
+; outside itself; preserves every register and the flags.
+nd_phase_mark:
+    pushfq
+    push rax
+    push rcx
+    mov eax, [rel nd_phase_mark_count]
+    and eax, 31
+    lea rcx, [rel nd_phase_mark_ring]
+    mov [rcx+rax*4], edi
+    mov [rel nd_phase_mark_last], edi
+    inc dword [rel nd_phase_mark_count]
+%ifdef PAOS_LAB_CHANNEL
+    push rbx
+    push rdx
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    ; CUT474 port: the cut has no owned RAM framebuffer (main 13ce091f7), so
+    ; main's fb_virtual skip is always false here and is left out.
+    cmp dword [rel fb_bpp], 32
+    jne .paint_done
+    mov rbx, [rel gop_fb_reported+16]   ; adopted scanout, else the queried one
+    test rbx, rbx
+    jnz .scanout
+    mov rbx, [rel gop_fb_reported]
+    test rbx, rbx
+    jz .paint_done
+.scanout:
+    mov r12, rbx
+    mov r8d, [rel fb_width]
+    mov r9d, [rel fb_height]
+    mov r10d, [rel fb_stride]
+    cmp byte [rel fb_scale], 2
+    jne .paint_scanout
+    mov r8d, [rel fb_out_width]
+    mov r9d, [rel fb_out_height]
+    mov r10d, [rel fb_out_stride]
+.paint_scanout:
+    mov r11d, ND_MARK_CELL
+    call .strip
+    mov rbx, [rel fb_base]              ; the GUI shadow, when attached
+    test rbx, rbx
+    jz .paint_done
+    cmp rbx, r12
+    je .paint_done
+    mov r8d, [rel fb_width]
+    mov r9d, [rel fb_height]
+    mov r10d, [rel fb_stride]
+    mov r11d, ND_MARK_CELL
+    cmp byte [rel fb_scale], 2
+    jne .paint_shadow
+    shr r11d, 1                          ; logical pixels are 2x2 on the scanout
+.paint_shadow:
+    call .strip
+.paint_done:
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdx
+    pop rbx
+%endif
+    pop rcx
+    pop rax
+    popfq
+    ret
+%ifdef PAOS_LAB_CHANNEL
+; RBX base, R8D width, R9D height, R10D stride (pixels), R11D cell, EDI code.
+; Cell i spans x = cell*(i+1) .. +cell, y = height-3*cell .. +cell.
+.strip:
+    push r13
+    push r14
+    mov eax, r11d
+    imul eax, 22
+    cmp eax, r8d
+    ja .strip_done
+    lea eax, [r11d + r11d*2]
+    cmp eax, r9d
+    ja .strip_done
+    cmp r10d, r8d
+    jb .strip_done
+    xor ecx, ecx
+.cell:
+    mov esi, 0x00FFFFFF
+    test ecx, ecx
+    jz .row_begin
+    cmp ecx, 19
+    je .row_begin
+    xor esi, esi
+    cmp ecx, 1
+    je .row_begin
+    cmp ecx, 18
+    je .row_begin
+    mov eax, 17
+    sub eax, ecx                         ; code bit 15..0
+    bt edi, eax
+    jnc .row_begin
+    mov esi, 0x00FFFFFF
+.row_begin:
+    xor edx, edx
+.row:
+    mov eax, r9d
+    lea r13d, [r11d + r11d*2]
+    sub eax, r13d
+    add eax, edx
+    imul rax, r10
+    lea r13d, [ecx + 1]
+    imul r13d, r11d
+    add rax, r13
+    lea rax, [rbx + rax*4]
+    mov r14d, r11d
+.px:
+    mov [rax], esi
+    add rax, 4
+    dec r14d
+    jnz .px
+    inc edx
+    cmp edx, r11d
+    jb .row
+    inc ecx
+    cmp ecx, 20
+    jb .cell
+.strip_done:
+    pop r14
+    pop r13
+    ret
+%endif
+
+; AF TP refusal record (rc-root 12-17 21:42:11 (ii-a)): +0 the last AF dword
+; read in the TP wait (TP = bit 8), +4 config 0xE4 and +8 TDLEN as PaOS's
+; native e1000e last read them at its quiesce (all-ones: it never ran). TDLEN
+; is the native driver's read, not a fresh MMIO read: at first attach nica has
+; no verified BAR yet. Lab builds also mark 0x05nn: nn = TDLEN/128 saturated
+; at 0xFE, 0xFF when never read. Preserves every register.
+nica_tp_capture:
+    push rax
+    mov eax, [rel e1000e_desc_ring_status]
+    mov [rel nica_tp_record+4], eax
+    mov eax, [rel e1000e_desc_ring_tdlen]
+    mov [rel nica_tp_record+8], eax
+%ifdef NICA_MARKS
+    push rdi
+    mov edi, 0xFF
+    cmp eax, -1
+    je .mark
+    shr eax, 7
+    mov edi, 0xFE
+    cmp eax, edi
+    cmovb edi, eax
+.mark:
+    or edi, 0x0500
+    call nd_phase_mark
+    pop rdi
+%endif
+    pop rax
+    ret
+
+; AF reset only (rc-root 12-17 21:10, td-row6 21:10:08): bring the function to
+; D0 Linux's way before any reset. PMCSR is read at the PM capability found in
+; the live list, never a fixed offset. D0 goes on; D1/D2 refuse; D3hot gets D0
+; written with every other bit kept except PME_Status (W1C, written 0), then
+; 10 ms (PCI_PM_D3HOT_WAIT) and a re-read that must say D0. No PM capability
+; means D0. nica_pm_record keeps PMCSR before and after (-1 = not read).
+; EAX=1 ready, 0 refused with no reset sent. A cleared No_Soft_Reset changes
+; nothing here: the AF restore below rewrites 0x0C..0x24 and 0x3C anyway.
+nica_af_d0:
+    push rbx
+    mov dword [rel nica_pm_record], -1
+    mov dword [rel nica_pm_record+4], -1
+    mov edi, [rel nica_bdf]
+    mov esi, 1
+    call pci_find_cap
+    test eax, eax
+    jz .ready
+    lea ebx, [eax+4]
+    mov edi, [rel nica_bdf]
+    mov esi, ebx
+    call pci_bdf_read
+    mov [rel nica_pm_record], eax
+    cmp eax, -1
+    je .no
+    mov ecx, eax
+    and ecx, 3
+    jz .already
+    cmp ecx, 3
+    jne .no                            ; D1/D2: refuse
+    and eax, ~0x8003                   ; D0; PME_Status written 0
+    mov edx, eax
+    mov edi, [rel nica_bdf]
+    mov esi, ebx
+    call pci_bdf_write
+    mov edi, 10000
+    call tsc_delay_us
+    mov edi, [rel nica_bdf]
+    mov esi, ebx
+    call pci_bdf_read
+    mov [rel nica_pm_record+4], eax
+    cmp eax, -1
+    je .no
+    test eax, 3
+    jnz .no
+    jmp .ready
+.already:
+    mov [rel nica_pm_record+4], eax
+.ready:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop rbx
+    ret
+
 ; Bounded reset of this exact owned function; never a compatibility owner.
 ; FLR preserves its >=100ms quiet interval. SBR holds3ms, settles120ms, and
 ; requires the existing INTx-disable reset marker to clear. Each SBR rescans
@@ -2084,31 +2466,47 @@ nica_reset:
     mov dword [rel nica_reset_record+20], 0xffff
     mov rax, [rel nica_gen]
     mov [rel nica_reset_record+24], rax
-    mov dword [rel nica_reset_record+60], 11
+    NICA_PHASE 11
     cmp dword [rel nica_reset_attempt], -1
     je .no
     inc dword [rel nica_reset_attempt]
     mov eax, [rel nica_reset_attempt]
     mov [rel nica_reset_record+56], eax
     mov byte [rel nica_reset_ok], 0
-    ; Legacy reset has exactly two methods, plus C2(a)'s quiesce-only method 3,
+    ; PCIe FLR, SBR and AF FLR, plus C2(a)'s quiesce-only method 3,
     ; which never resets. Reject future/unknown IDs before common COMMAND/IRQ
     ; writes; they must use their own qualified dispatcher.
     cmp dword [rel nica_method], 1
     je .method_known
     cmp dword [rel nica_method], 2
     je .method_known
+    cmp dword [rel nica_method], NICA_AF_FLR
+    je .af_known
     cmp dword [rel nica_method], NICA_NO_RESET
     je .no_reset
-    mov dword [rel nica_reset_record+60], 12 ; unsupported method, no device effect
+    NICA_PHASE 12 ; unsupported method, no device effect
     jmp .no
+.af_known:
+    mov edi, [rel nica_bdf]
+    lea rsi, [rel nica_nics+64]
+    call nica_af_cap
+    test eax, eax
+    jz .no
+    cmp eax, [rel nica_cap]
+    jne .no
+    ; Linux's order: D0 first, then decode/BME off, TP wait and FLR.
+    NICA_PHASE NICA_PHASE_AF_D0
+    call nica_af_d0
+    test eax, eax
+    jz .no
+    jmp .method_known
 .no_reset:
     ; Quiesce only, then stop: result 0, reset_ok 0, phase 13 once quiet.
-    mov dword [rel nica_reset_record+60], 1
+    NICA_PHASE 1
     call nica_disable
     test eax, eax
     jz .no
-    mov dword [rel nica_reset_record+60], 2
+    NICA_PHASE 2
     call nica_interrupts_off
     test eax, eax
     jz .no
@@ -2121,14 +2519,14 @@ nica_reset:
     je .no
     test eax, 7                         ; decode/BME must read back off
     jnz .no
-    mov dword [rel nica_reset_record+60], NICA_PHASE_NO_RESET
+    NICA_PHASE NICA_PHASE_NO_RESET
     jmp .no
 .method_known:
-    mov dword [rel nica_reset_record+60], 1
+    NICA_PHASE 1
     call nica_disable
     test eax, eax
     jz .no
-    mov dword [rel nica_reset_record+60], 2
+    NICA_PHASE 2
     call nica_interrupts_off
     test eax, eax
     jz .no
@@ -2140,25 +2538,37 @@ nica_reset:
     je .no
     cmp dword [rel nica_method], 2
     jne .tp_begin
-    mov dword [rel nica_reset_record+60], 5
+    NICA_PHASE 5
     test eax, 0x400
     jz .no
 .tp_begin:
-    mov dword [rel nica_reset_record+60], 3
+    NICA_PHASE 3
     mov r13d, [rel nica_cap]
     mov ebx, 100
 .tp:
+    cmp dword [rel nica_method], NICA_AF_FLR
+    je .af_tp
     mov edi, [rel nica_bdf]
     lea esi, [r13+8]
     call pci_bdf_read
     test eax, 1<<21
     jz .initiate
+.tp_wait:
     mov edi, 1000
     call tsc_delay_us
     dec ebx
     jnz .tp
+    cmp dword [rel nica_method], NICA_AF_FLR
+    jne .no
+    ; AF TP is also e1000e's FLUSH_DESC_REQUIRED on the I219: never reset
+    ; with it set and no flush done (rc-root 12-17 21:10:26). Refuse, no FLR.
+    ; Record TP and TDLEN and leave the card with PaOS (rc-root 21:42:11).
+    NICA_PHASE NICA_PHASE_AF_TP
+    call nica_tp_capture
     jmp .no
 .initiate:
+    cmp dword [rel nica_method], NICA_AF_FLR
+    je .af_initiate
     cmp dword [rel nica_method], 2
     je .sbr
     and eax, 0xFFFF
@@ -2170,8 +2580,33 @@ nica_reset:
     mov edi, 100000
     call tsc_delay_us
     jmp .poll_begin
+.af_tp:
+    mov edi, [rel nica_bdf]
+    lea esi, [r13+4]
+    call pci_bdf_read
+    mov [rel nica_tp_record], eax      ; the last AF dword read (TP = bit 8)
+    cmp eax, -1
+    je .no
+    test eax, 0xFEFF                   ; AF control clear, status reserved zero; TP is RO
+    jnz .no                            ; bytes cap+6/cap+7 are not AF: judged by neither
+    test eax, 0x100
+    jz .af_initiate
+    jmp .tp_wait
+.af_initiate:
+    ; Linux writes one byte, PCI_AF_CTRL_FLR at cap+4. Config writes here
+    ; are dwords, so write control 0x01 and status 0 (read-only) and replay
+    ; bytes cap+6/cap+7 exactly as just read: they are outside AF (12-17).
+    and eax, 0xFFFF0000
+    or eax, 1
+    mov edx, eax
+    mov edi, [rel nica_bdf]
+    lea esi, [r13+4]
+    call pci_bdf_write
+    mov edi, 100000
+    call tsc_delay_us
+    jmp .poll_begin
 .sbr:
-    mov dword [rel nica_reset_record+60], 4
+    NICA_PHASE 4
     mov edi, [rel nica_bdf]
     call nica_sbr_bridge
     test eax, eax
@@ -2225,17 +2660,24 @@ nica_reset:
     mov esi, 0x3c
     call pci_bdf_read
     mov [rel nica_reset_record+44], eax
-    mov dword [rel nica_reset_record+60], 6
+    NICA_PHASE 6
     test r12d, r12d
     jnz .no
-    mov dword [rel nica_reset_record+60], 7
+    NICA_PHASE 7
     and eax, ~0x04000000
     mov edx, [rel nica_bridge_control]
     and edx, ~0x04000000
     cmp eax, edx
     jne .no
 .poll_begin:
-    mov dword [rel nica_reset_record+60], 8
+    cmp byte [rel nica_sbr_outbound], 1
+    jne .single_poll
+    call nica_sbr_release_defaults     ; one shared <=1s deadline for every function
+    test eax, eax
+    jz .no
+    jmp .restore
+.single_poll:
+    NICA_PHASE 8
     mov ebx, 1000
 .id:
     mov edi, [rel nica_bdf]
@@ -2249,6 +2691,23 @@ nica_reset:
     jnz .id
     jmp .no
 .restore:
+    cmp dword [rel nica_method], NICA_AF_FLR
+    jne .command_returned
+    ; Capability, self-cleared control and no pending transactions must all
+    ; return after the full quiet interval, before any config restoration.
+    mov edi, [rel nica_bdf]
+    lea rsi, [rel nica_nics+64]
+    call nica_af_cap
+    cmp eax, r13d
+    jne .no
+    mov edi, [rel nica_bdf]
+    lea esi, [r13+4]
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 0xFFFF                   ; AF control self-cleared, no TP; cap+6/7 not AF
+    jnz .no
+.command_returned:
     mov edi, [rel nica_bdf]
     mov esi, 4
     call pci_bdf_read
@@ -2258,17 +2717,20 @@ nica_reset:
     call nica_retention_finish          ; R2b: reads only, after the COMMAND read
     add rsp, 8
     pop rax
-    mov dword [rel nica_reset_record+60], 9
+    NICA_PHASE 9
     cmp eax, -1
     je .no
     test eax, 7                         ; reset must not have re-enabled DMA/decode
     jnz .no
     cmp dword [rel nica_method], 2
+    je .reset_marker
+    cmp dword [rel nica_method], NICA_AF_FLR
     jne .restore_begin
+.reset_marker:
     test eax, 0x400                     ; unchanged reset-marker security check
     jnz .no
 .restore_begin:
-    mov dword [rel nica_reset_record+60], 10
+    NICA_PHASE 10
     mov ebx, 0x0C
 .next:
     lea rax, [rel nica_nics+64]
@@ -2283,12 +2745,15 @@ nica_reset:
     mov esi, 0x3C
     movzx edx, byte [rel nica_nics+64+0x3C]
     call pci_bdf_write
+    cmp dword [rel nica_method], NICA_AF_FLR
+    je .verify_restore
     lea rax, [rel nica_nics+64]
     movzx edx, word [rax+r13+8]
     and edx, 0x7FFF
     mov edi, [rel nica_bdf]
     lea esi, [r13+8]
     call pci_bdf_write
+.verify_restore:
     call nica_verify_bars
     test eax, eax
     jz .no
@@ -2302,6 +2767,8 @@ nica_reset:
     call pci_bdf_read
     cmp al, [rel nica_nics+64+0x3C]
     jne .no
+    cmp dword [rel nica_method], NICA_AF_FLR
+    je .restore_complete
     mov edi, [rel nica_bdf]
     lea esi, [r13+8]
     call pci_bdf_read
@@ -2311,6 +2778,7 @@ nica_reset:
     and edx, 0x7FFF
     cmp eax, edx
     jne .no
+.restore_complete:
     call nica_interrupts_off
     test eax, eax
     jz .no
@@ -2319,7 +2787,7 @@ nica_reset:
     jz .no
     mov byte [rel nica_reset_ok], 1
     mov dword [rel nica_reset_record+12], 1
-    mov dword [rel nica_reset_record+60], 0
+    NICA_PHASE 0
     mov eax, 1
     jmp .out
 .no: xor eax, eax
@@ -2466,9 +2934,17 @@ nica_size_bars:
     and r12, -0x200000
     test edx, edx
     jnz .resource
+    ; No upstream bridge: the firmware's PCI root aperture proves the whole BAR
+    ; (PCI holes may have no UEFI memory-map row).
+    mov rdi, r14
+    mov rsi, r13
+    mov edx, [rel nica_bdf]
+    call boot_pci_root_contains
+    test eax, eax
+    jnz .resource
 .covered:
-    ; RCiEP: no bridge window proves routing, so never a gap. Each chunk also
-    ; needs the unchanged legacy covering reserved/MMIO row.
+    ; Firmware that reports no usable aperture keeps the legacy proof: each
+    ; chunk needs a covering reserved/MMIO row, never a gap.
     mov rdi, r12
     call pci_mmio_resource_page
     test eax, eax
@@ -2988,6 +3464,758 @@ nic_assignment_receipt:
 .out: pop r12
     ret
 
+; Only the release of a LIVE first-attach RTL8125 may qualify its own chip
+; reset. Unknown method3 devices retain the original poison behaviour. No
+; inbound reset claim or restart grant is manufactured by this outbound path.
+nica_outbound_rtl8125_reset:
+    push rbx
+    sub rsp, 16
+    xor ebx, ebx
+    cmp byte [rel nic_assignment_state], NICA_RELEASING
+    jne .out
+    cmp byte [rel nica_admission_kind], 3
+    jne .out
+    cmp byte [rel nica_unproven_latch], 1
+    jne .out
+    cmp dword [rel nica_nics+64], 0x812510ec
+    jne .out
+    mov edi, [rel nica_bdf]
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, 0x812510ec
+    jne .out
+    mov edi, [rel nica_bdf]
+    mov esi, 8
+    call pci_bdf_read
+    cmp eax, [rel nica_nics+72]
+    jne .out
+    shr eax, 8
+    cmp eax, 0x020000
+    jne .out
+    call nica_verify_bars
+    test eax, eax
+    jz .out
+    cmp dword [rel nica_bar_size+8], 0x10000 ; exact admitted BAR2 extent
+    jne .out
+    mov rax, [rel nica_bar_host+16]
+    test rax, rax
+    jz .out
+    test rax, 0xffff
+    jnz .out
+    mov [rsp], rax
+    mov qword [rsp+8], 0x10000
+    call nica_disable
+    test eax, eax
+    jz .quiet
+    call nica_interrupts_off
+    test eax, eax
+    jz .quiet
+    mov edi, [rel nica_bdf]
+    mov esi, 4
+    mov edx, 0x402                    ; memory decode only, no BME or W1C status
+    call pci_bdf_write
+    mov edi, [rel nica_bdf]
+    mov esi, 4
+    call pci_bdf_read
+    cmp eax, -1
+    je .quiet
+    and eax, 0x407
+    cmp eax, 0x402
+    jne .quiet
+    mov rdi, rsp
+    call rtl8125_assignment_reset
+    mov ebx, eax
+.quiet:
+    call nica_disable                ; attempted reset never leaves decode/BME on
+    test eax, eax
+    jz .failed
+    call nica_interrupts_off
+    test eax, eax
+    jz .failed
+    test ebx, ebx
+    jz .out
+    call nica_verify_bars
+    test eax, eax
+    jz .failed
+    mov edi, [rel nica_bdf]
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, 0x812510ec
+    jne .failed
+    mov byte [rel nica_reset_ok], 1
+    mov dword [rel nica_reset_record+12], 1
+    NICA_PHASE 14 ; qualified outbound chip reset
+    jmp .out
+.failed:
+    xor ebx, ebx
+.out:
+    mov eax, ebx
+    add rsp, 16
+    pop rbx
+    ret
+
+; LIVE method-3 RTL8168 has no function-level reset. Only a freshly proven
+; unclaimed reset bus permits SBR while its original IOMMU is held.
+; No PM D3hot fallback when No_Soft_Reset says it cannot reset this function.
+nica_outbound_sbr_reset:
+    sub rsp, 8
+    cmp byte [rel nic_assignment_state], NICA_RELEASING
+    jne .no
+    cmp dword [rel nica_method], NICA_NO_RESET
+    jne .no
+    cmp byte [rel nica_admission_kind], 3
+    jne .no
+    cmp byte [rel nica_unproven_latch], 1
+    jne .no
+    cmp dword [rel nica_nics+64], 0x816810ec
+    jne .no
+    call nica_unproven_identity
+    test eax, eax
+    jz .no
+    call nica_verify_bars
+    test eax, eax
+    jz .no
+    mov edi, [rel nica_bdf]
+    mov esi, 1                       ; conventional PM capability, if any
+    call pci_find_cap
+    test eax, eax
+    jz .scope
+    cmp eax, 0x40
+    jb .no
+    cmp eax, 0xf8
+    ja .no
+    test al, 3
+    jnz .no
+    lea esi, [rax+4]
+    mov edi, [rel nica_bdf]
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 8                      ; PMCSR No_Soft_Reset
+    jz .no
+.scope:
+    mov byte [rel nica_sbr_outbound], 1
+    mov edi, [rel nica_bdf]
+    call nica_sbr_bus_scope           ; complete immediate bus, including unclaimed siblings
+    test eax, eax
+    jz .no
+    mov dword [rel nica_method], 2
+    call nica_reset                  ; existing 3ms assert, 120ms settle, <=1s poll
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    ret
+
+; Outbound RTL8168 bus reset. The selected NIC has this START's singleton
+; domain; management siblings must be unclaimed. The singleton and group
+; owners are mutually exclusive, checked from their original private state.
+; Other device families are not reset by this RTL8168-specific fallback.
+; No direct-root restriction: find the unique immediate bridge on ANY bus.
+; Its secondary=subordinate excludes child buses from the reset scope.
+nica_sbr_bus_scope:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    cmp byte [rel nic_assignment_state], NICA_RELEASING
+    jne .no
+    call nica_cpu_off
+    test eax, eax
+    jz .no
+    call nica_domain_ok
+    test eax, eax
+    jz .no
+    cmp byte [rel pcia_state], 0        ; no separate singleton HDA/FLR owner
+    jne .no
+    call pcia_grp_any_held             ; private reservation includes poisoned groups
+    test eax, eax
+    jnz .no
+    mov edi, [rel nica_bdf]
+    call pcia_group_gate
+    test eax, eax
+    jz .claims
+    cmp eax, 8                        ; disclosed shared-DMA group, NOT protected/unknown
+    jne .no
+.claims:
+    lea rdi, [rel nica_sbr_claims]
+    call pci_claim_snapshot
+    test edx, edx                     ; dropped/invalid claims cannot prove absence
+    jnz .no
+    cmp eax, 32
+    ja .no
+    mov [rel nica_sbr_claim_count], eax
+    mov r15d, [rel nica_bdf]
+    shr r15d, 8
+    test r15d, r15d
+    jz .no
+    xor ebx, ebx
+    xor r14d, r14d
+.bridge:
+    mov edi, ebx
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, -1
+    je .next_bridge
+    test ax, ax
+    jz .no
+    cmp ax, -1
+    je .no
+    mov [rsp], eax
+    mov edi, ebx
+    mov esi, 8
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    shr eax, 16
+    cmp eax, 0x0604
+    jne .next_bridge
+    mov edi, ebx
+    mov esi, 0x18
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    mov ecx, eax
+    shr ecx, 8
+    and ecx, 0xff
+    cmp ecx, r15d
+    jne .next_bridge                  ; an ancestor's wider window is not immediate
+    mov edx, eax
+    shr edx, 16
+    and edx, 0xff
+    cmp edx, r15d
+    jne .no                           ; downstream child bus would also be reset
+    mov edx, ebx
+    shr edx, 8
+    cmp al, dl                        ; primary agrees with bridge's own bus
+    jne .no
+    cmp edx, r15d
+    jae .no
+    inc r14d
+    cmp r14d, 1
+    jne .no                           ; duplicate bridge windows
+    mov r13d, ebx
+    mov [rel nica_bridge_buses], eax
+    mov eax, [rsp]
+    mov [rel nica_sbr_bridge_id], eax
+    mov edi, ebx
+    mov esi, 0x0c
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    shr eax, 16
+    and eax, 0x7f
+    cmp eax, 1
+    jne .no
+    mov edi, ebx
+    mov esi, 0x3c
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 0x400000
+    jnz .no
+    mov [rel nica_bridge_control], eax
+.next_bridge:
+    inc ebx
+    cmp ebx, 65536
+    jb .bridge
+    cmp r14d, 1
+    jne .no
+    mov [rel nica_bridge], r13d
+    xor ebx, ebx
+    xor r14d, r14d
+    lea r12, [rel nica_sbr_members]
+.function:
+    mov ebp, r15d
+    shl ebp, 8
+    or ebp, ebx
+    mov edi, ebp
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, -1
+    je .absent
+    test ax, ax
+    jz .no
+    cmp ax, -1
+    je .no
+    cmp ebp, [rel nica_bdf]
+    jne .sibling
+    cmp eax, [rel nica_nics+64]
+    jne .no
+    jmp .identity
+.sibling:
+    ; RTL8168 DASH siblings have no HDA, storage or other untracked native
+    ; owner. Other endpoints need their own reset/ownership implementation.
+    mov edx, eax
+    and edx, 0xffff
+    cmp edx, 0x10ec
+    jne .no
+    mov edx, eax
+    shr edx, 16
+    cmp edx, 0x816a
+    jb .no
+    cmp edx, 0x816d
+    ja .no
+.identity:
+    mov [r12], ebp
+    mov [r12+4], eax
+    ; Any BOUND, FAILED or unknown claim for a bus member prohibits reset.
+    lea rsi, [rel nica_sbr_claims]
+    mov ecx, [rel nica_sbr_claim_count]
+.claim:
+    test ecx, ecx
+    jz .header
+    cmp [rsi], ebp
+    je .no
+    add rsi, 16
+    dec ecx
+    jmp .claim
+.header:
+    mov edi, ebp
+    mov esi, 0x0c
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 0x7f0000                ; endpoints only, never another bridge
+    jnz .no
+    mov [r12+8], eax
+    mov edi, ebp
+    mov esi, 8
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    mov [r12+12], eax
+    xor r13d, r13d
+.bars:
+    mov edi, ebp
+    lea esi, [r13*4+0x10]
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    mov [r12+r13*4+16], eax
+    inc r13d
+    cmp r13d, 6
+    jb .bars
+    add r12, 40
+    inc r14d
+    jmp .next_function
+.absent:
+    cmp ebp, [rel nica_bdf]
+    je .no
+.next_function:
+    inc ebx
+    cmp ebx, 256
+    jb .function
+    mov [rel nica_sbr_count], r14d
+    test r14d, r14d
+    jz .no
+    ; Quiesce every unclaimed sibling before asserting bus-wide reset.
+    lea r12, [rel nica_sbr_members]
+    xor ebx, ebx
+.quiet:
+    mov edi, [r12]
+    call nica_sbr_member_quiet
+    test eax, eax
+    jz .no
+    add r12, 40
+    inc ebx
+    cmp ebx, r14d
+    jb .quiet
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; EDI=member BDF. No enabled decode, DMA or message interrupt survives.
+; Writes no W1C status. This is an unclaimed RTL8168/DASH function only.
+; EDI=endpoint. Validate the entire conventional cap chain independently of
+; pci_find_cap, whose absent result also covers malformed/cyclic lists.
+; Reject duplicate interrupt/timer capabilities and unknown header reads.
+nica_sbr_caps_valid:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov ebx, edi
+    mov esi, 4
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 1<<20
+    jz .yes
+    mov edi, ebx
+    mov esi, 0x34
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    movzx ebp, al
+    test ebp, ebp
+    jz .no
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+.next:
+    cmp ebp, 0x40
+    jb .no
+    cmp ebp, 0xfc
+    ja .no
+    test ebp, 3
+    jnz .no
+    inc r14d
+    cmp r14d, 48
+    ja .no
+    mov ecx, ebp
+    shr ecx, 2
+    bts r13, rcx
+    jc .no
+    mov edi, ebx
+    mov esi, ebp
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test al, al
+    jz .no
+    cmp al, 0xff
+    je .no
+    xor edx, edx
+    cmp al, 5
+    jne .not_msi
+    mov edx, 1
+.not_msi:
+    cmp al, 0x11
+    jne .not_msix
+    mov edx, 2
+    cmp ebp, 0xf4
+    ja .no
+.not_msix:
+    cmp al, 0x10
+    jne .flags
+    mov edx, 4
+    cmp ebp, 0xf4
+    ja .no
+.flags:
+    test r15d, edx
+    jnz .no
+    or r15d, edx
+    movzx ebp, ah
+    test ebp, ebp
+    jnz .next
+.yes:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+nica_sbr_member_quiet:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov ebx, edi
+    call nica_sbr_caps_valid           ; a malformed list is not absence
+    test eax, eax
+    jz .no
+    mov edi, ebx
+    mov esi, 4
+    mov edx, 0x400
+    call pci_bdf_write
+    mov edi, ebx
+    mov esi, 4
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    and eax, 0x407
+    cmp eax, 0x400
+    jne .no
+    mov edi, ebx
+    mov esi, 5
+    call pci_find_cap
+    test eax, eax
+    jz .msix
+    cmp eax, 0x40
+    jb .no
+    cmp eax, 0xfc
+    ja .no
+    test al, 3
+    jnz .no
+    mov r12d, eax
+    mov edi, ebx
+    mov esi, eax
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    and eax, ~(1<<16)
+    mov edx, eax
+    mov edi, ebx
+    mov esi, r12d
+    call pci_bdf_write
+    mov edi, ebx
+    mov esi, r12d
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 1<<16
+    jnz .no
+.msix:
+    mov edi, ebx
+    mov esi, 0x11
+    call pci_find_cap
+    test eax, eax
+    jz .tp_begin
+    cmp eax, 0x40
+    jb .no
+    cmp eax, 0xfc
+    ja .no
+    test al, 3
+    jnz .no
+    mov r12d, eax
+    mov edi, ebx
+    mov esi, eax
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    and eax, 0x7fffffff
+    or eax, 1<<30
+    mov edx, eax
+    mov edi, ebx
+    mov esi, r12d
+    call pci_bdf_write
+    mov edi, ebx
+    mov esi, r12d
+    call pci_bdf_read
+    and eax, 0xc0000000
+    cmp eax, 0x40000000
+    jne .no
+.tp_begin:
+    mov edi, ebx
+    mov esi, 0x10
+    call pci_find_cap
+    test eax, eax
+    jz .yes
+    cmp eax, 0x40
+    jb .no
+    cmp eax, 0xf4
+    ja .no
+    test al, 3
+    jnz .no
+    lea r12d, [rax+8]
+    mov dword [rsp], 100
+.tp:
+    mov edi, ebx
+    mov esi, r12d
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test eax, 1<<21
+    jz .yes
+    mov edi, 1000
+    call tsc_delay_us
+    dec dword [rsp]
+    jnz .tp
+    jmp .no
+.yes:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; Poll ALL functions with a single 1s deadline, then verify ALL command/BAR
+; defaults before ANY restoration. CRS, absence, or one bad management BAR
+; keeps the original NIC domain quarantined. BAR RO type bits are retained.
+; Unclaimed siblings remain at reset BAR defaults with decode/DMA/IRQ off;
+; only the selected NIC's original configuration is restored below.
+nica_sbr_release_defaults:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    NICA_PHASE 15
+    mov edi, [rel nica_bridge]
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, [rel nica_sbr_bridge_id]
+    jne .no
+    mov edi, [rel nica_bridge]
+    mov esi, 0x18
+    call pci_bdf_read
+    cmp eax, [rel nica_bridge_buses]
+    jne .no
+    mov r15d, 1000
+.retry:
+    xor ebx, ebx
+    lea r12, [rel nica_sbr_members]
+.identity:
+    mov edi, [r12]
+    xor esi, esi
+    call pci_bdf_read
+    cmp eax, [r12+4]
+    jne .wait
+    mov edi, [r12]
+    mov esi, 8
+    call pci_bdf_read
+    cmp eax, [r12+12]
+    jne .no
+    mov edi, [r12]
+    mov esi, 0x0c
+    call pci_bdf_read
+    and eax, 0xffff0000
+    mov edx, [r12+8]
+    and edx, 0xffff0000
+    cmp eax, edx
+    jne .no
+    add r12, 40
+    inc ebx
+    cmp ebx, [rel nica_sbr_count]
+    jb .identity
+    ; Rescan all 256 devfns. Every present function must be one of the
+    ; captured members; no new or unknown function can escape verification.
+    xor ebx, ebx
+    xor r13d, r13d
+    lea r12, [rel nica_sbr_members]
+.presence:
+    mov ebp, [rel nica_bdf]
+    and ebp, 0xff00
+    or ebp, ebx
+    mov edi, ebp
+    xor esi, esi
+    call pci_bdf_read
+    cmp r13d, [rel nica_sbr_count]
+    jae .must_absent
+    cmp ebp, [r12]
+    jne .must_absent
+    cmp eax, [r12+4]
+    jne .no
+    inc r13d
+    add r12, 40
+    jmp .presence_next
+.must_absent:
+    cmp eax, -1
+    jne .no
+.presence_next:
+    inc ebx
+    cmp ebx, 256
+    jb .presence
+    cmp r13d, [rel nica_sbr_count]
+    jne .no
+    xor ebx, ebx
+    lea r12, [rel nica_sbr_members]
+.member:
+    mov edi, [r12]
+    mov esi, 4
+    call pci_bdf_read
+    cmp eax, -1
+    je .no
+    test ax, ax
+    jnz .no
+    xor r13d, r13d
+    xor r14d, r14d
+.bars:
+    mov ebp, [r12+r13*4+16]
+    test r14d, r14d
+    jnz .upper
+    xor r14d, r14d
+    mov eax, ebp
+    and eax, 7
+    cmp eax, 4
+    sete r14b
+    test bpl, 1
+    jnz .io
+    and ebp, 15
+    jmp .read
+.io:
+    and ebp, 3
+    jmp .read
+.upper:
+    xor ebp, ebp
+    xor r14d, r14d
+.read:
+    mov edi, [r12]
+    lea esi, [r13*4+0x10]
+    call pci_bdf_read
+    cmp eax, ebp
+    jne .no
+    inc r13d
+    cmp r13d, 6
+    jb .bars
+    add r12, 40
+    inc ebx
+    cmp ebx, [rel nica_sbr_count]
+    jb .member
+    ; Defaults verified globally; only now disable INTx on every member.
+    xor ebx, ebx
+    lea r12, [rel nica_sbr_members]
+.quiet:
+    mov edi, [r12]
+    cmp edi, [rel nica_bdf]
+    je .quiet_next
+    call nica_sbr_member_quiet
+    test eax, eax
+    jz .no
+.quiet_next:
+    add r12, 40
+    inc ebx
+    cmp ebx, [rel nica_sbr_count]
+    jb .quiet
+    mov eax, 1
+    jmp .out
+.wait:
+    mov edi, 1000
+    call tsc_delay_us
+    dec r15d
+    jnz .retry
+.no:
+    xor ebx, ebx
+    lea r12, [rel nica_sbr_members]
+.failed_quiet:
+    mov edi, [r12]
+    call nica_sbr_member_quiet         ; failed readback never authorizes detach
+    add r12, 40
+    inc ebx
+    cmp ebx, [rel nica_sbr_count]
+    jb .failed_quiet
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 nic_assignment_release:
     push rbx
     mov ebx, edi
@@ -3005,7 +4233,16 @@ nic_assignment_release:
     jz .poison
     mov byte [rel nic_assignment_state], NICA_RELEASING
     mov byte [rel nica_reset_ok], 0
+    cmp dword [rel nica_method], NICA_NO_RESET
+    jne .legacy_reset
+    call nica_outbound_rtl8125_reset    ; original domain and stopped CPU still held
+    test eax, eax
+    jnz .reset_result
+    call nica_outbound_sbr_reset       ; RTL8168 only, fresh whole-bus ownership
+    jmp .reset_result
+.legacy_reset:
     call nica_reset                    ; reset/restore while original DMA domain still holds NIC
+.reset_result:
     test eax, eax
     jz .poison
 .detach:
@@ -3032,6 +4269,15 @@ nic_assignment_release:
     cmp qword [rsp+56], 0
     jne .retire_failed
     add rsp, 64
+    ; Sticky only for a performed and read-back reset (PCIe FLR, SBR or AF
+    ; FLR) plus the complete detach receipt above. Quiesce-only never proves.
+    cmp dword [rel nica_method], NICA_NO_RESET
+    je .released
+    mov [rel nica_release_bdf], ebx
+    mov rax, [rel nica_gen]
+    mov [rel nica_release_gen], rax
+    mov byte [rel nica_release_proven], 1
+.released:
     mov byte [rel nic_assignment_state], NICA_IDLE
     mov byte [rel nica_reset_ok], 0
     xor eax, eax
@@ -6298,17 +7544,33 @@ nica_nics: resb 592
 nica_bdf: resd 1
 nica_cap: resd 1
 nica_method: resd 1
+nica_sbr_outbound: resb 1
+alignb 4
+nica_sbr_claim_count: resd 1
+nica_sbr_count: resd 1
+nica_sbr_bridge_id: resd 1
+nica_sbr_claims: resb 512
+nica_sbr_members: resb 256*40
 nica_bridge: resd 1
 nica_bridge_buses: resd 1
 nica_bridge_control: resd 1
 nica_reset_attempt: resd 1
 alignb 8
 nica_reset_record: resb 64
+nica_pm_record: resd 2                 ; AF D0 step: PMCSR before, after (-1 not read)
+nica_tp_record: resd 3                 ; AF TP refusal: AF dword, e1000e 0xE4, e1000e TDLEN
+nd_phase_mark_last: resd 1             ; last lab phase code (stage<<8 | detail)
+nd_phase_mark_count: resd 1            ; marks recorded
+nd_phase_mark_ring: resd 32            ; the last 32 codes, at count & 31
 nic_assignment_error: resd 1
 nica_addr: resd 1
 nica_command: resw 1
 nic_assignment_state: resb 1
 nica_reset_ok: resb 1
+nica_release_proven: resb 1
+alignb 8
+nica_release_gen: resq 1
+nica_release_bdf: resd 1
 nica_attach_failed: resb 1             ; set only by attach's own poison; within the existing pad
 alignb 8
 nica_bar_size: resd 6

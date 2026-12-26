@@ -3465,7 +3465,7 @@
     "guest_drive_space.py": "cbf259963ca0bdcca859e501c534c26b532e55b0b807424c8b1cfa9a3afa039b",
     "guest_drive_probe.py": "3a9d309118a77fcb20b1be75e8ff993d82018db8aab8474bb8e6a401b61fcce7",
     "guest_drive_layout.py": "e6ff5262e96c978ac566dceebb5e31dfd58f901eba9f4fdf28e41ad6b4a3fa0e",
-    "guest_drive_rename.py": "a570a3993a11bbe9d1c1e0fdbebabb0342484b681f5d06f9f479a5741add11d6",
+    "guest_drive_rename.py": "3696fc36149d668ba1537dab5cbd7d5d3278cec99ea30c18fe700d8298f324d7",
     "guest_drive_format.py": "c3cc42d34a7b97610a692cc570b3825f5f6f7f79eb53123791168f7a1e9b7bb6",
     "guest_drive_format_dispatch.py": "56edd1db0c5588cdf7335d2de211dd8bd461ea59f075c0d81bef21a967e28be3"
   }

@@ -53,6 +53,9 @@ usb_msd_owned_record:
 ; Output: version/size/phase/reserved u32; oldgen/hc u64; root/hcgen u32;
 ; topology16; deviceDescriptor18/pad6; lbaMax u64; blockBytes/reserved u32.
 ; Query has identical validation and 96-byte output, phase0. No IO or consume.
+msd_power_owned_query:
+    mov eax,2                         ; internal terminal read-only observation, never prepare
+    jmp msd_owned_observe
 usb_msd_owned_query:
     xor eax,eax
     jmp msd_owned_observe
@@ -89,10 +92,19 @@ msd_owned_observe:
     jz .fail
     cmp byte [rel msd_bound],1
     jne .fail
+    cmp dword [rsp],2
+    jne .healthy
+    cmp byte [rel msd_dead],1
+    jne .healthy
+    cmp dword [rax+dev.health],HEALTH_DEAD
+    jne .fail
+    jmp .registry
+.healthy:
     cmp byte [rel msd_dead],0
     jne .fail
     cmp dword [rax+dev.health],HEALTH_OK
     jne .fail
+.registry:
     xor ebx,ebx
     mov ebp,64                    ; original block registry bounded to 64 members
 .member:
@@ -101,7 +113,13 @@ msd_owned_observe:
     mov rdi,rbx
     mov esi,BLKCAP_READ
     xor edx,edx
+    cmp dword [rsp],2
+    jne .live_member
+    call blk_iter_all_after            ; dead registered owner remains an incarnation
+    jmp .member_return
+.live_member:
     call blk_iter_after
+.member_return:
     test rax,rax
     jz .fail
     mov rbx,rax
@@ -215,8 +233,8 @@ msd_owned_observe:
     cmp eax,512
     jne .fail
     mov [r14+88],eax
-    cmp dword [rsp],0
-    je .observed
+    cmp dword [rsp],1
+    jne .observed
     lea rdi,[rel msd_owned_snapshot]
     mov rsi,r14
     mov ecx,12
@@ -398,6 +416,15 @@ msd_owned_reprobe_active:
     call msd_walk_config
     test eax,eax
     jz .dead
+    ; Do not rebind BOT alone after its owned root cycle. Fresh descriptors
+    ; and the original cycle/identity are validated above; no SET_CONFIGURATION
+    ; or BOT class effect has occurred. Permit HID to configure its siblings
+    ; normally, while the spent snapshot still fences storage and other classes.
+    cmp byte [rel msd_composite],0
+    je .pure_bot
+    mov byte [rel msd_composite],2   ; exact retired port: HID-only handoff
+    jmp .dead
+.pure_bot:
     call msd_set_configuration
     test rax,rax
     js .dead

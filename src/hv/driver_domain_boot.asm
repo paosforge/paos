@@ -1,7 +1,7 @@
 ;; MODULE hv/driver_domain_boot
 ;; LAYER 5
 ;; EXPORTS nd_boot_start, nd_boot_record_tick
-;; IMPORTS hv/driver_domain, hv/nd_isolation, hv/nic_selection, hv/a1_nic_selection, hv/vm_profile, hv/amdvi, hv/vtd, bus/pci, bus/pci_bdf, bus/pci_claim, core/csprng, hv/a1_service_selection
+;; IMPORTS boot/paging, hv/driver_domain, hv/nd_isolation, hv/nic_selection, hv/a1_nic_selection, hv/vm_profile, hv/amdvi, hv/vtd, bus/pci, bus/pci_bdf, bus/pci_claim, core/csprng, hv/a1_service_selection, hv/nic_assignment
 ;; CAPS extension
 ;; OWNER saga:hv
 ;; CONTEXT: bsp_only
@@ -14,7 +14,7 @@
 %endif
 ; Normal verified Manager boots start the full built-in domain once. Hardware
 ; discovery uses the existing PCI iterator and tries up to eight unclaimed
-; exact-class functions in BDF order. No candidate or overflow is a failure,
+; exact-class functions in BDF order, linked ports first (nd_link_order). No candidate or overflow is a failure,
 ; never evidence that passthrough is absent. The selector and nd_begin retain
 ; their exact reset/isolation/ownership checks; discovery grants no DMA rights.
 %include "core/abi/pci_claim.inc"
@@ -88,7 +88,8 @@ nd_boot_start:
     je .bad
     cmp dword [rel nd_boot_count],8
     ja .bad
-    xor ebx,ebx                     ; sorted candidate ordinal
+    call nd_link_order              ; two or more ports: a linked one goes first
+    xor ebx,ebx                     ; ordered candidate ordinal
     mov dword [rel nd_boot_first_error],0
 .candidate:
     lea rax,[rel nd_boot_candidates]
@@ -225,6 +226,14 @@ nd_boot_start:
 .bad:
     xor eax,eax
 .out:
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,[rel nd_boot_error]       ; lab mark 0x0480|error: 0x0480 queued
+    and edi,0x7F
+    or edi,0x0480
+    call nd_phase_mark
+    pop rdi
+%endif
     pop r13
     pop r12
     pop rbx
@@ -310,6 +319,13 @@ nd_boot_pci_cb:
     or edi,esi
     or edi,edx
     mov ebx,edi
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    cmp dword [rel a1_normal_sole],1
+    jne .normal_candidate
+    cmp ebx,[rel a1_service_guest]
+    jne .out                         ; only the exact cold-reserved sole NIC
+.normal_candidate:
+%endif
 %ifdef PAOS_A1_SIGNED_ROUTE
     cmp ebx,[rel a1_service_guest]
     jne .out                         ; no first-spare guess or control fallback
@@ -325,10 +341,24 @@ nd_boot_pci_cb:
     test ecx,ecx
     jz .unclaimed
     cmp ebx,[rdx]
-    je .out
+    je .claimed
     add rdx,16
     dec ecx
     jmp .claim
+.claimed:
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    ; rc-root 12-17 18:32: the sole PCH GbE was kept native because its only
+    ; reset is an unproven AF FLR. Name that on the claimed BDF.
+    cmp dword [rel a1_sole_af_flr_kept],1
+    jne .out
+    cmp ebx,[rel a1_sole_af_flr_bdf]
+    jne .out
+    mov dword [rel nd_boot_select_error],15 ; NICS_E_SOLE_AF_FLR_UNPROVEN
+    cmp dword [rel a1_sole_af_tp_kept],1
+    jne .out
+    mov dword [rel nd_boot_select_error],16 ; NICS_E_SOLE_AF_TP_SET
+%endif
+    jmp .out
 .unclaimed:
     ; Bounded sorted insertion, independent of iterator order. A duplicate
     ; BDF is an incomplete census, as is overflow; neither can be truncated
@@ -361,6 +391,345 @@ nd_boot_pci_cb:
 .overflow:
     mov dword [rel nd_boot_count],9
 .out:
+    pop rbx
+    ret
+
+; Peter 12-04: choose by link, not PCI order. With two or more candidates, read
+; the link bit of each recognised Intel I226 port and try linked ports first.
+; Otherwise the order stays: one candidate, no linked port, or every port linked.
+; Reads only: config space and one 32-bit STATUS load per sample. ICR (0xC0) is
+; never read, no device or PCI register is written, and nothing is assigned here.
+; A port that fails any check is "unknown" and is never touched or excluded.
+; If a readable port has no link and none is linked yet, re-read for at most
+; ND_LINK_WAIT_MS. R13, the search clock's start, moves by exactly that wait, so
+; the discovery gates keep their whole ND_CALL_MS.
+ND_LINK_WAIT_MS equ 5000
+ND_LINK_POLL_MS equ 50
+ND_LINK_STATUS equ 8                ; igc STATUS; bit 1 = link up
+ND_LINK_UP equ 1
+ND_LINK_DOWN equ 2
+ND_LINK_ONES equ 3                  ; all ones: the device did not answer
+ND_LINK_E_ID equ 16                 ; the rest are never read
+ND_LINK_E_DECODE equ 17
+ND_LINK_E_POWER equ 18
+ND_LINK_E_BAR equ 19
+ND_LINK_E_BRIDGE equ 20
+ND_LINK_E_MAP equ 21
+nd_link_order:
+    push rbx
+    push r14
+    push r15
+    cmp dword [rel nd_boot_count],2
+    jb .out
+    mov byte [rel nd_link_census],0
+    xor ebx,ebx
+.admit:
+    lea rax,[rel nd_boot_candidates]
+    mov edi,[rax+rbx*4]
+    call nd_link_admit
+    lea rcx,[rel nd_link_state]
+    mov [rcx+rbx],al
+    lea rcx,[rel nd_link_addr]
+    mov [rcx+rbx*8],rdx
+    inc ebx
+    cmp ebx,[rel nd_boot_count]
+    jb .admit
+    mov [rel nd_link_n],ebx
+    call nd_link_sample
+    cmp eax,ND_LINK_DOWN
+    jne .sampled                    ; a link already, or nothing readable
+    call boot_ms_now
+    test rax,rax
+    jz .out                         ; no clock, no wait
+    cmp rax,ND_BOOT_MS-ND_CALL_MS-ND_LINK_WAIT_MS
+    jae .out
+    mov r14,rax                     ; wait start
+    mov r15,rax                     ; last sample
+.wait:
+    pause
+    call boot_ms_now
+    cmp rax,r15
+    jb .out                         ; a regressed clock earns no shift
+    mov rcx,rax
+    sub rcx,r15
+    cmp rcx,ND_LINK_POLL_MS
+    jb .wait
+    mov r15,rax
+    call nd_link_sample
+    cmp eax,ND_LINK_UP
+    je .waited
+    mov rax,r15
+    sub rax,r14
+    cmp rax,ND_LINK_WAIT_MS
+    jb .wait
+.waited:
+    mov rax,r15
+    sub rax,r14
+    mov [rel nd_link_waited],eax
+    add r13,rax
+.sampled:
+    ; Stable partition: linked ports keep BDF order, then all others keep it.
+    xor ecx,ecx
+    xor edx,edx
+    lea r8,[rel nd_boot_candidates]
+    lea r9,[rel nd_link_state]
+    lea r10,[rel nd_link_sorted]
+.linked:
+    cmp byte [r9+rcx],ND_LINK_UP
+    jne .linked_next
+    mov eax,[r8+rcx*4]
+    mov [r10+rdx*4],eax
+    inc edx
+.linked_next:
+    inc ecx
+    cmp ecx,[rel nd_boot_count]
+    jb .linked
+    xor ecx,ecx
+.others:
+    cmp byte [r9+rcx],ND_LINK_UP
+    je .others_next
+    mov eax,[r8+rcx*4]
+    mov [r10+rdx*4],eax
+    inc edx
+.others_next:
+    inc ecx
+    cmp ecx,[rel nd_boot_count]
+    jb .others
+    xor ecx,ecx
+.store:
+    mov eax,[r10+rcx*4]
+    mov [r8+rcx*4],eax
+    inc ecx
+    cmp ecx,[rel nd_boot_count]
+    jb .store
+.out:
+    pop r15
+    pop r14
+    pop rbx
+    ret
+
+; One STATUS load per admitted port. EAX=ND_LINK_UP if any port is linked, else
+; ND_LINK_DOWN if any answered without a link, else 0. Leaf.
+nd_link_sample:
+    xor ecx,ecx
+    xor eax,eax
+    lea r8,[rel nd_link_addr]
+    lea r9,[rel nd_link_status]
+    lea r10,[rel nd_link_state]
+.port:
+    mov rdx,[r8+rcx*8]
+    test rdx,rdx
+    jz .next
+    mov edx,[rdx+ND_LINK_STATUS]
+    mov [r9+rcx*4],edx
+    mov r11d,ND_LINK_ONES
+    cmp edx,-1
+    je .state
+    mov r11d,ND_LINK_UP
+    test edx,2
+    jnz .up
+    mov r11d,ND_LINK_DOWN
+    cmp eax,ND_LINK_UP
+    je .state
+    mov eax,ND_LINK_DOWN
+    jmp .state
+.up:
+    mov eax,ND_LINK_UP
+.state:
+    mov [r10+rcx],r11b
+.next:
+    inc ecx
+    cmp ecx,[rel nd_link_n]
+    jb .port
+    ret
+
+; EDI=unclaimed candidate BDF -> EAX=0 with RDX=register base, or EAX=reason
+; with RDX=0. Config reads and page-table checks only; no device load.
+nd_link_admit:
+    push rbx
+    push r12
+    sub rsp,8
+    mov ebx,edi
+    xor esi,esi
+    call pci_bdf_read
+    cmp eax,0x125C8086              ; I226-V
+    je .known
+    cmp eax,0x125B8086              ; I226-LM
+    je .known
+    mov eax,ND_LINK_E_ID
+    jmp .refused
+.known:
+    mov edi,ebx
+    mov esi,4
+    call pci_bdf_read
+    test al,2                       ; Command.Memory
+    mov eax,ND_LINK_E_DECODE
+    jz .refused
+    mov edi,ebx
+    mov esi,1                       ; power management capability
+    call pci_find_cap
+    test eax,eax
+    jz .power
+    lea esi,[rax+4]
+    mov edi,ebx
+    call pci_bdf_read
+    test al,3                       ; D0 only
+    jz .bar
+.power:
+    mov eax,ND_LINK_E_POWER
+    jmp .refused
+.bar:
+    mov edi,ebx
+    mov esi,0x10
+    call pci_bdf_read
+    test al,1
+    jnz .bar_bad
+    mov r12d,eax
+    and r12d,-16
+    and eax,6
+    jz .base
+    cmp eax,4
+    jne .bar_bad
+    mov edi,ebx
+    mov esi,0x14
+    call pci_bdf_read
+    shl rax,32
+    or r12,rax
+.base:
+    test r12,r12
+    jz .bar_bad
+    test r12d,0xFFF
+    jz .chain
+.bar_bad:
+    mov eax,ND_LINK_E_BAR
+    jmp .refused
+.chain:
+    mov edi,ebx
+    call nd_link_bridges
+    test eax,eax
+    mov eax,ND_LINK_E_BRIDGE
+    jz .refused
+    mov rax,r12
+    shr rax,34
+    jnz .map_bad                    ; the base map covers 16 GiB
+    mov rdi,r12
+    and rdi,-0x200000
+    call pci_mmio_nonram_chunk
+    test eax,eax
+    jz .map_bad
+    call nd_link_leaf
+    jz .map_bad
+    and eax,0x18
+    cmp eax,0x18
+    je .ready
+    mov rdi,r12
+    call mmio_mark_uc               ; our own page-table cache bits, never the device
+    test eax,eax
+    jz .map_bad
+    call nd_link_leaf
+    jz .map_bad
+    and eax,0x18
+    cmp eax,0x18
+    jne .map_bad
+.ready:
+    mov rdx,r12
+    xor eax,eax
+    jmp .out
+.map_bad:
+    mov eax,ND_LINK_E_MAP
+.refused:
+    xor edx,edx
+.out:
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; R12=address -> ZF=0 and RAX=its present 2 MiB identity leaf (PAT clear), or ZF=1.
+nd_link_leaf:
+    mov rdi,r12
+    and rdi,-0x200000
+    sub rsp,8
+    call paging_pd_entry_ptr
+    add rsp,8
+    test rax,rax
+    jz .none
+    mov rax,[rax]
+    mov ecx,eax
+    and ecx,0x1081
+    cmp ecx,0x81
+    jne .none
+    mov rcx,0x000FFFFFFFE00000
+    and rcx,rax
+    mov rdx,r12
+    and rdx,-0x200000
+    cmp rcx,rdx
+    jne .none
+    test rax,rax                    ; present, so never zero
+    ret
+.none:
+    xor eax,eax
+    ret
+
+; EDI=BDF -> EAX=1 only when one unambiguous parent chain reaches bus 0 and every
+; bridge on it forwards memory. One bridge census per boot serves all ports.
+nd_link_bridges:
+    push rbx
+    push r12
+    push r14
+    mov ebx,edi
+    shr ebx,8
+    cmp byte [rel nd_link_census],0
+    jne .census
+    mov byte [rel nd_link_census],1
+    mov dword [rel nd_acs_bridge_n],0
+    mov byte [rel nd_acs_overflow],0
+    lea rdi,[rel nd_acs_bridge_cb]
+    call pci_scan_with_filter
+.census:
+    cmp byte [rel nd_acs_overflow],0
+    jne .bad
+    xor r12d,r12d
+.up:
+    test ebx,ebx
+    jz .good
+    cmp r12d,ND_ACS_DEPTH
+    jae .bad
+    inc r12d
+    lea r8,[rel nd_acs_bridges]
+    mov r14d,-1
+    xor ecx,ecx
+.find:
+    cmp ecx,[rel nd_acs_bridge_n]
+    jae .found
+    movzx eax,byte [r8+rcx*8+2]     ; secondary bus
+    cmp eax,ebx
+    jne .find_next
+    cmp r14d,-1
+    jne .bad                        ; two parents claim this bus
+    movzx r14d,word [r8+rcx*8]
+.find_next:
+    inc ecx
+    jmp .find
+.found:
+    cmp r14d,-1
+    je .bad
+    mov edi,r14d
+    mov esi,4
+    call pci_bdf_read
+    test al,2
+    jz .bad
+    mov ebx,r14d
+    shr ebx,8                       ; the bridge's own bus
+    jmp .up
+.good:
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r14
+    pop r12
     pop rbx
     ret
 
@@ -555,11 +924,19 @@ nd_acs_bridge_cb:
 ; Evidence, never health or policy. A completed scan with no chip writes nothing.
 ; This is a standing condition and PFRI has one slot: it takes only an empty slot
 ; or a differing kind 9, so a real failure from the last boot stays readable.
+; Lab builds require the network and normally leave no record here. A machine
+; that had a port choice is the exception: without a network, this record is the
+; only way its link readings reach Windows.
 nd_boot_record_tick:
-    cmp byte [rel net_required],0
-    jne .out
     cmp byte [rel nd_boot_recorded],0
     jne .out
+    cmp byte [rel net_required],0
+    je .wanted
+    cmp dword [rel nd_link_n],0
+    je .out
+    cmp byte [rel boot_nic_state],NIC_ST_READY
+    je .out
+.wanted:
     sub rsp,8
     call boot_ms_now
     add rsp,8
@@ -594,6 +971,24 @@ nd_boot_record_tick:
     xor ecx,ecx
     xor r8d,r8d
 .save:
+    ; Upper halves are zero unless ports were compared: the first two ports' raw
+    ; STATUS in BDF order, then waited ms (16), second state (8), first state (8).
+    cmp dword [rel nd_link_n],0
+    je .packed
+    mov eax,[rel nd_link_status]
+    shl rax,32
+    or rdx,rax
+    mov eax,[rel nd_link_status+4]
+    shl rax,32
+    or rcx,rax
+    movzx eax,word [rel nd_link_waited]
+    shl eax,8
+    mov al,[rel nd_link_state+1]
+    shl eax,8
+    mov al,[rel nd_link_state]
+    shl rax,32
+    or r8,rax
+.packed:
     push rsi
     push rdx
     push rcx
@@ -648,6 +1043,13 @@ align 8
 nd_boot_selection: times 592 db 0
 nd_boot_a1_selection: times 608 db 0
 nd_boot_claims: times 512 db 0
+nd_link_addr: times 8 dq 0
+nd_link_status: times 8 dd 0            ; last raw STATUS, BDF order
+nd_link_sorted: times 8 dd 0
+nd_link_state: times 8 db 0             ; BDF order, not the order tried
+nd_link_n: dd 0                         ; 0 unless two or more ports were compared
+nd_link_waited: dd 0
+nd_link_census: db 0
 align 4
 nd_acs_bridge_n: dd 0
 nd_acs_overflow: db 0

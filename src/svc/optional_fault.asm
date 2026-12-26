@@ -35,7 +35,7 @@ opt_register_mutating:
     mov ecx,ARGT_TEXT
     xor r8d,r8d
     mov r9d,1
-    jmp command_register_verb
+    jmp command_register_verb      ; registers 3: PREP, FAULT, RESET
 
 ; Fixed 24 lower-case hex digits followed by NUL. No prefix, whitespace,
 ; extra token, unbounded scan or caller-selected device handle is accepted.

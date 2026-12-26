@@ -86,6 +86,14 @@ nd_learn_line:
     cld
     repe cmpsb
     jne .out
+    ; The guest advertises PAOS_DDOM_READY metadata before BEGIN. It is
+    ; not a census transport record and supplies no readiness authority.
+    ; Keep every BEGIN/DATA/END identity, length, order and hash check below.
+    cmp dword [rdi],0x44414552         ; READ
+    jne .census
+    cmp word [rdi+4],0x2059            ; Y + token boundary
+    je .out
+.census:
     cmp dword [rel nd_state],2
     jne .bad
     call nd_current

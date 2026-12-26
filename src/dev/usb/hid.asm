@@ -1,7 +1,7 @@
 ;; MODULE dev/usb/hid
 ;; LAYER 3
 ;; EXPORTS usb_hid_owned_reject_arm, usb_hid_owned_reject_status, usb_hid_owned_snapshot, usb_hid_owned_prepare, usb_hid_owned_reprobe, usb_hid_census_snapshot, usb_hid_binding_snapshot, hid_touchpad_parse, hid_touchpad_consume, hid_pointer_publish, hid_pointer_retire, usb_hid_keyboard_locks, usb_hid_port_owned, usb_hid_set1_to_usage, usb_hid_enum_selftest, usb_hid_kind_live, usb_hid_input_selftest, usb_hid_init, usb_hid_selftest, usb_hid_logic_selftest, usb_hid_reset, usb_hid_detach, usb_hid_consume_interrupt, usb_hid_active_count, usb_hid_refused_wrong_slot, usb_hid_refused_stale, usb_hid_refused_duplicate, usb_hid_refused_absolute, usb_hid_refused_rollover, usb_hid_refused_malformed, usb_hid_mouse_reports, usb_hid_last_mouse_raw, usb_hid_poll_ticks, usb_hid_observation_snapshot, usb_hid_observation_pop
-;; IMPORTS core/lib/sha256, dev/input/hid_rdesc, dev/usb/xhci, usb/enum, dev/input/ps2, core/time, core/sched, boot/serial
+;; IMPORTS dev/blk/usb_msd, core/lib/sha256, dev/input/hid_rdesc, dev/usb/xhci, usb/enum, dev/input/ps2, core/time, core/sched, boot/serial
 ;; CAPS CAP_IRQ
 ;; OWNER saga:usb_stack
 ; ============================================================================
@@ -37,6 +37,10 @@ USB_HID_POLL_TICKS       equ 10000
 ; covers a KVM's emulated keyboard+mouse gadget plus a physical keyboard and
 ; mouse on the same host controller (Lenovo M720s, 2026-09-07).
 USB_HID_RECONNECT_BACKOFF equ 64       ; one retained root per 64 resident passes
+USB_HID_RECONNECT_ROOTS  equ 16      ; power of two; one per USB_MAX_DEV row
+USB_HID_RECONNECT_TRIES  equ 64      ; quick offers per attachment on a remembered root
+USB_HID_REFUSED_ROWS     equ 16      ; usb/enum USB_MAX_DEV inventory rows
+USB_HID_REFUSED_OFFERS   equ 64      ; failed descriptor reads per attachment
 USB_HID_MAX_STATES       equ 4
 ; RCQ-09 software typematic for boot keyboards (PS/2 repeats in hardware).
 ; Fixed defaults; no settings store. A repeat may only use the lower half of
@@ -149,6 +153,7 @@ usb_hid_resident_tick:
     call usb_hid_poll_all
     call usb_hid_reconnect_tick
     call usb_hid_discovery_tick
+    call usb_hid_refused_tick
     jmp  usb_hid_led_tick
 
 usb_hid_reset:
@@ -4114,6 +4119,25 @@ usb_hid_init:
     test eax, eax
     jz   .next
     mov  r13d, eax
+    ; MSD binds first at boot and keeps this exact HC/address through DEAD and
+    ; owned reprobe. Refuse before the configuration read or any class effect,
+    ; except a bound composite whose other interfaces are HID: MSD has already
+    ; set its configuration, so HID binds its own interfaces without another.
+    mov  byte [rsp + 12], 0
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_msd_port_owned
+    test eax, eax
+    jz   .msd_free
+    cmp  eax, 2                       ; retired BOT, freshly validated HID-only handoff
+    je   .msd_free                    ; no existing configuration: HID sets it normally
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_msd_shared_hid
+    test eax, eax
+    jz   .next
+    mov  byte [rsp + 12], 1
+.msd_free:
     mov  edi, ebx
     call usb_dev_topo_ptr
     test rax, rax
@@ -4130,6 +4154,8 @@ usb_hid_init:
     jne  .next                      ; this rung's bounded SET_CONFIGURATION(1)
     mov  dword [rsp + 4], 9          ; descriptor cursor, not interface-number ordering
     mov  byte [rsp + 8], 0           ; one SET_CONFIGURATION per device
+    movzx eax, byte [rsp + 12]
+    or   [rsp + 8], al               ; MSD's SET_CONFIGURATION of a shared composite counts
 .interface_loop:
     mov  ecx, [rsp + 4]
     cmp  ecx, r14d
@@ -4247,12 +4273,17 @@ usb_hid_bind_device:
 ; child-hub rebinding, or access to another class's live port is introduced.
 usb_hid_reconnect_reset:
     lea  rdi, [rel usb_hid_reconnect_roots]
-    mov  ecx, USB_HID_MAX_STATES * 2
+    mov  ecx, USB_HID_RECONNECT_ROOTS * 2
     xor  eax, eax
     rep  stosq
     mov  dword [rel usb_hid_reconnect_cursor], 0
     mov  dword [rel usb_hid_reconnect_passes], 0
     mov  dword [rel usb_hid_discovery_passes], 0
+    lea  rdi, [rel usb_hid_refused_roots]
+    mov  ecx, USB_HID_REFUSED_ROWS
+    rep  stosb
+    mov  dword [rel usb_hid_refused_cursor], 0
+    mov  dword [rel usb_hid_refused_passes], 0
     ret
 
 ; RDI=old class state, after confirmed Disable Slot and before class release.
@@ -4262,7 +4293,7 @@ usb_hid_reconnect_note:
     mov  r10d, [rdi + usb_hid_state.generation]
     lea  rax, [rel usb_hid_reconnect_roots]
     xor  edx, edx
-    mov  ecx, USB_HID_MAX_STATES
+    mov  ecx, USB_HID_RECONNECT_ROOTS
 .next:
     cmp  byte [rax + 13], 1
     jne  .free
@@ -4285,6 +4316,7 @@ usb_hid_reconnect_note:
     mov  [rax + 8], r10d
     mov  [rax + 12], r9b
     mov  byte [rax + 13], 1
+    mov  byte [rax + 14], 0         ; no offer made to the next device yet
 .out:
     ret
 
@@ -4298,16 +4330,25 @@ usb_hid_reconnect_tick:
     push rbx
     push r12
     push r13
-    mov  eax, [rel usb_hid_reconnect_cursor]
-    mov  edx, eax
+    ; The first four entries each take a turn even when free, which keeps the
+    ; older 256-pass pace for a root. Free entries above them are skipped; the
+    ; scan always ends, at the latest on entry 0.
+    mov  edx, [rel usb_hid_reconnect_cursor]
+.find:
+    mov  eax, edx
+    mov  ecx, edx
     inc  edx
-    and  edx, USB_HID_MAX_STATES - 1
+    and  edx, USB_HID_RECONNECT_ROOTS - 1
     mov  [rel usb_hid_reconnect_cursor], edx
     shl  eax, 4
     lea  rbx, [rel usb_hid_reconnect_roots]
     add  rbx, rax
     cmp  byte [rbx + 13], 1
-    jne  .done
+    je   .found
+    cmp  ecx, USB_HID_MAX_STATES
+    jae  .find
+    jmp  .done
+.found:
     mov  r12, [rbx]
     movzx r13d, byte [rbx + 12]
     mov  rdi, r12
@@ -4330,15 +4371,45 @@ usb_hid_reconnect_tick:
     call [rax + usbhc_ops.port_status]
     test eax, USB_PORT_CONNECT
     jnz  .refresh
+    mov  byte [rbx + 14], 0         ; the next device gets its own tries
     ; A refused/unsupported replacement may have acquired EP0. Retire it on
     ; observed removal too; failed retirement keeps DMA quarantined in backend.
     mov  rdi, r12
     mov  esi, r13d
     call xhci_hid_root_retire
     test eax, eax
-    jnz  .forget
-    jmp  .done
+    jz   .done
+    cmp  eax, 1
+    jne  .forget
+    cmp  edx, 2
+    je   .done                      ; a device arrived first: usable after its next removal
+    jmp  .forget
 .refresh:
+    mov  rdi, r12
+    mov  esi, r13d
+    call xhci_root_foreign_endpoint
+    test eax, eax
+    jnz  .done                      ; another class opened this replacement
+    cmp  byte [rbx + 14], USB_HID_RECONNECT_TRIES
+    jb   .wanted
+    ; Probably no HID device, but a keyboard can also fail for a while (no free
+    ; device slot, slow to answer), so it is still offered once per 64 visits.
+    inc  byte [rbx + 14]
+    cmp  byte [rbx + 14], USB_HID_RECONNECT_TRIES * 2
+    jb   .done
+    mov  byte [rbx + 14], USB_HID_RECONNECT_TRIES - 1
+.wanted:
+    ; A full class table is not the device's fault, so it costs no try.
+    lea  rax, [rel usb_hid_states]
+    mov  ecx, USB_HID_MAX_STATES
+.state:
+    cmp  byte [rax + usb_hid_state.active], 0
+    je   .offer
+    add  rax, usb_hid_state_size
+    loop .state
+    jmp  .done
+.offer:
+    inc  byte [rbx + 14]
     mov  rdi, r12
     mov  esi, r13d
     call usb_dev_refresh_root
@@ -4380,16 +4451,189 @@ usb_hid_discovery_tick:
     sub  rsp, 8
     call usb_dev_probe_next_root
     test eax, eax
-    jnz  .bind
+    jnz  .root
     call usb_dev_probe_next_hub_port
     test eax, eax
     jz   .done
 .bind:
     lea  edi, [eax - 1]
     call usb_hid_bind_device
+    jmp  .done
+.root:
+    dec  eax
+    mov  [rsp], eax
+    mov  edi, eax
+    call usb_hid_bind_device
+    mov  edi, [rsp]
+    call usb_hid_refused_note
 .done:
     add  rsp, 8
 .out:
+    ret
+
+; Roots that discovery itself published and HID then did not bind. Without a
+; record their inventory row blocks the port until reboot, even for a keyboard.
+; One byte per inventory row: 0 none, 1 attached device refused, 2 device gone
+; and its slot retired, above 2 the same plus failed descriptor reads of the
+; next device. Boot-enumerated roots and hub children never enter. Any other
+; class's endpoint on the slot drops the record.
+; EDI=inventory row discovery has just offered to the HID binder.
+usb_hid_refused_note:
+    push rbx
+    push r12
+    push r13
+    mov  ebx, edi
+    cmp  ebx, USB_HID_REFUSED_ROWS
+    jae  .out
+    call usb_dev_hc
+    test rax, rax
+    jz   .out
+    mov  r12, rax
+    mov  edi, ebx
+    call usb_dev_addr
+    mov  r13d, eax
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_hid_port_owned
+    test eax, eax
+    jnz  .out
+    mov  rdi, r12
+    call xhci_hc_generation
+    lea  rdx, [rel usb_hid_refused_generation]
+    mov  [rdx + rbx*4], eax
+    lea  rdx, [rel usb_hid_refused_roots]
+    mov  byte [rdx + rbx], 1
+.out:
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; Port status is read for every recorded root, but at most one root per backoff
+; gets a command or device request. Here a refused device is not asked again
+; while it stays attached; only an observed removal earns another offer. Once a
+; keyboard or mouse binds, the older reconnect record above owns the root.
+usb_hid_refused_tick:
+    inc  dword [rel usb_hid_refused_passes]
+    cmp  dword [rel usb_hid_refused_passes], USB_HID_RECONNECT_BACKOFF
+    jb   .idle
+    mov  dword [rel usb_hid_refused_passes], 0
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  ebx, [rel usb_hid_refused_cursor]
+    mov  r14d, USB_HID_REFUSED_ROWS
+.row:
+    and  ebx, USB_HID_REFUSED_ROWS - 1
+    lea  r15, [rel usb_hid_refused_roots]
+    add  r15, rbx
+    cmp  byte [r15], 0
+    je   .next
+    mov  edi, ebx
+    call usb_dev_hc
+    test rax, rax
+    jz   .forget
+    mov  r12, rax
+    mov  edi, ebx
+    call usb_dev_addr
+    test eax, eax
+    jz   .forget
+    mov  r13d, eax
+    mov  rdi, r12
+    call xhci_hc_generation
+    lea  rdx, [rel usb_hid_refused_generation]
+    cmp  eax, [rdx + rbx*4]
+    jne  .forget
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_hid_port_owned
+    test eax, eax
+    jnz  .forget                    ; HID custody has its own reconnect record
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_hid_owned_block_root
+    test eax, eax
+    jnz  .next
+    mov  rdi, r12
+    mov  esi, r13d
+    call xhci_root_foreign_endpoint
+    test eax, eax
+    jnz  .forget                    ; network, storage or audio took this device
+    mov  rax, [r12 + dev.ops]
+    mov  rdi, r12
+    mov  esi, r13d
+    call [rax + usbhc_ops.port_status]
+    test eax, USB_PORT_CONNECT
+    jnz  .attached
+    ; State 2 too: a failed offer may have acquired EP0 before this removal.
+    mov  rdi, r12
+    mov  esi, r13d
+    call xhci_hid_root_retire
+    test eax, eax
+    jz   .retired
+    cmp  eax, 1
+    jne  .drop
+    cmp  edx, 2
+    je   .worked                    ; a device arrived first: keep the record
+    jmp  .drop                      ; unconfirmed disable stays quarantined
+.retired:
+    cmp  byte [r15], 2
+    je   .next
+    mov  byte [r15], 2
+    jmp  .worked
+.attached:
+    cmp  byte [r15], 2
+    jb   .next
+    lea  rax, [rel usb_hid_states]
+    mov  ecx, USB_HID_MAX_STATES
+.capacity:
+    cmp  byte [rax + usb_hid_state.active], 0
+    je   .offer
+    add  rax, usb_hid_state_size
+    loop .capacity
+    jmp  .next                      ; pending releases retain class capacity
+.offer:
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_dev_refresh_root
+    test eax, eax
+    jnz  .described
+    inc  byte [r15]
+    cmp  byte [r15], 2 + USB_HID_REFUSED_OFFERS
+    jb   .worked
+    mov  byte [r15], 1              ; unreadable: wait for its removal
+    jmp  .worked
+.described:
+    mov  byte [r15], 1              ; offered once per attachment
+    lea  edi, [eax - 1]
+    call usb_hid_bind_device
+    mov  rdi, r12
+    mov  esi, r13d
+    call usb_hid_port_owned
+    test eax, eax
+    jz   .worked
+.drop:
+    mov  byte [r15], 0
+.worked:
+    inc  ebx
+    jmp  .done
+.forget:
+    mov  byte [r15], 0
+.next:
+    inc  ebx
+    dec  r14d
+    jnz  .row
+.done:
+    and  ebx, USB_HID_REFUSED_ROWS - 1
+    mov  [rel usb_hid_refused_cursor], ebx
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+.idle:
     ret
 
 ; C3: native binder provenance wrapper. Other direct test/explicit configure
@@ -6818,10 +7062,14 @@ usb_hid_led_cursor: dd 0
 usb_hid_led_locks: db 0
 usb_hid_led_locks_valid: db 0
 align 8
-usb_hid_reconnect_roots: times (USB_HID_MAX_STATES * 16) db 0
+usb_hid_reconnect_roots: times (USB_HID_RECONNECT_ROOTS * 16) db 0
 usb_hid_reconnect_cursor: dd 0
 usb_hid_reconnect_passes: dd 0
 usb_hid_discovery_passes: dd 0
+usb_hid_refused_roots: times USB_HID_REFUSED_ROWS db 0
+usb_hid_refused_generation: times USB_HID_REFUSED_ROWS dd 0
+usb_hid_refused_cursor: dd 0
+usb_hid_refused_passes: dd 0
 align 8
 usb_hid_states: times (USB_HID_MAX_STATES * usb_hid_state_size) db 0
 usb_hid_states_end:

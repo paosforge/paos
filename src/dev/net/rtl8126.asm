@@ -47,6 +47,8 @@
 ; All externally reachable hardware producers use one nonblocking admission.
 ; Terminal owns it forever after latching; ordinary returns release only theirs.
 %macro R26_TERMINAL_PRODUCER 1
+    cmp byte [rel rtl8126_gone],0
+    jne %%bad
     cmp byte [rel rtl8126_terminal_latched], 0
     jne %%bad
     mov al, 1
@@ -63,8 +65,11 @@
     ret
 %endmacro
 %macro R26_TERMINAL_CLOSED 0
+    cmp byte [rel rtl8126_gone],0
+    jne %%bad
     cmp byte [rel rtl8126_terminal_latched], 0
     je %%open
+%%bad:
     mov rax, -1
     ret
 %%open:
@@ -870,6 +875,8 @@ rtl8126_carrier_ready:
 ; policy, terminal, live MAC and HAL mapping checks for this read-only sample;
 ; PHY transactions above still require idle, usable rings.
 rtl8126_carrier_sample_ready:
+    cmp byte [rel rtl8126_gone],0
+    jne .bad
     cmp byte [rel rtl8126_terminal_latched], 0
     jne .bad
     NATIVE_DRIVER_REFUSE 6
@@ -1447,6 +1454,10 @@ e5000b_isr_ack:
     R26_TERMINAL_CLOSED
     mov  esi, R26_ISR
     call e5b_rd
+    cmp  eax, -1                        ; all-ones: device unavailable, nothing observed
+    jne  .isr_live
+    xor  eax, eax                       ; no OR, no count, no W1C, result 0
+.isr_live:
     mov  r8d, eax
     or [rel e5000b_isr_seen], rax
     test eax, eax
@@ -1648,6 +1659,7 @@ r26_record_claim:
 e5000b_hw_bringup:
     R26_TERMINAL_PRODUCER e5000b_hw_bringup_active
 e5000b_hw_bringup_active:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     PCIA_NATIVE_COLD_REFUSE                        ; before instance clearing or discovery
     push rbx
@@ -1814,7 +1826,7 @@ e5000b_hw_bringup_active:
     ; --- 8. register as the SECONDARY native member ---
     call e5000b_create
     test rax, rax
-    js   .no_marker
+    js   .register_refused
     mov  byte [rel e5000b_registered], 1
     ; --- 9. isolation diagnostic: does the Intel CT still own slot 0, HEALTH_OK?
     ;     paos_msi Task3477 gated acceptance on this while the CT was primary. In
@@ -1858,6 +1870,25 @@ e5000b_hw_bringup_active:
 .no_marker:
     mov  dword [rel e5000b_dev + dev.health], HEALTH_DEGRADED
     jmp  .diag
+.register_refused:
+    ; Rings and RE/TE are live but no netdev entry owns the device: nothing would
+    ; poll, recover or quiesce it. Contain it as the reset-failure exit does
+    ; (this function cannot retain bus-master authority) and drop readiness.
+    mov  byte [rel e5000b_hw_ok], 0
+    mov  byte [rel e5000b_rings_ok], 0
+    mov  edi, [rel e5000b_pci_bus]
+    mov  esi, [rel e5000b_pci_dev]
+    mov  edx, [rel e5000b_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_read32
+    and  eax, 0xFFFB                              ; low Command only, BME clear
+    mov  r8d, eax
+    mov  edi, [rel e5000b_pci_bus]
+    mov  esi, [rel e5000b_pci_dev]
+    mov  edx, [rel e5000b_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_write32
+    jmp  .no_marker
 .diag_norings:
     mov  byte [rel e5000b_rings_ok], 0
     jmp  .diag
@@ -1968,6 +1999,7 @@ e5000b_info:
     dd 0
     dd 0
 str_e5000b_name:   db "e5000b", 0
+str_rtl8126_gone: db "[PAOS64] rtl8126 unavailable: software quarantine, DMA custody retained",13,10,0
 ; The backend family token of the COMPAT HW nic member (the interface keeps
 ; dev.name e5000b), the same token as this chip's PCI claim (PCI_DRV_RTL8126).
 str_rtl8126_name:  db "rtl8126", 0
@@ -1983,6 +2015,8 @@ str_e5000b_diag_st:    db " [macok rings iso link speed]=", 0
 %include "dev/net/rtl8126_bsd_facts.inc"
 
 ; Boot-local terminal state is never cleared by attach/recovery.
+rtl8126_gone: db 0                   ; sticky software withdrawal, custody retained
+rtl8126_gone_streak: db 0            ; consecutive unavailable samples + absent identity
 rtl8126_terminal_gate: db 0
 rtl8126_terminal_latched: db 0
 
@@ -1992,6 +2026,8 @@ r26_lr_tick:
     lea rax, [rel rtl8126_link_rearm_state]
     REALTEK_LINK_REARM_BODY r26
 r26_lr_sample:
+    cmp byte [rel rtl8126_gone],0
+    jne .unknown
     cmp byte [rel e5000b_rings_ok], 1
     jne .bad
     cmp qword [rel e5000b_tx_ring], 0
@@ -2000,16 +2036,48 @@ r26_lr_sample:
     call e5b_rd
     jc .bad
     movzx eax, ax
-    mov edx, eax                   ; raw PHY status for the diagnostic record
+    mov edx, eax
     cmp eax, 0xffff
-    je .bad
+    je .unavailable
+    mov byte [rel rtl8126_gone_streak],0
     shr eax, 1
     and eax, 1
     ret
 .bad:
+    mov byte [rel rtl8126_gone_streak],0
+.unknown:
     mov edx, REALTEK_LR_UNREAD
     mov rax, -1
     ret
+.unavailable:
+    call r26_gone_observe
+    jmp .unknown
+
+; Software withdrawal only. Retain all native resources and ownership flags.
+r26_gone_observe:
+    cmp byte [rel e5000b_registered],1
+    jne .reset
+    cmp byte [rel e5000b_rings_ok],1
+    jne .reset
+    xor ecx,ecx
+    call r26_terminal_cfg
+    cmp eax,-1
+    jne .reset
+    inc byte [rel rtl8126_gone_streak]
+    cmp byte [rel rtl8126_gone_streak],3
+    jb .out
+    mov byte [rel rtl8126_gone],1
+    mov dword [rel e5000b_dev+dev.health],HEALTH_DEAD
+    mov byte [rel e5000b_link_up],0
+    mov dword [rel e5000b_link_speed],0
+    lea rdi,[rel str_rtl8126_gone]
+    call serial_string
+.out:
+    ret
+.reset:
+    mov byte [rel rtl8126_gone_streak],0
+    ret
+
 r26_lr_cmd:
     mov esi, R26_CMD_DWORD         ; command byte at +3
     call e5b_rd
@@ -2080,6 +2148,8 @@ r26_lr_reset:
 ; down, settling, recovering, failed or closed NIC is 0.
 rtl8126_link_live:
     xor eax, eax
+    cmp byte [rel rtl8126_gone],0
+    jne .out
     cmp byte [rel rtl8126_terminal_latched], 0
     jne .out
     cmp byte [rel e5000b_hw_ok], 1

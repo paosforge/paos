@@ -1,7 +1,7 @@
 ;; MODULE gui/app_reader
 ;; LAYER 6
 ;; PURPOSE Bounded app-fed read-only text, isolated from native file-view storage.
-;; EXPORTS app_reader_init, app_reader_write, app_reader_type
+;; EXPORTS ar_get, app_reader_init, app_reader_write, app_reader_type
 ;; IMPORTS gui/widget, gui/window_mgmt, gui/form_events, gui/text_view
 ;; CAPS CAP_GUI
 ;; OWNER rc-input-claude

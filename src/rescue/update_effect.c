@@ -1025,3 +1025,82 @@ int prc_clear_hw_suspect_audited(const char *esp_root, const uint8_t current_man
     *completed_stage = 2;
     return 0;
 }
+
+/* An obsolete digest is not permission to rehabilitate a quarantined slot.
+ * Require both CRC-valid, manifest-bound copies, zero slot-quarantine masks,
+ * and no current signed entry with the retired digest. Preserve every policy
+ * and forensic field; only the obsolete digest and generations change. */
+int prc_quarantine_retire_binding(const uint8_t manifest[1024],
+    const uint8_t journals[1024], uint8_t out[32]) {
+    static const uint8_t domain[] = "PAOS-RESCUE-RETIRE1";
+    uint8_t bytes[sizeof(domain) + 1024], manifest_sha[32], digest[32] = {0};
+    if (!manifest || !journals || !out || memcmp(manifest, "PBMF", 4) ||
+        rd16(manifest + 4) != 1 || rd16(manifest + 6) != 1024 ||
+        !SHA256(manifest, 1024, manifest_sha)) return -1;
+    unsigned found = 0;
+    for (unsigned copy = 0; copy < 2; ++copy) {
+        const uint8_t *s = journals + copy * 512;
+        if (memcmp(s, "PBSJ", 4) || rd16(s + 4) != 1 || rd16(s + 6) != 512 ||
+            rd32(s + 508) != crc32_ieee(s, 508) || s[21] ||
+            rd64(s + 8) > UINT64_MAX - 2 ||
+            rd64(s + 112) != rd64(manifest + 8) ||
+            CRYPTO_memcmp(s + 120, manifest_sha, 32)) return -1;
+        uint8_t zero[32] = {0};
+        if (CRYPTO_memcmp(s + 80, zero, 32)) {
+            if (found && CRYPTO_memcmp(digest, s + 80, 32)) return -1;
+            memcpy(digest, s + 80, 32); found = 1;
+        }
+    }
+    if (!found || rd64(journals + 8) == rd64(journals + 520)) return -1;
+    /* Include every row, including Rescue and external entries. */
+    for (unsigned row = 0; row < 5; ++row)
+        if (!CRYPTO_memcmp(manifest + 128 + row * 128 + 16, digest, 32)) return -1;
+    memcpy(bytes, domain, sizeof(domain));
+    memcpy(bytes + sizeof(domain), journals, 1024);
+    return SHA256(bytes, sizeof(bytes), out) ? 0 : -1;
+}
+
+/* Caller verified OP8 and consumed/read back PCAR under the effect lock.
+ * Commit the older copy first, read it back, then the formerly newest copy.
+ * A cut between writes keeps one pin, so host deletion still refuses. A new
+ * owner-signed request can finish from the exact partial journal pair. */
+int prc_commit_quarantine_retire(const char *esp_root,
+    const uint8_t current_manifest[1024], const uint8_t journals[1024],
+    unsigned fault_after, unsigned *completed_stage) {
+    if (completed_stage) *completed_stage = 0;
+    uint8_t binding[32];
+    if (!esp_root || !completed_stage || fault_after > 2 ||
+        prc_quarantine_retire_binding(current_manifest, journals, binding)) return -1;
+    int states = paos_dir(esp_root, "state"), vault = paos_dir(esp_root, "vault");
+    if (states < 0 || vault < 0) goto refused;
+    if (exact_bytes(states, "state0.bin", journals, 512) ||
+        exact_bytes(states, "state1.bin", journals + 512, 512) ||
+        exact_bytes(vault, "manifest.bin", current_manifest, 1024)) goto refused;
+    unsigned newest = rd64(journals + 8) > rd64(journals + 520) ? 0 : 1;
+    const char *names[2] = {"state0.bin", "state1.bin"};
+    uint8_t cleared[512], first[512];
+    memcpy(cleared, journals + newest * 512, 512);
+    memset(cleared + 80, 0, 32);
+    uint64_t generation = rd64(cleared + 8);
+    for (unsigned step = 1; step <= 2; ++step) {
+        unsigned target = step == 1 ? 1 - newest : newest;
+        if (exact_bytes(vault, "manifest.bin", current_manifest, 1024) ||
+            exact_bytes(states, names[newest], journals + newest * 512, 512) ||
+            exact_bytes(states, names[1-newest], step == 1 ?
+                        journals + (1-newest) * 512 : first, 512)) goto refused;
+        wr64(cleared + 8, generation + step);
+        wr32(cleared + 508, crc32_ieee(cleared, 508));
+        if (atomic_bytes(states, names[target], cleared, 512, 0, completed_stage)) goto refused;
+        *completed_stage = step;
+        if (step == 1) memcpy(first, cleared, 512);
+        if (fault_after == step) goto refused;
+    }
+    if (exact_bytes(states, names[newest], cleared, 512) ||
+        exact_bytes(states, names[1-newest], first, 512) ||
+        exact_bytes(vault, "manifest.bin", current_manifest, 1024)) goto refused;
+    close(states); close(vault); return 0;
+refused:
+    if (states >= 0) close(states);
+    if (vault >= 0) close(vault);
+    return -1;
+}

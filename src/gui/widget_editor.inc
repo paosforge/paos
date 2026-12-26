@@ -1423,7 +1423,7 @@ str_wed_offset: db " offset=",0
 str_wed_next: db " next=",0
 str_wed_page_empty: db "-",0
 str_wed_complete: db ' complete=',0
-str_wed_end: db ' read=public_editor set=unchecked authority=unchecked action=na end=1',0
+str_wed_end: db ' base_set=rect,sel read=public_editor builtin_set=value,hex,select,undo set=unchecked authority=unchecked action=na end=1',0
 str_wed_digits: db '0123456789abcdef'
 %endmacro
 WDATA_DEFER WDATA_gui_widget_editor

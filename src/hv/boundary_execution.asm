@@ -1,6 +1,6 @@
 ;; MODULE hv/boundary_execution
 ;; LAYER 5
-;; EXPORTS hv_boundary_exec_copy, hv_boundary_exec_enter, hv_boundary_exec_vmx, hv_boundary_exec_svm, hv_boundary_exec_render, hv_boundary_cost_stamp, hv_boundary_cost_render
+;; EXPORTS hv_boundary_exec_copy, hv_boundary_exec_enter, hv_boundary_exec_vmx, hv_boundary_exec_svm, hv_boundary_exec_render, hv_boundary_prev_render, hv_boundary_cost_stamp, hv_boundary_cost_render
 ;; IMPORTS hv/capability_observation, hv/context_execution, hv/boundary, hv/vmx, hv/vm_profile, core/smp, svc/boot_clock
 ;; CAPS
 ;; OWNER saga:hv
@@ -18,6 +18,7 @@ BEX_SEQ equ 208
 BEX_PUBLIC equ 216
 BEX_BYTES equ 448
 BEX_SLOT equ 672
+BEX_PREV_SLOT equ 8+BEX_BYTES       ; seq + the last pair of the previous VM (path)
 %macro BEX_SAVE 0
     pushfq
     push rax
@@ -130,6 +131,30 @@ bex_complete:
     mov rax,[r9+112+48]
     cmp rax,[r8+HVB_RECEIPT+48]
     jne bex_done
+    ; Read-only X4 observation: before a pair of a different VM (path) replaces
+    ; this CPU's last pair, keep that last pair whole in its own seqlocked slot.
+    ; Same single CPU writer; it changes no admission, execution or receipt.
+    cmp qword [r9+BEX_PUBLIC+8],1
+    jne .prev_done
+    cmp [r9+BEX_PUBLIC+48],r10
+    je .prev_done
+    push rax
+    push rcx
+    imul eax,ecx,BEX_PREV_SLOT
+    lea rdi,[rel bex_prev_slots]
+    add rdi,rax
+    inc qword [rdi]                 ; odd while copying
+    push rdi
+    add rdi,8
+    lea rsi,[r9+BEX_PUBLIC]
+    mov ecx,BEX_BYTES/8
+    cld
+    rep movsq
+    pop rdi
+    inc qword [rdi]                 ; even publication
+    pop rcx
+    pop rax
+.prev_done:
     inc qword [r9+BEX_SEQ]          ; single CPU writer, odd while copying
     mov qword [r9+BEX_PUBLIC],1
     mov qword [r9+BEX_PUBLIC+8],1
@@ -289,6 +314,67 @@ str_bex: db ' BOUND_EXEC v=1 cpu=',0
 str_bex_data: db ' data=',0
 str_bex_end: db ' end=1',0
 
+; EDI=canonical dense CPU0..31. BSP-only, read-only BOUNDPREV page: the last
+; completed pair this CPU ran for a VM (path) other than its current last pair,
+; kept whole when the path changed. Same 448-byte contract as BOUNDEXEC; absent
+; or torn after bounded retries renders present0. It is not a census of paths.
+hv_boundary_prev_render:
+    push rbx
+    push r12
+    push r13
+    mov r12d,edi
+    lea rbx,[rel bex_snapshot]
+    mov rdi,rbx
+    xor eax,eax
+    mov ecx,BEX_BYTES/8
+    cld
+    rep stosq
+    cmp r12d,SMP_CPU_CAPACITY
+    jae .empty
+    imul eax,r12d,BEX_PREV_SLOT
+    lea r8,[rel bex_prev_slots]
+    add r8,rax
+    mov r13d,3
+.retry:
+    mov r10,[r8]
+    test r10b,1
+    jnz .again
+    mov rdi,rbx
+    lea rsi,[r8+8]
+    mov ecx,BEX_BYTES/8
+    rep movsq
+    lfence
+    cmp r10,[r8]
+    je .copied
+.again:
+    dec r13d
+    jnz .retry
+    mov rdi,rbx
+    xor eax,eax
+    mov ecx,BEX_BYTES/8
+    rep stosq
+.empty:
+.copied:
+    mov qword [rbx],1
+    mov [rbx+16],r12
+    call hv_out_reset
+    lea rdi,[rel str_bprev]
+    call hv_out_str
+    mov eax,r12d
+    call hv_out_dec
+    lea rdi,[rel str_bex_data]
+    call hv_out_str
+    mov rdi,rbx
+    mov esi,BEX_BYTES
+    call vp_out_hex
+    lea rdi,[rel str_bex_end]
+    call hv_out_str
+    pop r13
+    pop r12
+    pop rbx
+    ret
+str_bprev: db ' BOUND_PREV v=1 cpu=',0
+
 ; RDI=retained frame, ESI=entry0/exit1, EDX=start0/end1. Calling CPU is
 ; pinned by the existing guard/custody, IF0. Preserve every volatile register
 ; and RFLAGS, notably the executor return RAX. No timing result is authority.
@@ -429,6 +515,7 @@ str_bcost: db ' BOUND_COST v=1 cpu=',0
 %macro WDATA_hv_boundary_execution_bss 0
 alignb 64
 bex_slots: resb BEX_SLOT*SMP_CPU_CAPACITY
+bex_prev_slots: resb BEX_PREV_SLOT*SMP_CPU_CAPACITY
 bex_snapshot: resb BEX_BYTES
 bcost_slots: resb 72*SMP_CPU_CAPACITY
 bcost_snapshot: resb 256

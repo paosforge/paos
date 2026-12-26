@@ -495,3 +495,22 @@ int prc_encode_replay(const uint8_t key_id[32], uint64_t sequence,
     wr32(r + 60, crc32_ieee(r, 60));
     return 0;
 }
+
+/* OP8 retires an obsolete quarantine digest, bound to both exact journals.
+ * Signature/target/manifest/challenge/expiry/PCAR are the ordinary Rescue rules. */
+int prc_verify_retire_request(
+    const uint8_t expected_challenge[PRC_CHALLENGE_SIZE],
+    const uint8_t *request, size_t request_size,
+    const uint8_t key_id[32], const uint8_t target_id[32],
+    uint64_t boot_nonce, uint64_t replay_floor, uint64_t monotonic_now,
+    const uint8_t current_manifest_sha[32],
+    const uint8_t *public_pem, size_t public_pem_size,
+    struct prc_update_request *accepted) {
+    int rc = verify_replacement_request(expected_challenge, request, request_size,
+        key_id, target_id, boot_nonce, replay_floor, monotonic_now,
+        current_manifest_sha, public_pem, public_pem_size, accepted, 8);
+    if (!rc && accepted->candidate_size != 1024) {
+        memset(accepted, 0, sizeof(*accepted)); return -1;
+    }
+    return rc;
+}

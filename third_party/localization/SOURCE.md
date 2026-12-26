@@ -423,3 +423,15 @@ back-translated by rc-input as drafts. Current source pins are refreshed at
 the base commit. All other message IDs, English, translations and widths are
 unchanged, and the glyph output is unchanged. This supplies no native
 rendering proof or native-language evaluation.
+
+## Read-only Try Windows return (2026-12-02)
+
+New stable ID4649 is the bounded public Try-return cause, with English fallback.
+ID4648 is a raw English wire contract and is not catalogued. Existing IDs and
+translations are retained. The source map advances to revision39 and pins the
+exact ported power source. The existing public catalog include is regenerated;
+no localized widget, real reset, native image or physical return is claimed.
+
+Ported 2026-12-17 to the source line of CUT472 (fc389efcb). Only the current
+source pin of power_exec.asm is refreshed, after the full literal binding check.
+The pins of other changed sources were already out of date there and stay so.

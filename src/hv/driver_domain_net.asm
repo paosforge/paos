@@ -1,6 +1,6 @@
 ;; MODULE hv/driver_domain_net
 ;; LAYER 5
-;; EXPORTS nd_transport_alive, nd_ready_generation, nd_console_byte, nd_build_ready
+;; EXPORTS nd_transport_alive, nd_ready_generation, nd_console_byte, nd_build_ready, nd_ready_inputs_snapshot
 ;; IMPORTS hv/driver_domain, hv/guestnet, dev/net/virtio_domain, hv/nic_assignment
 ;; CAPS extension
 ;; OWNER saga:hv
@@ -96,6 +96,9 @@ nd_console_byte:
     lea rax,[rel nd_ready_text]
     cmp byte [rax+rbx],0
     jne .line
+%ifdef PAOS_LAB_CHANNEL
+    call nd_ready_witness             ; lab: this one-shot line arrived; inputs now
+%endif
     call nd_current
     test eax,eax
     jz .line
@@ -150,6 +153,12 @@ nd_console_byte:
     mov rax,[rel nd_clock_ms]
     mov [rel nd_bridge_ms],rax
     mov dword [rel nd_operational],1
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0401                    ; lab mark: domain network operational
+    call nd_phase_mark
+    pop rdi
+%endif
 .line:
     mov byte [rel nd_ready_line],1
     mov byte [rel nd_ready_cr],0
@@ -201,9 +210,104 @@ nd_build_ready:
     mov dword [rel nd_ready_pos],0
     mov byte [rel nd_ready_line],0
     mov byte [rel nd_ready_cr],0
+%ifdef PAOS_LAB_CHANNEL
+    mov byte [rel nd_ready_seen],0
+    mov byte [rel nd_ready_inputs],0
+    mov qword [rel nd_ready_seen_tsc],0
+%endif
     mov rax,[rel hv_vcon_epoch]
     mov [rel nd_console_epoch],rax
     ret
+%ifdef PAOS_LAB_CHANNEL
+; LAB only, read-only for readiness: the ready line is judged once, at its
+; newline, and the guest prints it once. Count each complete line and keep
+; which guest-supplied inputs held at that instant (bit0 kboot, bit1 console
+; queue, bit2 net queues, bit3 virtio DRIVER_OK, bit4 verified census) and
+; its TSC. Nothing here feeds nd_operational. Preserves every register.
+nd_ready_witness:
+    push rax
+    push rcx
+    push rdx
+    xor ecx,ecx
+    cmp byte [rel hv_linux_kboot],1
+    jne .k
+    or ecx,1
+.k:
+    cmp byte [rel hv_vcon_q_ready],1
+    jne .c
+    or ecx,2
+.c:
+    cmp word [rel guestnet_q_ready],0x0101
+    jne .q
+    or ecx,4
+.q:
+    cmp byte [rel guestnet_driver_ok],1
+    jne .d
+    or ecx,8
+.d:
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    mov eax,[rel nd_learn_state]
+    cmp eax,2
+    jb .l
+    cmp eax,5
+    je .l
+    cmp eax,6
+    ja .l
+%endif
+    or ecx,16
+.l:
+    mov [rel nd_ready_inputs],cl
+    cmp byte [rel nd_ready_seen],255
+    je .counted
+    inc byte [rel nd_ready_seen]
+.counted:
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov [rel nd_ready_seen_tsc],rax
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+; RDI=32 bytes: u32 learn state, u32 learn bytes, u32 ready pos, u8 ready
+; line, u8 ready CR, u8 DRIVER_OK now, u8 ready lines seen, u8 inputs at the
+; last one, u8 operational, 6 zero, u64 TSC at the last one. Copies retained
+; RAM only. Preserves every register but RDI's buffer.
+nd_ready_inputs_snapshot:
+    push rax
+    xor eax,eax
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    mov eax,[rel nd_learn_state]
+%endif
+    mov [rdi],eax
+    xor eax,eax
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    mov eax,[rel nd_learn_bytes]
+%endif
+    mov [rdi+4],eax
+    mov eax,[rel nd_ready_pos]
+    mov [rdi+8],eax
+    mov al,[rel nd_ready_line]
+    mov [rdi+12],al
+    mov al,[rel nd_ready_cr]
+    mov [rdi+13],al
+    mov al,[rel guestnet_driver_ok]
+    mov [rdi+14],al
+    mov al,[rel nd_ready_seen]
+    mov [rdi+15],al
+    mov al,[rel nd_ready_inputs]
+    mov [rdi+16],al
+    mov al,[rel nd_operational]
+    mov [rdi+17],al
+    xor eax,eax
+    mov [rdi+18],eax
+    mov [rdi+22],ax
+    mov rax,[rel nd_ready_seen_tsc]
+    mov [rdi+24],rax
+    pop rax
+    ret
+%endif
 nd_ready_prefix: db 'PAOS_ND_READY '
 nd_ready_prefix_end:
 %include "core/abi/wdata.inc"
@@ -213,7 +317,14 @@ nd_operational: dd 0
 nd_ready_pos: dd 0
 nd_ready_line: db 0
 nd_ready_cr: db 0
+%ifdef PAOS_LAB_CHANNEL
+nd_ready_seen: db 0
+nd_ready_inputs: db 0
+%endif
 align 8
+%ifdef PAOS_LAB_CHANNEL
+nd_ready_seen_tsc: dq 0
+%endif
 nd_bridge_ms: dq 0
 nd_console_epoch: dq 0
 nd_ready_text: times 64 db 0

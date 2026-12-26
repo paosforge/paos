@@ -115,6 +115,8 @@ wgt_listview_draw_rows:
     jz   .out
     mov  r13, rax
     mov  edi, r12d
+    call form_netmon_refresh_draw       ; actual painter, never semantic getters
+    mov  edi, r12d
     call wgt_slot_ptr
     mov  eax, [rax + WGI_H]
     sub  eax, 30

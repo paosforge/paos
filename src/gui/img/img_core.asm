@@ -82,7 +82,7 @@ IMG_PAGE_N   equ 4
 ; Keep the fixture catalog local to this implementation because the shared-tree
 ; img_assets.inc is owned by an earlier transaction.  Explicit incbin operands
 ; are intentional: NASM does not interpolate a macro's %2 inside a quoted path.
-IMG_ASSET_COUNT equ 11
+IMG_ASSET_COUNT equ 12
 IMG_ASSET_NAME  equ 0
 IMG_ASSET_PTR   equ 8
 IMG_ASSET_LEN   equ 16
@@ -110,6 +110,9 @@ img_blob_bad_huff:     incbin "gui/img/assets/bad_huff.jpg"
 img_blob_bad_huff_end:
 img_blob_bad_hugedim:  incbin "gui/img/assets/bad_hugedim.bmp"
 img_blob_bad_hugedim_end:
+; The stock sign-in uses the bundled, attributed lake photograph, not a KAT.
+img_blob_lock_lake:    incbin "gui/wallpapers/W07.JPG"
+img_blob_lock_lake_end:
 
 img_assets_init:
 %macro IMG_ROW 2
@@ -130,6 +133,7 @@ img_assets_init:
     IMG_ROW bad_crc,       8
     IMG_ROW bad_huff,      9
     IMG_ROW bad_hugedim,  10
+    IMG_ROW lock_lake,    11
     ret
 
 img_name_kat_quad16:   db "kat_quad16.bmp",0
@@ -143,6 +147,7 @@ img_name_bad_trunc:    db "bad_trunc.png",0
 img_name_bad_crc:      db "bad_crc.png",0
 img_name_bad_huff:     db "bad_huff.jpg",0
 img_name_bad_hugedim:  db "bad_hugedim.bmp",0
+img_name_lock_lake:    db "lock_lake.jpg",0
 align 8
 img_assets: times (IMG_ASSET_COUNT * IMG_ASSET_ENTSZ) db 0
 
@@ -368,13 +373,29 @@ img_output_alloc:
     mov  [rel img_alloc_size], rdi
     mov  rax, [rel img_large_base]
     test rax, rax
-    jnz  .large_ready
+    jnz  .large_retained
     mov  edi, IMG_LARGE_CAP
+    call kmalloc_model                    ; preserves RCX
+    mov  ecx, IMG_LARGE_CAP
+    test rax, rax
+    jnz  .large_retain
+    ; Some machines never have the full slab free (Lenovo, Beelink and Reatan
+    ; report about 56 MiB in both heaps together, against 112 MiB asked), which
+    ; refused every picture that reached this point, also a small one. Retain
+    ; one slab of exactly this output instead. Its own size bounds every reuse
+    ; below; a larger output is still refused.
+    mov  rdi, [rel img_alloc_size]
     call kmalloc_model
     test rax, rax
     jz   .refuse
+    mov  rcx, [rel img_alloc_size]
+.large_retain:
     mov  [rel img_large_base], rax
-.large_ready:
+    mov  [rel img_large_size], rcx
+.large_retained:
+    mov  rdi, [rel img_alloc_size]
+    cmp  rdi, [rel img_large_size]
+    ja   .refuse
     mov  qword [rel img_large_busy], 1
     mov  [rel img_active_out], rax
     mov  qword [rel img_alloc_before], 0
@@ -400,6 +421,26 @@ img_output_release:
     jmp  .clear
 .large:
     mov  qword [rel img_large_busy], 0
+    cmp  qword [rel img_large_size], IMG_LARGE_CAP
+    je   .clear                            ; the full slab stays retained
+    ; An exact slab came from a machine short of this memory: hand it back,
+    ; without the picture in it, unless something was allocated after it.
+    push rcx
+    mov  rdi, rbx
+    mov  rcx, [rel img_large_size]
+    add  rcx, 7
+    shr  rcx, 3                            ; kmalloc_model rounded to 16
+    xor  eax, eax
+    cld
+    rep  stosq
+    pop  rcx
+    mov  rdi, rbx
+    mov  rdx, [rel img_large_size]
+    call kfree_model_tip
+    test eax, eax
+    jz   .clear                            ; still ours: retained for reuse
+    mov  qword [rel img_large_base], 0
+    mov  qword [rel img_large_size], 0
 .clear:
     mov  qword [rel img_active_out], 0
     mov  qword [rel img_active_src], 0
@@ -490,6 +531,8 @@ img_asset_fmt_name:
     je   .jpg444
     cmp  edi, 10
     je   .bmp24
+    cmp  edi, 11
+    je   .jpg420
     jmp  .png_rgb
 .bmp24:   lea rax, [rel str_img_fmt_bmp24]
           ret
@@ -609,7 +652,7 @@ cmd_verb_imglist:
     call img_out_dec
     lea  rdi, [rel str_img_slash3]
     call img_out_str
-    lea  rdi, [rel str_img_n11]
+    lea  rdi, [rel str_img_n12]
     call img_out_str
     mov  eax, r14d
     imul eax, IMG_PAGE_N
@@ -1132,7 +1175,7 @@ str_verb_imginfo: db "IMGINFO",0
 str_verb_imgdec:  db "IMGDEC",0
 str_img_list_page: db " IMGLIST page=",0
 str_img_slash3: db "/3",0
-str_img_n11: db " n=11",0
+str_img_n12: db " n=12",0
 str_img_name: db " name=",0
 str_img_fmt: db " fmt=",0
 str_img_bytes: db " bytes=",0
@@ -1179,6 +1222,7 @@ str_img_verbs_fail: db "[PAOS64] M6 img: verb registration FAILED",13,10,0
 %macro WDATA_gui_img_large 0
 align 8, db 0
 img_large_base: dq 0
+img_large_size: dq 0                  ; bytes held at img_large_base
 img_large_busy: dq 0
 %endmacro
 WDATA_DEFER WDATA_gui_img_large

@@ -91,6 +91,8 @@ NVME_OP_WRITE    equ 0x01
 NVME_OP_READ     equ 0x02
 NVME_OP_IDENTIFY equ 0x06
 NVME_POLL_MAX    equ 2000000   ; bounded poll: up to ~2s (1us/iter) then timeout
+NVME_READY_MAX   equ 20000000  ; most polls for one CSTS.RDY change, whatever CAP.TO asks (~20s)
+NVME_GONE_US     equ 50000     ; pause after a status read the device did not answer (all ones)
 NVME_MAX_XFER    equ 8         ; logical blocks per blk_read/blk_write call (RCQ-05)
 
 ; ============================================================================
@@ -302,7 +304,7 @@ nvme_blk_create:
     ; RCQ-05 storage rung: a healthy namespace declares its v2 geometry and BLKCAP
     ; mask; the degraded member declares nothing. Physical/preferred granularity
     ; comes from this namespace's Identify fields, not the command transfer size.
-    ; Each command moves one logical block, at most NVME_MAX_XFER per call.
+    ; Reads use one bounded bounce page; writes retain one block per command.
     ; flush() issues a real
     ; NVM Flush: it commits completed writes held in a volatile write cache, and
     ; completes with no effect when none is present or enabled, where a completed
@@ -576,15 +578,14 @@ nvme_reset_enable:
     and  eax, ~1
     mov  [rbx + 0x14], eax
     ; wait CSTS.RDY = 0
-    mov  r12d, NVME_POLL_MAX
+    call nvme_ready_polls
+    mov  r12d, eax
 .wd:
     mov  eax, [rbx + 0x1C]
-    test eax, 1
+    test eax, 1                             ; all ones counts as not stopped yet
     jz   .disabled
-    mov  edi, 1
-    call tsc_delay_us
-    dec  r12d
-    jnz  .wd
+    call nvme_ready_step
+    jg   .wd
     jmp  .fail
 .disabled:
     ; zero admin queues
@@ -609,17 +610,19 @@ nvme_reset_enable:
     mov  eax, (4 << 20) | (6 << 16) | (0 << 7) | (0 << 4) | 1
     mov  [rbx + 0x14], eax
     ; wait CSTS.RDY = 1 (fail on CFS)
-    mov  r12d, NVME_POLL_MAX
+    call nvme_ready_polls
+    mov  r12d, eax
 .we:
     mov  eax, [rbx + 0x1C]
+    cmp  eax, -1                            ; no answer from the device, not RDY=1 and CFS=1
+    je   .we_wait
     test eax, 1
     jnz  .enabled
     test eax, 2                             ; CFS fatal
     jnz  .fail
-    mov  edi, 1
-    call tsc_delay_us
-    dec  r12d
-    jnz  .we
+.we_wait:
+    call nvme_ready_step
+    jg   .we
     jmp  .fail
 .enabled:
     cmp  byte [rel nvme_io_poisoned], 0
@@ -636,6 +639,35 @@ nvme_reset_enable:
     mov  eax, -1
     pop  r12
     pop  rbx
+    ret
+
+; nvme_ready_polls() -> EAX = 1 us polls to allow for one CSTS.RDY change: the time the
+;   controller declares in CAP.TO (bits 31:24, 500 ms units), not less than NVME_POLL_MAX
+;   and not more than NVME_READY_MAX. Clobbers RAX, RCX.
+nvme_ready_polls:
+    movzx eax, byte [rel nvme_cap + 3]
+    imul eax, eax, 500000
+    mov  ecx, NVME_POLL_MAX
+    cmp  eax, ecx
+    cmovb eax, ecx
+    mov  ecx, NVME_READY_MAX
+    cmp  eax, ecx
+    cmova eax, ecx
+    ret
+
+; nvme_ready_step(EAX = CSTS as read, R12D = polls left) -> R12D less, flags: "jg" = go on.
+;   1 us per poll. A read that the device does not answer can itself take milliseconds (PCIe
+;   completion timeout), so after all ones it pauses NVME_GONE_US and charges that: at most 400
+;   such reads in the longest wait. Clobbers RAX, RCX, RDX, RDI.
+nvme_ready_step:
+    mov  edi, 1
+    cmp  eax, -1
+    jne  .answered
+    mov  edi, NVME_GONE_US
+.answered:
+    sub  r12d, edi
+    call tsc_delay_us
+    test r12d, r12d
     ret
 
 ; ---------------------------------------------------------------------------
@@ -1338,6 +1370,7 @@ nvme_poll_cq_running:
 nvme_poll_cq_once:
     mov eax, 3
     jmp nvme_poll_cq.cooperative
+NVME_IO_POLL_MAX equ 10000000  ; read, write, flush: ~10s. A busy SSD can take seconds; a timeout refuses it until reset
 nvme_poll_cq:
     xor eax, eax
 .cooperative:
@@ -1360,6 +1393,10 @@ nvme_poll_cq:
     mov  r14d, r8d                           ; qsize
     mov  r15d, r9d                           ; cqid
     mov  r10d, NVME_POLL_MAX                  ; poll counter (preserved across delay)
+    cmp  r15d, 1
+    jne  .limit                              ; admin queue: as before
+    mov  r10d, NVME_IO_POLL_MAX
+.limit:
 .wait:
     movzx eax, word [r12]                    ; head (stable during wait)
     imul  rcx, rax, NVME_CQ_ESZ
@@ -1532,10 +1569,10 @@ nvme_op_identify:
     mov  eax, -1
     ret
 
-; read(self, RSI=lba, RDX=count, RCX=buf) -> 0/-1. Stream `count`
-;   supported logical blocks one command at a time through the page-aligned bounce buffer.
-;   The FAT guest-image path requests up to 8 sectors. Keep every controller
-;   command at the metal-proven PRP1/NLB=0 shape for DRAM-less MAXIO devices.
+; read(self, RSI=lba, RDX=count, RCX=buf) -> 0/-1. Read 1..8 supported
+;   512-byte blocks in one command through the page-aligned 4096-byte bounce.
+;   Validation bounds the entire transfer within PRP1; PRP2 remains zero.
+;   Copy to the caller only after the whole command completes successfully.
 nvme_op_read:
     cld
     cmp qword [rel nvme_power_gate], 0
@@ -1565,35 +1602,31 @@ nvme_op_read:
     call nvme_validate_io                   ; direct callers also checked pre-I/O
     test eax, eax
     jnz  .fail
-    mov  rbx, rdx                            ; remaining block count
-    mov  r13, rcx                            ; caller buf (advances per block)
-    mov  r12, rsi                            ; lba (advances per block)
-.blk:
+    mov  rbx, rdx                            ; validated block count (1..8)
+    mov  r13, rcx                            ; caller buf
+    mov  r12, rsi                            ; first LBA
     call nvme_cmd_clear
     mov  dword [rel nvme_cmd + 0], (1 << 16) | NVME_OP_READ       ; CID=1
     mov  dword [rel nvme_cmd + 4], 1                              ; NSID=1
     mov  rax, [rel nvme_bounce]
-    mov  [rel nvme_cmd + 24], rax                                 ; PRP1 (one page-aligned logical block)
+    mov  [rel nvme_cmd + 24], rax                                 ; PRP1 (entire bounded page transfer)
     mov  eax, r12d
     mov  [rel nvme_cmd + 40], eax                                 ; SLBA low
     mov  rax, r12
     shr  rax, 32
     mov  [rel nvme_cmd + 44], eax                                 ; SLBA high
-    mov  dword [rel nvme_cmd + 48], 0                             ; NLB=0 (1 block)
+    lea  eax, [rbx - 1]
+    mov  [rel nvme_cmd + 48], eax                                 ; zero-based NLB, 0..7
     call nvme_io_exec
     test eax, eax
     jnz  .fail
     mov  rsi, [rel nvme_bounce]
     mov  rdi, r13
     mov  ecx, [rel nvme_sector_size]
+    imul ecx, ebx                            ; entire validated transfer, <=4096B
     shr  ecx, 3
     cld
     rep  movsq
-    add  r12, 1                              ; next LBA
-    mov  eax, [rel nvme_sector_size]
-    add  r13, rax                            ; next logical-block caller slot
-    dec  rbx
-    jnz  .blk
     xor  eax, eax
     pop  r13
     pop  r12
@@ -1607,7 +1640,7 @@ nvme_op_read:
     ret
 
 ; write(self, RSI=lba, RDX=count, RCX=buf) -> 0/-1. Stream `count` (1..NVME_MAX_XFER)
-;   logical blocks one command at a time, as the read does: copy one block to the
+;   logical blocks one command at a time: copy one block to the
 ;   bounce buffer, then DMA it out under its own one-shot SEC-S6 write token.
 ;   A controller found in the Intel VMD child domain (nvme_vmd_child) is never
 ;   written: it may be an Intel RST RAID member, whose metadata PaOS does not

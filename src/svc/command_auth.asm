@@ -1878,6 +1878,16 @@ command_auth_required_cap:
     cmp byte [rdi + 7], 0
     je .public
 .not_irq0obs:
+    ; Exact passive UNO1 observation; declared cap/destructiveness dominate.
+    cmp dword [rdi], 'UPDA'
+    jne .not_updateobs
+    cmp dword [rdi+4], 'TEOB'
+    jne .not_updateobs
+    cmp byte [rdi+8], 'S'
+    jne .not_updateobs
+    cmp byte [rdi+9], 0
+    je .public
+.not_updateobs:
     ; 3305: nonce-only compiled synthetic matrix, public in both postures.
     ; The cap=0/destr=0 checks above remain authoritative.
     cmp  dword [rdi], 'PRIV'
@@ -3956,6 +3966,34 @@ command_auth_status_verb:
     call cmd_handler_prologue
     push rdi
     push rsi
+    ; A bounded separate census preserves ordinary AUTHSTAT's fixed wire shape
+    ; and its replay/reservation tail. It shares AUTHSTAT's read-only authority.
+    mov  rax, [rdi + REQ_ARG]
+    test rax, rax
+    jz   .not_accounts
+    cmp  dword [rax], 'ACCO'
+    jne  .not_accounts
+    cmp  dword [rax + 4], 'UNTS'
+    jne  .not_accounts
+    cmp  byte [rax + 8], 0
+    jne  .not_accounts
+    call principal_account_inventory_stage
+    jmp  .staged
+.not_accounts:
+    ; Exact read-only owner documentation. This adds no registry row or
+    ; authority: ordinary AUTHSTAT and PAIR keep their existing output.
+    mov  rax, [rdi + REQ_ARG]
+    test rax, rax
+    jz   .not_recovery
+    cmp  dword [rax], 'RECO'
+    jne  .not_recovery
+    cmp  dword [rax + 4], 'VERY'
+    jne  .not_recovery
+    cmp  byte [rax + 8], 0
+    jne  .not_recovery
+    call principal_recovery_document_stage
+    jmp  .staged
+.not_recovery:
 %ifdef BOOT_V2_COMMAND_PAIR_ABI
     mov  rax, [rdi + REQ_ARG]
     test rax, rax
@@ -4497,9 +4535,17 @@ command_auth_inventory_stage:
     movzx edi, byte [rel command_auth_serial_gate_proved]
     call command_auth_put_dec
     call command_auth_put_reservation
+    ; Observation only, appended after every existing field so parsers keep
+    ; their offsets: the latched terminal branch of this boot's node identity
+    ; bootstrap (rc-root 12-19 12:07:09). A finite name; no state, key or path.
+    lea  rdi, [rel str_auth_stat_nid_reason]
+    call command_auth_put_str
+    call node_identity_reason_name
+    mov  rdi, rax
+    call command_auth_put_str
     ; AUTHSTAT split: the variable-length public-name census is NOT part of
     ; AUTHSTAT any more (it truncated at AUTH_OUT_MAX); AUTHVERBS serves it.
-    ; AUTHSTAT is now fixed-shape and ends with the reservation fields above.
+    ; AUTHSTAT is now fixed-shape and ends with the node identity reason above.
     mov  byte [rel command_auth_out_ready], 1
     pop  r15
     pop  r14
@@ -5153,6 +5199,7 @@ str_auth_stat_policy: db " policy_classifier=command_auth_required_cap default=d
 str_auth_stat_node: db " node_identity="
 .len equ $ - str_auth_stat_node
 db 0
+str_auth_stat_nid_reason: db " node_identity_reason=",0
 str_auth_node_absent: db "absent",0
 str_auth_node_active: db "active",0
 str_auth_stat_replay: db " replay_state=",0

@@ -121,7 +121,18 @@ clock_prefs_clock_match:
 
 ; clock_prefs_persist -> EAX 0 saved or nothing to save, -1 not saved. Called after an
 ; applied TZSET: writes only a live (or refused) store, only when the zone changed.
+%ifndef PAOS_PUBLICITY_LAB_PROFILE
+%define PAOS_PUBLICITY_LAB_PROFILE 0
+%endif
 clock_prefs_persist:
+%if PAOS_PUBLICITY_LAB_PROFILE
+    ; Per-visit fixture: leave the exact original persistent choice untouched.
+    cmp byte [rel clock_tz_zone], 4
+    jne .ordinary
+    xor eax, eax
+    ret
+.ordinary:
+%endif
     push rbx
     cmp  byte [rel clock_prefs_state], CKP_ST_NVRAM
     je   .live
@@ -306,7 +317,7 @@ clock_prefs_valid_fields:
     jne  .no
     cmp  word [rdi + 6], CKP_REC_SIZE
     jne  .no
-    cmp  byte [rdi + CKP_REC_ZONE], CLOCK_ZONE_COUNT
+    cmp  byte [rdi + CKP_REC_ZONE], 3  ; ephemeral LAB TZif is never a saved preference
     ja   .no
     mov  eax, [rdi + CKP_REC_MIN]
     cmp  eax, CKP_MIN_LIMIT

@@ -510,6 +510,14 @@ avmi_failed_landing:
     mov dr6,rax
     mov eax,0x400
     mov dr7,rax
+    ; SDM 3C: VM exit keeps the guest's CR0.CD/NW in the host (our CR0
+    ; mask is 0). Linux cache_disable() would leave the host uncached.
+    mov  rax, cr0
+    test eax, (1 << 30) | (1 << 29)
+    jz   .host_cr0_cached
+    and  rax, ~((1 << 30) | (1 << 29))
+    mov  cr0, rax
+.host_cr0_cached:
     mov rdi,rsp
     call hv_boundary_exit
     lea rdi,[rel avm_xstate]

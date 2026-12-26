@@ -105,4 +105,13 @@ int prc_encode_replay(const uint8_t key_id[32], uint64_t sequence,
                       uint64_t wall_seconds,
                       uint8_t out[PRC_REPLAY_FILE_SIZE]);
 
+int prc_verify_retire_request(
+    const uint8_t expected_challenge[PRC_CHALLENGE_SIZE],
+    const uint8_t *request, size_t request_size,
+    const uint8_t key_id[32], const uint8_t target_id[32],
+    uint64_t boot_nonce, uint64_t replay_floor, uint64_t monotonic_now,
+    const uint8_t current_manifest_sha[32],
+    const uint8_t *public_pem, size_t public_pem_size,
+    struct prc_update_request *accepted);
+
 #endif

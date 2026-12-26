@@ -1,7 +1,7 @@
 ;; MODULE gui/settings_apps
 ;; LAYER 6
-;; EXPORTS settings_apps_click, settings_apps_show, settings_apps_key, settings_apps_tick, settings_apps_remove_confirm_take, settings_apps_confirm_id
-;; IMPORTS gui/widget, gui/form_loader, gui/window_mgmt, gui/start_programs, gui/app_remove, gui/lock_screen, svc/app_store, sec/session, sec/app_binding, core/smp, svc/command
+;; EXPORTS settings_apps_pane_declare, settings_apps_pane_reply_retire, settings_apps_click, settings_apps_show, settings_apps_key, settings_apps_tick, settings_apps_remove_confirm_take, settings_apps_confirm_id
+;; IMPORTS gui/command_gui, gui/widget, gui/form_loader, gui/window_mgmt, gui/start_programs, gui/app_remove, gui/lock_screen, svc/app_store, sec/session, sec/app_binding, core/smp, svc/command
 ;; CAPS CAP_GUI
 ;; OWNER rc-amd-claude
 ;; CONTEXT: bsp_only
@@ -895,6 +895,114 @@ sa_list_step:
     jmp  .say
 .more:
     ret
+
+; APPSPANE_COMMAND_BEGIN
+; Read only cached Apps form/catalogue presentation. Never scan or refresh
+; widgets, read rows or private choices, or enter removal/share policy or IO.
+settings_apps_pane_declare:
+    lea  rdi, [rel str_verb_appspane]
+    lea  rsi, [rel cmd_verb_appspane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_appspane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call settings_apps_pane_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call settings_apps_pane_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+settings_apps_pane_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 cached complete-form scan,1 pending listing. EDX bounded cached
+; row count and ECX bounded removal phase, UINT32_MAX when unavailable.
+; This leaf never calls sp_apps_scan, sa_window, a provider or any policy helper.
+settings_apps_pane_read_state:
+    xor eax,eax
+    mov edx,0xffffffff
+    mov ecx,0xffffffff
+    cmp byte [rel sa_live],1
+    jne .out
+    or eax,1
+    cmp byte [rel sa_listing],1
+    jne .rows
+    or eax,2
+.rows:
+    mov edx,[rel sa_rows_n]
+    cmp edx,SA_ADD_ROWS
+    jbe .phase
+    mov edx,0xffffffff
+.phase:
+    mov ecx,[rel sa_state]
+    cmp ecx,SA_CONFIRMED
+    jbe .out
+    mov ecx,0xffffffff
+.out:
+    ret
+
+settings_apps_pane_reply:
+    push rbx
+    push r12
+    push r13
+    call settings_apps_pane_read_state
+    mov ebx,eax
+    mov r12d,edx
+    mov r13d,ecx
+    lea rdi,[rel str_sapr_live]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_sapr_listing]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_sapr_rows]
+    call gui_out_str
+    mov edi,r12d
+    call gui_out_dec
+    lea rdi,[rel str_sapr_phase]
+    call gui_out_str
+    mov edi,r13d
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+str_verb_appspane: db "APPSPANE",0
+str_sapr_live: db " APPSPANE cached_form_live=",0
+str_sapr_listing: db " listing=",0
+str_sapr_rows: db " cached_rows=",0
+str_sapr_phase: db " removal_phase=",0
+; APPSPANE_COMMAND_END
 
 sa_s_added:             db "Added apps", 0
 sa_s_added_checking:    db "Added apps: checking", 0

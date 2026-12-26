@@ -1,7 +1,7 @@
 ;; MODULE gui/liveness_panel
 ;; LAYER 6
-;; EXPORTS gui_ladder_declare, gui_ladder_out_buf, gui_ladder_out_ready, liveness_panel_draw, liveness_panel_draw_beacon_nonce, liveness_panel_selftest
-;; IMPORTS core/lib/crc32, core/lib/mem, boot/serial, boot/beacon, gui/window, svc/command, svc/command_udp
+;; EXPORTS liveness_overlay_active, gui_ladder_declare, gui_ladder_out_buf, gui_ladder_out_ready, liveness_panel_draw, liveness_panel_draw_beacon_nonce, liveness_panel_selftest, liveness_panel_compose
+;; IMPORTS core/lib/crc32, core/lib/mem, boot/serial, boot/beacon, gui/window, gui/compose_job, svc/command, svc/command_udp
 ;; CAPS
 ;; OWNER saga:gui_foundation_ladder
 ; Task 2100 reserves the GUI ladder vocabulary as honest unsupported skeletons
@@ -141,6 +141,15 @@ cmd_verb_liveness:
     call liveness_panel_draw
     test eax, eax
     jz   .no_framebuffer
+    ; Idle composition may replace this immediate shadow paint before the
+    ; presenter copies it. Commit the accepted nonce as part of that scene.
+    ; Keep it separate from the parser's partially written scratch buffer.
+    mov  rax, [rel liveness_nonce_bin]
+    mov  [rel liveness_overlay_nonce], rax
+    mov  rax, [rel liveness_nonce_bin + 8]
+    mov  [rel liveness_overlay_nonce + 8], rax
+    mov  byte [rel liveness_overlay_active], 1
+    call fb_compose_request
     call gui_ladder_out_reset
     lea  rdi, [rel str_liveness_ok]
     call gui_ladder_put_str
@@ -171,6 +180,16 @@ cmd_verb_liveness:
     mov  [r13 + RSP_VAL], rax
     pop  r13
     pop  r12
+    ret
+
+; The ordinary scene owner replays this through the same clipped/budgeted
+; raster path as every other painter. No direct scanout or visibility credit.
+liveness_panel_compose:
+    cmp  byte [rel liveness_overlay_active], 0
+    je   .out
+    lea  rdi, [rel liveness_overlay_nonce]
+    jmp  liveness_panel_draw
+.out:
     ret
 
 ; Parse exactly 32 hexadecimal characters into liveness_nonce_bin.
@@ -415,6 +434,8 @@ gui_ladder_out_ready: db 0
 align 8
 gui_ladder_out_buf:   times 192 db 0
 liveness_nonce_bin:   times 16 db 0
+liveness_overlay_nonce: times 16 db 0
+liveness_overlay_active: db 0
 liveness_payload:     times PLV1_PAYLOAD_LEN db 0
 
 str_verb_winchrome: db "WINCHROME", 0

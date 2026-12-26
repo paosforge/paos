@@ -16,12 +16,6 @@ cmd_verb_sshcliprofile:
     call ssh_keyverb_owner_signed
     test eax, eax
     jz   .owner
-%ifdef PAOS_PUBLICITY_LAB_PROFILE
-%if PAOS_PUBLICITY_LAB_PROFILE
-    cmp  byte [rel ssh_profile_fault_active], 0
-    jne  .fault_active
-%endif
-%endif
     mov  r14, [r12 + REQ_ARG]
     test r14, r14
     jz   .grammar
@@ -83,13 +77,6 @@ cmd_verb_sshcliprofile:
     jmp  .error
 .unavailable:
     lea  rdi, [rel str_sshprofile_unavailable]
-%ifdef PAOS_PUBLICITY_LAB_PROFILE
-%if PAOS_PUBLICITY_LAB_PROFILE
-    jmp  .error
-.fault_active:
-    lea  rdi, [rel str_sshprofile_fault_active]
-%endif
-%endif
 .error:
     call ssh_txt_put_str
     mov  rdi, r13
@@ -147,8 +134,3 @@ str_sshprofile_hex: db "0123456789abcdef"
 str_sshprofile_owner: db " SSHCLIPROFILE REFUSED owner_auth1_required",0
 str_sshprofile_usage: db " SSHCLIPROFILE REFUSED usage: SSHCLIPROFILE <16lowerhex> <page0..7>",0
 str_sshprofile_unavailable: db " SSHCLIPROFILE REFUSED owner_state_unavailable",0
-%ifdef PAOS_PUBLICITY_LAB_PROFILE
-%if PAOS_PUBLICITY_LAB_PROFILE
-str_sshprofile_fault_active: db " SSHCLIPROFILE REFUSED injected_fault_active no_persistence_credit",0
-%endif
-%endif

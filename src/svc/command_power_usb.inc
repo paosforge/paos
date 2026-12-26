@@ -15,6 +15,9 @@
 ; do not dereference or serialize the shared sample in that case. No pointers
 ; appear in the record. This is source/device evidence, never physical proof.
 command_power_return_usb:
+%ifdef PAOS_LAB_CHANNEL
+    call po_usb                    ; busy2 never reads a shared sample
+%endif
     pushfq
     push rax
     push rcx
@@ -48,7 +51,7 @@ command_power_return_usb:
     xor r14d,r14d
     cmp esi,2
     je .sample_ready
-    cmp esi,5
+    cmp esi,6                         ; removed-retired sample is not a flush completion
     ja .sample_ready
     cmp dword [rdi],1
     jne .sample_ready

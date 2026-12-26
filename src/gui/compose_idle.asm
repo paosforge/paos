@@ -1,6 +1,6 @@
 ;; MODULE gui/compose_idle
 ;; LAYER 6
-;; EXPORTS fb_compose_intersect, fb_compose_take, fb_compose_clip_active, fb_compose_x0, fb_compose_y0, fb_compose_x1, fb_compose_y1, fb_compose_seen, fb_compose_done, fb_compose_budget, fb_compose_blocked, fb_compose_prepaid
+;; EXPORTS fb_compose_intersect, fb_compose_take, fb_compose_clip_active, fb_compose_x0, fb_compose_y0, fb_compose_x1, fb_compose_y1, fb_compose_seen, fb_compose_done, fb_compose_budget, fb_compose_blocked, fb_compose_prepaid, fb_compose_op_limit
 ;; IMPORTS
 ;; CAPS
 ;; OWNER saga:gui
@@ -85,7 +85,13 @@ fb_compose_take:
     mov ecx,r11d
     imul rax,rcx
     ; A corrupt oversized tile must not wrap its cost into a small admission.
-    cmp rax,200
+    ; The owner sets the limit to its tile row (at least 200 pixels).
+    mov rcx,[rel fb_compose_op_limit]
+    cmp rcx,200
+    jae .limit
+    mov ecx,200
+.limit:
+    cmp rax,rcx
     ja .blocked
     shl rax,2
     cmp rax,[rel fb_compose_budget]
@@ -112,6 +118,8 @@ align 8
 fb_compose_seen: dq 0
 fb_compose_done: dq 0
 fb_compose_budget: dq 0
+; Largest admissible operation area, set per tile by the job owner.
+fb_compose_op_limit: dq 0
 fb_compose_x0: dd 0
 fb_compose_y0: dd 0
 fb_compose_x1: dd 0

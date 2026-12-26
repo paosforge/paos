@@ -1,0 +1,13 @@
+--- a/arch/x86/kernel/cpu/amd.c
++++ b/arch/x86/kernel/cpu/amd.c
+@@ -1364,6 +1364,10 @@
+ 	u32 value;
+ 	int i;
+ 
++	/* FCH reset status belongs to the physical platform, never a guest. */
++	if (cpu_feature_enabled(X86_FEATURE_HYPERVISOR))
++		return 0;
++
+ 	if (!cpu_feature_enabled(X86_FEATURE_ZEN))
+ 		return 0;
+ 

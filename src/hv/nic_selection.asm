@@ -47,6 +47,10 @@ NICS_E_DEVICE equ 11
 NICS_E_CHANGED equ 12
 NICS_E_NATIVE_OWNER equ 13
 NICS_E_CLAIMS equ 14
+; Boot discovery only (driver_domain_boot nd_boot_pci_cb, literal 15): the sole
+; NIC is an Intel PCH GbE kept native by a1_normal_sole_select (AF FLR unproven).
+NICS_E_SOLE_AF_FLR_UNPROVEN equ 15
+NICS_E_SOLE_AF_TP_SET equ 16          ; ASUS I219-V kept native: AF TP (flush-required) read set
 
 nic_select_snapshot:
     push rbx

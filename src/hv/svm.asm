@@ -1157,7 +1157,6 @@ hv_svm_host_slice_due:
     rdtsc
     shl  rdx, 32
     or   rax, rdx
-    mov  rcx, rax
     sub  rax, [rel hv_svm_slice_tsc]
     mov  rdx, [rel tsc_khz]
     test rdx, rdx
@@ -1166,8 +1165,13 @@ hv_svm_host_slice_due:
 .slice_rate:
     cmp  rax, rdx
     jb   .no_slice
-    mov  [rel hv_svm_slice_tsc], rcx
     call hv_linux_host_slice
+    ; Host work cannot consume the next guest window. A UART PIO exit just
+    ; after a >=1 ms host turn must still get a full guest budget.
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  [rel hv_svm_slice_tsc], rax
 .no_slice:
     ret
 
@@ -1517,7 +1521,7 @@ hv_svm_cur_vmcb:    resq 1                ; C2: the VMCB's PA while an SVM guest
 hv_svm_host_pa:     resq 1                ; host VMSAVE/VMLOAD area
 hv_svm_fault_latch: resq 6                ; passive first error7, generation published last
 hv_svm_exitcode:    resq 1                ; raw EXITCODE of the last #VMEXIT
-hv_svm_slice_tsc:   resq 1                ; TSC of the last host slice
+hv_svm_slice_tsc:   resq 1                ; TSC at the end of the last host slice
 hv_svm_boundary_frame: resq 1              ; trusted single-vCPU frame, zero outside resident SVM
 hv_svm_saved_hsave: resq 1                ; VM_HSAVE_PA before launch, restored at teardown
 hv_svm_rec:         resq 4                ; the exit record (SVM_REC_*)

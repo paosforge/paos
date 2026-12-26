@@ -1,6 +1,6 @@
 ;; MODULE boot/smbios
 ;; LAYER 0
-;; EXPORTS smbios_identity_snapshot, smbios_hp_quirk_identity, smbios_identity_from_config, smbios_entry_decode, smbios_parse_table, smbios_hp_phase0, smbios_identity_state, smbios_sys_vendor, smbios_sys_product, smbios_board_vendor, smbios_board_product, smbios_chassis_vendor, smbios_sys_serial, smbios_sys_uuid, smbios_sys_uuid_present, smbios_have_t0, smbios_bios_vendor, smbios_bios_version, smbios_bios_date, smbios_bios_clipped, smbios_mem_seen, smbios_mem_stored, smbios_mem_unknown, smbios_mem_bytes, smbios_mem_complete, smbios_mem_overflow, smbios_mem_entries
+;; EXPORTS smbios_msi_cmos_volatile, smbios_identity_snapshot, smbios_hp_quirk_identity, smbios_identity_from_config, smbios_entry_decode, smbios_parse_table, smbios_hp_phase0, smbios_identity_state, smbios_sys_vendor, smbios_sys_product, smbios_board_vendor, smbios_board_product, smbios_chassis_vendor, smbios_sys_serial, smbios_sys_uuid, smbios_sys_uuid_present, smbios_have_t0, smbios_bios_vendor, smbios_bios_version, smbios_bios_date, smbios_bios_clipped, smbios_mem_seen, smbios_mem_stored, smbios_mem_unknown, smbios_mem_bytes, smbios_mem_complete, smbios_mem_overflow, smbios_mem_entries
 ;; IMPORTS boot/serial, boot/header
 ;; CAPS
 ;; OWNER saga:boot
@@ -181,6 +181,71 @@ smbios_hp_quirk_identity:
     ret
 
 %endif ; !SMBIOS_IDENTITY_CORE_ONLY
+
+; MSI firmware's legacy CMOS scratch-byte ownership is unproven. Reuse the bounded public
+; SMBIOS parser in native and Manager; no serial, UUID or lab identity is used.
+; EAX=1 for the Micro-Star/MSI manufacturer family, otherwise 0. Every other
+; GPR is preserved. Unknown identity retains the pre-existing platform policy.
+smbios_msi_cmos_volatile:
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    cmp byte [rel smbios_identity_resolved],0
+    jne .known
+    mov byte [rel smbios_identity_resolved],1
+    mov rax,[rel system_table]
+    test rax,rax
+    jz .no
+    mov rdi,[rax+SMB_EST_CFG]
+    mov rsi,[rax+SMB_EST_NUM]
+    call smbios_identity_from_config
+.known:
+    cmp dword [rel smbios_identity_state],SMB_ST_OK
+    jne .no
+    lea rsi,[rel smbios_sys_vendor]
+    call .manufacturer
+    test eax,eax
+    jnz .out
+    lea rsi,[rel smbios_board_vendor]
+    call .manufacturer
+    jmp .out
+.no:
+    xor eax,eax
+.out:
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+    ret
+.manufacturer:
+    cmp dword [rsi],0x0049534d       ; exact "MSI", NUL
+    je .yes
+    mov rax,0x74532d6f7263694d      ; "Micro-St"
+    cmp qword [rsi],rax
+    jne .absent
+    cmp word [rsi+8],0x7261        ; "ar"
+    jne .absent
+    cmp byte [rsi+10],0
+    je .yes
+    cmp byte [rsi+10],' '          ; Micro-Star International ...
+    jne .absent
+.yes:
+    mov eax,1
+    ret
+.absent:
+    xor eax,eax
+    ret
 
 ; smbios_identity_from_config(RDI=EFI_CONFIGURATION_TABLE*, RSI=entry count).
 ;   Prefers SMBIOS 3.x, falls back to 2.x. Sets smbios_identity_state, the strings

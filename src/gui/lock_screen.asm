@@ -2,13 +2,24 @@
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
 ;; PURPOSE Stock sign-in composition; sec/session is the only authority owner.
-;; EXPORTS lock_bg6_stamp, lock_screen_account_offer, lock_screen_focus_assert, lock_screen_boot_release, lock_screen_notice, lock_screen_init, lock_screen_sync, lock_screen_desktop_start, lock_screen_boot_report, lock_screen_key, lock_screen_click, lock_screen_command_allowed, lock_surface_ready, lock_surface_loading, taskbar_draw_registry, taskbar_attention_tick, lock_composition_ok, lock_desktop_created, lock_wallpaper_load, lock_wallpaper_bind, lock_wallpaper_fit_choice, lock_screen_display_serial
-;; IMPORTS gui/compose_job, gui/present_idle, boot/boot_menu, gui/format_confirm, gui/adopt_confirm, gui/calendar, gui/app_launch_flow, gui/app_launcher, gui/lock_ssh_notice, gui/recovery_notice, gui/lock_screen_text, gui/lock_fade, gui/lock_screen_card, gui/form_loader, gui/widget, gui/widget_image, gui/window, gui/window_mgmt, gui/chat_app, gui/demo_three_windows, gui/console_app, gui/widget_console_grid, gui/session_restore, sec/session, sec/principal, svc/command, svc/command_auth, svc/command_cons, svc/command_udp, boot/header, boot/gop, boot/serial, core/lib/str, gui/taskbar, dev/input/ps2, gui/input_route, config/keep_config, sec/keyprov, gui/netmon_form, gui/terminal_consent, sec/terminal_native, gui/account_local, hv/app_network
+;; EXPORTS lock_bg6_stamp, lock_screen_account_offer, lock_screen_focus_assert, lock_screen_boot_release, lock_screen_notice, lock_screen_init, lock_screen_sync, lock_screen_desktop_start, lock_screen_boot_report, lock_screen_key, lock_screen_click, lock_screen_command_allowed, lock_surface_ready, lock_surface_loading, taskbar_draw_registry, taskbar_attention_tick, lock_composition_ok, lock_desktop_created, lock_wallpaper_load, lock_wallpaper_bind, lock_wallpaper_fit_choice, lock_wallpaper_source_choice, lock_screen_display_serial
+;; IMPORTS gui/compose_idle, gui/lock_keyboard, gui/compose_job, gui/present_idle, boot/boot_menu, gui/format_confirm, gui/adopt_confirm, gui/calendar, gui/app_launch_flow, gui/app_launcher, gui/lock_ssh_notice, gui/recovery_notice, gui/lock_screen_text, gui/lock_fade, gui/lock_screen_card, gui/form_loader, gui/widget, gui/widget_image, gui/window, gui/window_mgmt, gui/chat_app, gui/demo_three_windows, gui/console_app, gui/widget_console_grid, gui/session_restore, sec/session, sec/principal, svc/command, svc/command_auth, svc/command_cons, svc/command_udp, boot/header, boot/gop, boot/serial, core/lib/str, gui/taskbar, dev/input/ps2, gui/input_route, config/keep_config, sec/keyprov, gui/netmon_form, gui/terminal_consent, sec/terminal_native, gui/account_local, hv/app_network
 ;; OWNER saga:login_surfaces
 
 LOCK_SLOT equ WM_MAX - 1                ; reserved from ordinary WM allocation (the top slot; G9: was the literal 7 = old WM_MAX-1)
 LOCK_HIDDEN equ 4                       ; presentation state, never authority
-LOCK_FORM_WIDGETS equ 14                ; stock card nodes, internal auth id remains +4
+LOCK_FORM_WIDGETS equ 70                ; stock card nodes, internal auth id remains +4
+LOCK_OSK_ENTRY equ 14
+LOCK_OSK_FIRST equ 15
+LOCK_OSK_KEYS equ 47
+LOCK_OSK_SPACE equ 62
+LOCK_OSK_BACK equ 63
+LOCK_OSK_SHIFT equ 64
+LOCK_OSK_CLOSE equ 65
+LOCK_OSK_CONTRAST equ 66
+LOCK_OSK_LARGER equ 67
+LOCK_LANGUAGE equ 68
+LOCK_PEEK equ 69
 LOCK_W_PASSWORD_LABEL equ 5             ; independent keyboard-layout indicator
 LOCK_LAYOUT_TEXT_SLOT equ 3             ; one bounded keyboard-layout tag per supported layout
 
@@ -708,8 +719,16 @@ lock_wallpaper_bind:
     mov r12d,[rel lock_widget_first]
     mov edi,r12d
     call widget_image_state_ptr
-    cmp dword [rax + WIS_LOAD],WIMG_LOAD_OK
+    ; The owner chose another built-in picture since the last bind: neither the
+    ; cached old picture nor its old refusal may answer for the new source.
+    mov rcx,[rel lock_wallpaper_source_choice]
+    test rcx,rcx
+    jz .same_source
+    cmp rcx,[rax + WIS_SRC]
     jne .cold
+.same_source:
+    cmp dword [rax + WIS_LOAD],WIMG_LOAD_OK
+    jne .not_loaded
     cmp byte [rax + WIS_REBIND],0
     jne .cold
     cmp dword [rax + WIS_FIT],WIMG_FIT_COVER
@@ -730,6 +749,25 @@ lock_wallpaper_bind:
     jnz .cold
     mov edi,r12d
     call widget_image_draw
+    pop r12
+    pop rbx
+    ret
+.not_loaded:
+    ; A refused picture stays refused for the rest of this scene. Each failed
+    ; bind parses the encoded source and clears the decoder state; repeated for
+    ; every 64x1 tile it took the first sign-in picture from 10 to 32 s or more.
+    ; The scene's first tile still retries once, so a later scene recovers.
+    cmp byte [rel fb_compose_clip_active],0
+    je .cold
+    cmp dword [rax + WIS_LOAD],WIMG_LOAD_REFUSED
+    jb .cold
+    cmp byte [rax + WIS_REBIND],0
+    jne .cold
+    mov ecx,[rel fb_compose_x0]
+    or ecx,[rel fb_compose_y0]
+    jz .cold
+    mov edi,r12d
+    call widget_image_draw              ; the neutral fill of a refused image
     pop r12
     pop rbx
     ret
@@ -758,6 +796,9 @@ lock_wallpaper_bind:
     mov  edi, [rel lock_widget_first]
     call widget_image_state_ptr
     mov  rsi, [rax + WIS_SRC]
+    mov  rcx, [rel lock_wallpaper_source_choice]
+    test rcx, rcx
+    cmovnz rsi, rcx                    ; embedded catalog row, never an owned one
     mov  edx, [rax + WIS_FIT]
     mov  ecx, [rel lock_wallpaper_fit_choice]
     test ecx, ecx
@@ -1016,8 +1057,17 @@ lock_screen_key:
     jae  .consumed
     cmp  byte [rel lock_card_help], 1
     je   lock_card_help_key
+    cmp  ecx, LOCK_PEEK
+    je   .peek_key
     cmp  eax, GUI_KEY_ESC
     je   .cancel
+    cmp  ecx, LOCK_OSK_ENTRY
+    jb   .ordinary_key
+    cmp  eax, GUI_KEY_ENTER
+    je   .osk_key
+    cmp  eax, ' '
+    je   .osk_key
+.ordinary_key:
     cmp  eax, GUI_KEY_TAB
     je   .tab
     cmp  eax, GUI_KEY_ENTER
@@ -1031,6 +1081,25 @@ lock_screen_key:
     mov  [rel lock_submit_revision], rax
     call lock_screen_submit
     mov  eax, 1
+    ret
+.peek_key:
+    cmp eax, GUI_KEY_ESC
+    je .cancel
+    cmp eax, GUI_KEY_TAB
+    je .tab
+    cmp eax, GUI_KEY_ENTER
+    je .peek_activate
+    cmp eax, 32
+    jne .consumed
+.peek_activate:
+    mov esi, 1
+    call lock_peek_activate
+    mov eax, 1
+    ret
+.osk_key:
+    mov esi, 1
+    call lock_osk_activate
+    mov eax, 1
     ret
 .secondary:
     call lock_card_click
@@ -1104,6 +1173,10 @@ lock_screen_key:
 ; lock_screen_tab_step(EDI=from widget) -> EAX=next visible action.
 ; The secret is preserved; the internal account editor is never a Tab target.
 lock_screen_tab_step:
+    xor esi, esi
+    call lock_osk_tab
+    test eax, eax
+    jnz .osk_done
     mov  eax, [rel lock_widget_first]
     add  eax, 6
     cmp  edi, eax
@@ -1132,10 +1205,18 @@ lock_screen_tab_step:
     mov  [rel wgt_focus_id], eax
     ret
 
+.osk_done:
+    mov eax, [rel wgt_focus_id]
+    ret
+
 ; lock_screen_tab_back(EDI=from widget) -> EAX=previous visible action.
 ; Reverse the same primary ring; hidden help and the account editor are skipped.
 ; Keep the forward boot helper independent of the pending router direction.
 lock_screen_tab_back:
+    mov esi, 1
+    call lock_osk_tab
+    test eax, eax
+    jnz .osk_done
     mov  eax, [rel lock_widget_first]
     add  eax, 6
     cmp  edi, eax
@@ -1173,6 +1254,10 @@ lock_screen_tab_back:
     mov  [rel wgt_focus_id], eax
     ret
 
+.osk_done:
+    mov eax, [rel wgt_focus_id]
+    ret
+
 ; lock_screen_tab_keep_kat -> EAX 0 pass / 1 fail. Boot-only, beside the
 ; secret-editor KAT: type 'x', Tab through the visible actions back to the
 ; secret (kept, len 1), then a direct internal identity edit still voids it
@@ -1196,15 +1281,31 @@ lock_screen_tab_keep_kat:
     call wgt_secret_key
     lea  edi, [r12d + 6]
     call lock_screen_tab_step
+    lea  ecx, [r12d + LOCK_PEEK]
+    cmp eax, ecx
+    jne .restore
+    mov edi, eax
+    call lock_screen_tab_step
     lea  ecx, [r12d + 7]
     cmp  eax, ecx
     jne  .restore
     mov  edi, eax
     call lock_screen_tab_step
-    lea  ecx, [r12d + 6]
+    lea  ecx, [r12d + LOCK_OSK_ENTRY]
     cmp  eax, ecx
-    je   .returned
+    je   .osk_return
     lea  ecx, [r12d + 9]
+    cmp  eax, ecx
+    jne  .restore
+    mov  edi, eax
+    call lock_screen_tab_step
+    lea  ecx, [r12d + LOCK_OSK_ENTRY]
+    cmp  eax, ecx
+    jne  .restore
+.osk_return:
+    mov  edi, eax
+    call lock_screen_tab_step
+    lea  ecx, [r12d + LOCK_LANGUAGE]
     cmp  eax, ecx
     jne  .restore
     mov  edi, eax
@@ -1245,6 +1346,18 @@ lock_screen_tab_keep_kat:
 lock_screen_click:
     cmp  byte [rel session_locked], SESSION_LOCKED
     jne  .out
+    push rdi
+    xor esi, esi
+    call lock_peek_activate
+    pop rdi
+    test eax, eax
+    jnz .out
+    push rdi
+    xor esi, esi
+    call lock_osk_activate
+    pop rdi
+    test eax, eax
+    jnz .out
     push rdi
     call lock_card_click
     pop  rdi
@@ -1736,6 +1849,8 @@ lock_tab_keep_kat_ok: db 0
 lock_desktop_created: db 0
 align 4
 lock_wallpaper_fit_choice: dd 0       ; runtime only: 0 preserves the form; owner choice 2/3/4/5
+align 8
+lock_wallpaper_source_choice: dq 0    ; runtime only: 0 preserves the form; owner choice = embedded catalog row
 lock_wallpaper_load: dd 0xFFFFFFFF    ; DISPLAY: WIS_LOAD of the boot wallpaper bind (all ones = not reached)
 lock_account_ready: db 0
 lock_desktop_started: db 0
@@ -1790,3 +1905,7 @@ str_lock_paos_probe: db "paos",0
 %include "gui/lock_screen_text.asm"
 
 %include "gui/lock_ssh_notice.asm"
+
+%include "gui/lock_keyboard.asm"
+
+%include "gui/lock_peek.asm"

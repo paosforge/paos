@@ -1,7 +1,7 @@
 ;; MODULE dev/net/virtio_domain
 ;; LAYER 3
 ;; EXPORTS virtio_domain_restart_net_start, virtio_domain_restart_net_step, virtio_domain_restart_net_pack, virtio_domain_restart_observation, virtio_domain_ops, virtio_domain_selected_census, virtio_domain_static_policy, virtio_domain_policy_generation, virtio_domain_dhcp_start, virtio_domain_create, virtio_domain_mode_status, virtio_domain_selftest, virtio_domain_register_verb, virtio_domain_autoboot_tick, virtio_domain_transport_pump, virtio_domain_guest_rx_publish, virtio_domain_guest_rx_can_accept, virtio_domain_is_handle, virtio_domain_note_dhcp, virtio_domain_note_arp, virtio_domain_gateway_resolution_start, virtio_domain_guest_progress, virtio_domain_service_health, virtio_domain_gateway_resolution_tick, virtio_domain_status_line, virtio_domain_frame_stats, virtio_domain_reply_retire
-;; IMPORTS hv/driver_domain_net, net/netdev, net/dhcp, hv/hv_ops, hv/vmx, hv/guestnet, hv/vtd, core/lib/mem, core/time, boot/serial
+;; IMPORTS hv/netmon_outage_owner, hv/driver_domain_net, net/netdev, net/dhcp, hv/hv_ops, hv/vmx, hv/guestnet, hv/vtd, core/lib/mem, core/time, boot/serial
 ;; CAPS
 ;; OWNER saga:domain_backend_seam
 ; ============================================================================
@@ -517,6 +517,11 @@ virtio_domain_rx_poll:
     ret
 
 virtio_domain_link_status:
+    push rdi
+    call nmo_owner_projection
+    pop rdi
+    test edx,edx
+    jnz .observed
     test rdi, rdi
     jz   .down
     cmp  dword [rdi + dev.health], HEALTH_OK
@@ -524,6 +529,7 @@ virtio_domain_link_status:
     cmp  dword [rdi + virtio_domain_ctx.lifecycle], DOMAIN_LIFE_RUNNING
     jne  .down
     mov  eax, (10000 << 8) | 1
+.observed:
     ret
 .down:
     xor  eax, eax

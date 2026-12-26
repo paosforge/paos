@@ -116,3 +116,7 @@ WM_RESTORE_FRESH            equ 1
 WM_RESTORE_NEVER            equ 2
 
 GUI_TOK_WARNING_TEXT        equ 0x00FF6B6B  ; red native label, 7.0+:1 on window body
+
+; Runtime accessibility caption override: maximal luminance contrast.
+GUI_TOK_ACCESS_TEXT equ 0x00FFFFFF
+GUI_TOK_ACCESS_BG equ 0x00000000

@@ -1,7 +1,7 @@
 ;; MODULE gui/terminal_app
 ;; LAYER 6
 ;; EXPORTS terminal_terminal_launch_op, terminal_app_init, terminal_ui_launch, terminal_app_tick, terminal_key_hook, terminal_find_window, terminal_termfeed, terminal_ssh_sink, terminal_wheel, terminal_key_filter, terminal_wheel_hook, terminal_cmd_launch, terminal_cmd_termfeed, terminal_power_refusal
-;; IMPORTS gui/compose_idle, gui/compose_job, svc/clipboard, svc/command_shutdown, gui/interpreter_feed, hv/context_execution, gui/calendar, hv/vmx, sec/session, net/dns, svc/ssh_client, boot/serial, gui/window, gui/vt/vt_engine, core/heap, gui/widget, gui/window_mgmt, gui/wm_pointer, gui/input_route, gui/form_loader, gui/cadence_mark, svc/command, svc/command_auth, svc/command_cons, dev/input/ps2, core/time, gui/power_exec, core/lib/fmt, sec/keyprov
+;; IMPORTS svc/command_scap, gui/compose_idle, gui/compose_job, svc/clipboard, svc/command_shutdown, gui/interpreter_feed, hv/context_execution, gui/calendar, hv/vmx, sec/session, net/dns, svc/ssh_client, boot/serial, gui/window, gui/vt/vt_engine, core/heap, gui/widget, gui/window_mgmt, gui/wm_pointer, gui/input_route, gui/form_loader, gui/cadence_mark, svc/command, svc/command_auth, svc/command_cons, dev/input/ps2, core/time, gui/power_exec, core/lib/fmt, sec/keyprov
 ;; CAPS CAP_GUI
 ;; OWNER saga:msi_terminal_input_ux
 ;
@@ -372,6 +372,34 @@ terminal_ui_launch:
     mov  eax, 1
     ret
 
+;; term_initial_size -> ECX window width, R8D height; clobbers EAX/EDX.
+;; Keep the usual 100x30 grid when it fits. Smaller modes use whole cells
+;; after the frame/insets/scrollbar and taskbar are reserved. App placement
+;; then bounds the preferred origin; the WM's move/resize clamp is unchanged.
+term_initial_size:
+    mov  eax, [rel fb_width]
+    sub  eax, TERM_INSET_X * 2 + TERM_SB_RESERVE
+    mov  edx, 8
+    cmp  eax, edx
+    cmovb eax, edx
+    shr  eax, 3
+    mov  edx, TERM_DEF_COLS
+    cmp  eax, edx
+    cmova eax, edx
+    lea  ecx, [rax * 8 + TERM_INSET_X * 2 + TERM_SB_RESERVE]
+    mov  eax, [rel fb_height]
+    sub  eax, TASKBAR_H + GUI_TITLE_H + TERM_INSET_TOP + TERM_INSET_BOT
+    mov  edx, 32
+    cmp  eax, edx
+    cmovb eax, edx
+    shr  eax, 4
+    mov  edx, TERM_DEF_ROWS
+    cmp  eax, edx
+    cmova eax, edx
+    shl  eax, 4
+    lea  r8d, [rax + GUI_TITLE_H + TERM_INSET_TOP + TERM_INSET_BOT]
+    ret
+
 ;; terminal_open -> EAX WM slot or -1
 terminal_open:
     push rbx
@@ -446,12 +474,11 @@ terminal_open:
     lea  rdi, [r12 + TI_NAME]
     mov  ecx, 9
     rep  movsb
+    call term_initial_size              ; whole cells inside this mode's work area
     lea  rdi, [r12 + TI_NAME]           ; hub: wm_title is the identity (WINTREE, WINCLOSE by name);
                                         ; the program's title is the app label (wm_app_title)
     mov  esi, 180
     mov  edx, 70
-    mov  ecx, TERM_DEF_COLS * 8 + TERM_INSET_X * 2 + TERM_SB_RESERVE
-    mov  r8d, TERM_DEF_ROWS * 16 + GUI_TITLE_H + TERM_INSET_TOP + TERM_INSET_BOT
     mov  r9d, WM_RESTORE_FRESH
     lea  r10, [rel term_title]           ; all copies, independent of caption/buffer
     call wmx_open_app_window
@@ -1965,8 +1992,46 @@ term_repaint_changes:
     call wmx_paint_top_slot             ; preserves RCX/RDX
     cmp  eax, [r12 + TI_WIN]
     pop  rax
-    jne  .no_blink                      ; RCQ-27 L3: only the top terminal blinks (a covered one
-    mov  [r12 + TI_BLINK], dl           ; would cost a full-desktop composite per phase)
+    jne  .no_blink                      ; RCQ-27 L3: only the top Terminal blinks
+    ; Only a decoration-only blink may coalesce. VT output, a moved cursor,
+    ; or a changed viewport still invalidates the ordinary scene immediately.
+    test rcx, rcx
+    jnz  .blink_change
+    mov  edx, [r12 + TI_VIEWOFF]
+    cmp  edx, [r12 + TI_VIEWDRAWN]
+    jne  .blink_change
+    mov  edx, [rax + VT.cx]
+    cmp  edx, [r12 + TI_CURX]
+    jne  .blink_change
+    mov  edx, [rax + VT.cy]
+    cmp  edx, [r12 + TI_CURY]
+    jne  .blink_change
+    cmp  byte [rel fb_compose_live], 0
+    je   .blink_change
+    cmp  byte [rel fb_compose_clip_active], 0
+    jne  .blink_change
+    cmp  byte [rel fb_compose_pending], 0
+    jne  .blink_wait
+    cmp  byte [rel fb_present_pending], 0
+    jne  .blink_wait
+    ; The immutable snapshot needs finite copy turns on this complete frame.
+    ; Pause only the blink, not input, output, scene ownership or SCAP bounds.
+    push rax
+    call scap_snapshot_pending
+    test eax, eax
+    pop  rax
+    jnz  .blink_wait
+    mov  dl, [rel term_blink_now]
+    mov  [r12 + TI_BLINK], dl
+    call fb_compose_defer_periodic
+    jc   .blink_wait
+    or   rcx, 1
+    jmp  .no_blink
+.blink_wait:
+    ret
+.blink_change:
+    mov  dl, [rel term_blink_now]
+    mov  [r12 + TI_BLINK], dl
     or   rcx, 1
 .no_blink:
     mov  edx, [r12 + TI_VIEWOFF]

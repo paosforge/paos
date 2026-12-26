@@ -470,7 +470,7 @@ hp_sector_write:
     mov  rsi, r12
     mov  rdx, 1
     mov  rcx, rbx
-    call blk_write
+    call blk_write_gap                   ; fixed raw sector: the checked entry (no partition)
     test rax, rax
     jnz  .err
     cmp  byte [rel hp_persist_stage], 0

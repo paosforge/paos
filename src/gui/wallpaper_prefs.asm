@@ -1,7 +1,7 @@
 ;; MODULE gui/wallpaper_prefs
 ;; LAYER 6
-;; EXPORTS wallpaper_prefs_scan, wallpaper_prefs_click, wallpaper_prefs_key, wallpaper_prefs_tick, wallpaper_stock_import, wallpaper_stock_choice, wp_ids, wp_live
-;; IMPORTS dev/ps2, gui/start_programs, gui/form_loader, gui/widget, gui/window, gui/widget_image, gui/img/img_core, gui/img/img_source, gui/img/img_cache, gui/config_prefs, sec/session, sec/principal, svc/command, svc/command_auth, boot/boot_esp_guid, fs/vfs
+;; EXPORTS wallpaper_prefs_declare, wallpaper_prefs_reply_retire, wallpaper_prefs_scan, wallpaper_prefs_click, wallpaper_prefs_key, wallpaper_prefs_tick, wallpaper_stock_import, wallpaper_stock_choice, wp_ids, wp_live
+;; IMPORTS svc/command_hook, gui/command_gui, dev/ps2, gui/start_programs, gui/form_loader, gui/widget, gui/window, gui/widget_image, gui/img/img_core, gui/img/img_source, gui/img/img_cache, gui/config_prefs, sec/session, sec/principal, svc/command, svc/command_auth, boot/boot_esp_guid, fs/vfs
 ;; CAPS CAP_GUI
 ;; OWNER rc-codex-av
 ;; CONTEXT: bsp_only
@@ -390,6 +390,212 @@ wp_load:
 .bad:
     mov eax, -1
     ret
+
+; WALLPAPERPREFS_COMMAND_BEGIN
+; Public cached wallpaper state only. No selection, IO, login or pending authority.
+wallpaper_prefs_declare:
+    lea  rdi, [rel str_verb_wallpaperprefs]
+    lea  rsi, [rel cmd_verb_wallpaperprefs]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_wallpaperprefs:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call wallpaper_prefs_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call wallpaper_prefs_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+wallpaper_prefs_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; Read only a current native form, including a minimized window. Never
+; call wallpaper_prefs_scan: it can establish focus. Validate form, title,
+; widget bounds/type/window/visibility/id before reporting its pending choice.
+wallpaper_prefs_read_live:
+    push rbx
+    push r12
+    push r13
+    cmp byte [rel wp_live], 1
+    jne .bad
+    mov r12d, [rel wp_slot]
+    cmp r12d, WM_MAX
+    jae .bad
+    lea rax, [rel wm_state]
+    cmp dword [rax+r12*4], WM_VISIBLE
+    je .form
+    cmp dword [rax+r12*4], WM_MIN
+    jne .bad
+.form:
+    cmp [rel form_active_slot+FORM_WALLPAPERS_INDEX*4], r12d
+    jne .bad
+    lea rax, [rel form_titles+FORM_WALLPAPERS_INDEX*FORM_TITLE_MAX]
+    lea rdx, [rel wm_title]
+    cmp [rdx+r12*8], rax
+    jne .bad
+    xor ebx, ebx
+.widget:
+    lea rax, [rel wp_ids]
+    mov edi, [rax+rbx*4]
+    cmp edi, WGT_MAX
+    jae .bad
+    cmp edi, [rel wgt_count]
+    jae .bad
+    call wgt_slot_ptr
+    cmp [rax+WGI_WIN], r12d
+    jne .bad
+    test dword [rax+WGI_FLAGS], 1
+    jz .bad
+    mov edx, WGT_TYPE_BUTTON
+    test ebx, ebx
+    jnz .type
+    mov edx, WGT_TYPE_LABEL
+.type:
+    cmp [rax+WGI_TYPE], edx
+    jne .bad
+    mov rdx, [rax+WGI_ID]
+    test rdx, rdx
+    jz .bad
+    lea r13, [rel str_wpr_ids]
+    lea r13, [r13+rbx*8]
+    xor ecx, ecx
+.name:
+    mov al, [r13+rcx]
+    cmp al, [rdx+rcx]
+    jne .bad
+    test al, al
+    jz .next
+    inc ecx
+    cmp ecx, 8
+    jb .name
+    jmp .bad
+.next:
+    inc ebx
+    cmp ebx, WP_COUNT
+    jb .widget
+    mov eax, 1
+    jmp .out
+.bad:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; EDI already validated live flag -> EAX cached pending ordinal or UINT32_MAX.
+; This is an observation, never admission to act on the retained local choice.
+wallpaper_prefs_read_pending:
+    test edi, edi
+    jz .none
+    cmp byte [rel wp_pending], 1
+    jne .none
+    movzx eax, byte [rel wp_pick]
+    cmp eax, 10
+    ja .none
+    mov edx, [rel wp_pending_slot]
+    cmp edx, [rel wp_slot]
+    jne .none
+    lea rdx, [rel wp_ids+4]
+    mov edx, [rdx+rax*4]
+    cmp edx, [rel wp_pending_widget]
+    jne .none
+    ret
+.none:
+    mov eax, -1
+    ret
+
+wallpaper_prefs_reply:
+    push rbx
+    push r12
+    sub rsp, 8
+    call wallpaper_prefs_read_live
+    mov r12d, eax
+    mov edi, eax
+    call wallpaper_prefs_read_pending
+    mov ebx, eax
+    lea rdi, [rel str_wpr_live]
+    call gui_out_str
+    mov edi, r12d
+    call gui_out_dec
+    lea rdi, [rel str_wpr_choice]
+    call gui_out_str
+    movzx edi, byte [rel wallpaper_stock_choice]
+    cmp edi, 10
+    jbe .choice
+    mov edi, -1
+.choice:
+    call gui_out_dec
+    lea rdi, [rel str_wpr_pending]
+    call gui_out_str
+    xor edi, edi
+    cmp ebx, -1
+    je .pending
+    mov edi, 1
+.pending:
+    call gui_out_dec
+    lea rdi, [rel str_wpr_pending_choice]
+    call gui_out_str
+    mov edi, ebx
+    call gui_out_dec
+    lea rdi, [rel str_wpr_restore]
+    call gui_out_str
+    movzx edi, byte [rel wp_restore]
+    cmp edi, 1
+    jbe .restore
+    mov edi, -1
+.restore:
+    call gui_out_dec
+    mov byte [rel gui_out_ready], 1
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+str_verb_wallpaperprefs: db "WALLPAPERPREFS", 0
+str_wpr_live: db " WALLPAPERPREFS live=", 0
+str_wpr_choice: db " stock_choice=", 0
+str_wpr_pending: db " pending=", 0
+str_wpr_pending_choice: db " pending_choice=", 0
+str_wpr_restore: db " restore_pending=", 0
+str_wpr_ids:
+    db "state",0,0,0
+    db "pick0",0,0,0
+    db "pick1",0,0,0
+    db "pick2",0,0,0
+    db "pick3",0,0,0
+    db "pick4",0,0,0
+    db "pick5",0,0,0
+    db "pick6",0,0,0
+    db "pick7",0,0,0
+    db "pick8",0,0,0
+    db "pick9",0,0,0
+    db "pick10",0,0
+; WALLPAPERPREFS_COMMAND_END
 
 wp_s_saved: db 'Saved',0
 wp_s_runtime: db 'Applied until restart; save failed',0

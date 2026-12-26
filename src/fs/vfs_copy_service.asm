@@ -1,7 +1,7 @@
 ;; MODULE fs/vfs_copy_service
 ;; LAYER 4
-;; EXPORTS vfs_copy_service_register, vfs_copy_service_ops, vfs_copy_service_snapshot, vfs_copy_service_state, vfs_copy_service_bind_job
-;; IMPORTS fs/vfs, fs/storage_access, fs/guest_volume, hv/filesystem_domain, hv/filesystem_wire
+;; EXPORTS vfs_copy_service_reason, vfs_copy_service_reason_reset, vfs_copy_service_register, vfs_copy_service_ops, vfs_copy_service_snapshot, vfs_copy_service_state, vfs_copy_service_bind_job
+;; IMPORTS fs/vfs, fs/storage_access, fs/guest_volume, fs/ntfs_disk, hv/filesystem_domain, hv/filesystem_wire, fs/blockdev, fs/volume_pin
 ;; CAPS CAP_BLOCK_READ, CAP_BLOCK_WRITE
 ;; OWNER saga:storage
 ;; CONTEXT: bsp_only
@@ -12,6 +12,203 @@
 ; vfs_copy_service_register(profile*, lease136*, native FSG1*) -> mount/-1.
 ; A mount is configured once per boot. Reuse requires a later explicit lifecycle
 ; extension; failure/uncertainty never authorizes another START here.
+
+; FSSERVICE extent rule (rc-root 2026-12-17 21:01). By what the extent holds:
+;   NTFS ("NTFS    " at byte 3 of its first sector): public builds never (Peter
+;     decision 10: NTFS is read-only in 0.1). Lab builds: first the board pins
+;     with the extent's own disk GUID, partition GUID, start and size, exactly
+;     as the FAT/exFAT/ext/NTFS sinks pass them (volume_pin_admits), and
+;     the protected boards refuse every NTFS extent (volume_pin_ntfs_board). Then:
+;       on a pinned board (the MSI, rc-root 21:19) the exact pin is the
+;       ownership authority in place of the label, and \Windows\System32 still
+;       refuses: the extent must be the FSNTFS-bound ntfs0 mount whose own
+;       lookup found no System32 (ntfs_disk_extent_windows), else refused
+;       with " ERR volume_unchecked";
+;       on every other board only the mounted, PaOS-marked, non-Windows,
+;       write-armed ntfs0 extent (ntfs_disk_extent_paos).
+;     The lease GUIDs used here are the ones guest_volume_acquire (gv_probe_gpt)
+;     binds to the live CRC-checked GPT at BEGIN, before START.
+;   ext2/3/4 (superblock magic 0xEF53 at byte 1080): public builds never; lab
+;     builds as before.
+;   Anything else (FAT32, exFAT, blank): exactly as before.
+;   An extent that cannot be read refuses.
+%define FSVC_PUBLIC 0
+%ifdef PAOS_PUBLIC_BUILD
+%if PAOS_PUBLIC_BUILD != 0
+%define FSVC_PUBLIC 1
+%endif
+%endif
+FSVC_CLASS_OTHER equ 0
+FSVC_CLASS_NTFS  equ 1
+FSVC_CLASS_EXT   equ 2
+FSVC_PROBE_MAX   equ 4096
+%ifndef FSVC_R_NONE                  ; fsvc_reason: the typed word of the last refusal
+%define FSVC_R_NONE      0            ; (also read by svc/command_fs_service; same values)
+%define FSVC_R_READ_ONLY 1
+%define FSVC_R_NOT_PAOS  2
+%define FSVC_R_WINDOWS   3
+%define FSVC_R_BOARD     4
+%define FSVC_R_UNCHECKED 5
+%endif
+
+; fsvc_extent_rule(RDI = lease136*) -> RAX 0 admitted, -1 refused (fsvc_reason
+; names a typed refusal); fsvc_probe_class = what the extent holds now. Reads
+; up to two sectors (never writes). Preserves RBX, R12-R15.
+fsvc_extent_rule:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp,8
+    mov r14,rdi
+    mov rbx,[rdi]
+    mov r12,[rdi+16]
+    mov r13,[rdi+24]
+    mov byte [rel fsvc_probe_class],FSVC_CLASS_OTHER
+    mov byte [rel fsvc_reason],FSVC_R_NONE
+    test rbx,rbx
+    jz .no
+    mov rax,[rbx+dev.info]
+    test rax,rax
+    jz .no
+    mov ecx,[rax+blk_info.logical_sector_bytes]
+    test ecx,ecx
+    jnz .ss
+    mov ecx,[rax+blk_info.sector_size]
+.ss:
+    cmp ecx,512
+    jb .no
+    cmp ecx,FSVC_PROBE_MAX
+    ja .no
+    test ecx,511
+    jnz .no
+    mov [rel fsvc_probe_ss],ecx
+    mov rdi,rbx
+    mov rsi,r12
+    mov edx,1
+    lea rcx,[rel fsvc_probe]
+    call blk_read
+    test rax,rax
+    jnz .no
+    mov rax,0x202020205346544E           ; "NTFS    " OEM id at byte 3
+    cmp [rel fsvc_probe+3],rax
+    je .ntfs
+    mov eax,1024                          ; ext superblock: byte 1024 of the extent
+    xor edx,edx
+    div dword [rel fsvc_probe_ss]
+    mov [rel fsvc_probe_off],edx
+    lea rsi,[r12+rax]
+    mov rdi,rbx
+    mov edx,1
+    lea rcx,[rel fsvc_probe]
+    call blk_read
+    test rax,rax
+    jnz .no
+    mov eax,[rel fsvc_probe_off]
+    lea rcx,[rel fsvc_probe]
+    cmp word [rcx+rax+56],0xEF53
+    je .ext
+.yes:
+    xor eax,eax
+    jmp .out
+.ext:
+    mov byte [rel fsvc_probe_class],FSVC_CLASS_EXT
+%if FSVC_PUBLIC
+    mov byte [rel fsvc_reason],FSVC_R_READ_ONLY
+    jmp .no                               ; ext is read-only in a public 0.1 build
+%else
+    jmp .yes
+%endif
+.ntfs:
+    mov byte [rel fsvc_probe_class],FSVC_CLASS_NTFS
+    mov rdi,r14
+    call fsvc_ntfs_admit
+    test rax,rax
+    jnz .no
+    jmp .yes
+.no:
+    mov rax,-1
+.out:
+    add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; fsvc_ntfs_admit(RDI = lease136*) -> RAX 0 / -1 with fsvc_reason. No IO: the
+; board identity, the lease and the NTFS mount's recorded facts only, so
+; fsvc_armed can ask again. Preserves RBX, R12-R15.
+fsvc_ntfs_admit:
+%if FSVC_PUBLIC
+    mov byte [rel fsvc_reason],FSVC_R_READ_ONLY
+    mov rax,-1                            ; NTFS is read-only in a public 0.1 build
+    ret
+%else
+    push rbx
+    mov rbx,rdi
+    mov rdi,[rbx]                         ; the pins, with this extent's own identity
+    lea rsi,[rbx+32]
+    lea rdx,[rbx+48]
+    mov rcx,[rbx+16]
+    mov r8,[rbx+24]
+    call volume_pin_admits
+    test rax,rax
+    jnz .board
+    call volume_pin_ntfs_board            ; the protected boards: no NTFS extent at all
+    test rax,rax
+    jnz .board
+    call volume_pin_machine
+    cmp eax,VOLUME_PIN_MSI
+    je .pinned
+    mov rdi,[rbx]
+    mov rsi,[rbx+16]
+    mov rdx,[rbx+24]
+    call ntfs_disk_extent_paos            ; label, no System32, armed ntfs0
+    test rax,rax
+    jz .yes
+    mov rdi,[rbx]
+    mov rsi,[rbx+16]
+    mov rdx,[rbx+24]
+    call ntfs_disk_extent_windows
+    cmp rax,1
+    je .windows
+    mov byte [rel fsvc_reason],FSVC_R_NOT_PAOS
+    jmp .no
+.pinned:
+    mov rdi,[rbx]                         ; the pin matched: ownership; System32 still refuses
+    mov rsi,[rbx+16]
+    mov rdx,[rbx+24]
+    call ntfs_disk_extent_windows
+    test rax,rax
+    jz .yes
+    cmp rax,1
+    je .windows
+    mov byte [rel fsvc_reason],FSVC_R_UNCHECKED ; no FSNTFS mount of it, or an incomplete lookup
+    jmp .no
+.windows:
+    mov byte [rel fsvc_reason],FSVC_R_WINDOWS
+    jmp .no
+.board:
+    mov byte [rel fsvc_reason],FSVC_R_BOARD
+.no:
+    mov rax,-1
+    pop rbx
+    ret
+.yes:
+    xor eax,eax
+    pop rbx
+    ret
+%endif
+
+; vfs_copy_service_reason -> EAX FSVC_R_* of the last extent refusal (0 none).
+vfs_copy_service_reason:
+    movzx eax,byte [rel fsvc_reason]
+    ret
+
+vfs_copy_service_reason_reset:
+    mov byte [rel fsvc_reason],FSVC_R_NONE
+    ret
 
 vfs_copy_service_register:
     push rbx
@@ -36,6 +233,13 @@ vfs_copy_service_register:
     call storage_access_request_intent
     cmp eax,SA_INTENT_SPECIAL
     jne .bad
+    ; The extent rule above (gv_probe_gpt itself admits any fixed GPT type).
+    mov rdi,r12
+    call fsvc_extent_rule
+    test rax,rax
+    jnz .bad
+    movzx eax,byte [rel fsvc_probe_class]
+    mov [rel fsvc_class],al
     call vfs_copy_busy
     test eax,eax
     jnz .bad
@@ -158,6 +362,13 @@ fsvc_armed:
     jne .no
     cmp dword [rel fsvc_used],0
     jne .no
+    cmp byte [rel fsvc_class],FSVC_CLASS_NTFS
+    jne .class_ok
+    lea rdi,[rel fsvc_volume]            ; an NTFS extent: the same admission, no IO
+    call fsvc_ntfs_admit
+    test rax,rax
+    jnz .no
+.class_ok:
     mov eax,1
     jmp .out
 .no:
@@ -228,6 +439,10 @@ fsvc_copy:
     movzx ecx,word [rel fsvc_grant+94]
     call fsvc_name_equal
     test eax,eax
+    jnz .bad
+    lea rdi,[rel fsvc_volume]          ; the extent rule again, on what it holds now
+    call fsvc_extent_rule
+    test rax,rax
     jnz .bad
     mov dword [rel fsvc_used],1        ; unknown START cannot be reoffered
     mov rdi,[rel fsvc_profile]
@@ -622,3 +837,15 @@ fsvc_terminal_reply: times 256 db 0
 fsvc_identity: times 320 db 0
 %endmacro
 WDATA_DEFER WDATA_fs_copy_service
+
+%macro WDATA_BSS_fs_copy_service_rule 0
+fsvc_class: resb 1                    ; FSVC_CLASS_* of the registered extent
+fsvc_reason: resb 1                   ; FSVC_R_* of the last extent refusal
+fsvc_probe_class: resb 1
+alignb 4
+fsvc_probe_ss: resd 1
+fsvc_probe_off: resd 1
+alignb 8
+fsvc_probe: resb FSVC_PROBE_MAX
+%endmacro
+WDATA_BSS_DEFER WDATA_BSS_fs_copy_service_rule

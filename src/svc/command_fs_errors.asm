@@ -23,6 +23,9 @@ fs_mutation_reason:
     lea rdx, [rel nt_op_mutate_path]
     cmp rax, rdx
     jne .unknown
+    call fs_ntfs_volume_reason_authorized ; OWNER+SPECIAL only: a Windows/unmarked volume says so
+    test rdi, rdi
+    jnz .out
     mov eax, [rel nt_path_refusal]
     lea rdi, [rel fs_tx_path_long]
     cmp eax, NT_PATH_LONG
@@ -32,6 +35,9 @@ fs_mutation_reason:
     je .out
     lea rdi, [rel fs_tx_missing]
     cmp eax, NT_PATH_MISSING
+    je .out
+    lea rdi, [rel fs_tx_dir_full]
+    cmp eax, NT_PATH_FULL
     je .out
     jmp .unknown
 .exfat:
@@ -97,6 +103,11 @@ fs_mutation_mount_reason:
     call storage_access_request_intent
     cmp eax, SA_INTENT_SPECIAL
     jne .exact
+    call fs_ntfs_volume_reason           ; an unarmed NTFS volume that is not PaOS's
+    test rdi, rdi
+    jz .not_ntfs_volume
+    ret
+.not_ntfs_volume:
     mov edi, [rel vfs_disk_handle]
     call vfs_mount_ptr
     test rax, rax
@@ -124,6 +135,65 @@ fs_mutation_mount_reason:
 .exact:
     lea rdi, [rel fs_tx_exact]
     ret
+
+; NTFS ownership gate (rc-root 2026-12-17): RDI = a typed suffix when the
+; FS-verb mount is ntfs0 and it is not a writable PaOS lab volume, else 0.
+; ntfs_disk_volume_fact: 0 PaOS, 1 \Windows\System32, 2 not PaOS-marked
+; (or unknown), 3 board pinned, -1 not an NTFS mount. Observation only.
+fs_ntfs_volume_reason:
+    call ntfs_disk_volume_fact
+    lea rdi, [rel fs_tx_vol_windows]
+    cmp eax, 1
+    je .out
+    lea rdi, [rel fs_tx_vol_not_paos]
+    cmp eax, 2
+    je .out
+    lea rdi, [rel fs_tx_vol_board]
+    cmp eax, 3
+    je .out
+    xor edi, edi
+.out:
+    ret
+
+; The same, only for this request's OWNER+SPECIAL authority (the facts are not
+; shown to a caller who could not have written). RDI = typed suffix or 0.
+fs_ntfs_volume_reason_authorized:
+    call storage_access_request_owner
+    cmp eax, 1
+    jne .none
+    call storage_access_request_intent
+    cmp eax, SA_INTENT_SPECIAL
+    jne .none
+    jmp fs_ntfs_volume_reason
+.none:
+    xor edi, edi
+    ret
+
+; FSCOPY's pre-BEGIN refusal keeps its " BEGIN=0" (no job began). RDI = typed or 0.
+fs_ntfs_copy_reason:
+    call fs_ntfs_volume_reason_authorized
+    test rdi, rdi
+    jz .out
+    mov rdx, rdi
+    lea rdi, [rel fs_tx_vol_windows_b0]
+    lea rax, [rel fs_tx_vol_windows]
+    cmp rdx, rax
+    je .out
+    lea rdi, [rel fs_tx_vol_not_paos_b0]
+    lea rax, [rel fs_tx_vol_not_paos]
+    cmp rdx, rax
+    je .out
+    lea rdi, [rel fs_tx_vol_board_b0]
+.out:
+    ret
+
+fs_tx_vol_windows: db " ERR volume_windows",0      ; the volume holds \Windows\System32
+fs_tx_vol_not_paos: db " ERR volume_not_paos",0    ; no exact PAOS-LAB mark (or unknown)
+fs_tx_vol_board: db " ERR volume_board_pinned",0   ; this board admits no NTFS write
+fs_tx_vol_unchecked: db " ERR volume_unchecked",0  ; pinned extent, no FSNTFS System32 lookup of it
+fs_tx_vol_windows_b0: db " ERR volume_windows BEGIN=0",0
+fs_tx_vol_not_paos_b0: db " ERR volume_not_paos BEGIN=0",0
+fs_tx_vol_board_b0: db " ERR volume_board_pinned BEGIN=0",0
 
 fs_fat_mutation_reason:
     lea  rdi, [rel fs_tx_io]
@@ -176,3 +246,4 @@ fs_fat_mutation_reason:
 
 fs_tx_path_long: db " ERR path_too_long",0
 fs_tx_read_only: db " ERR read_only",0
+fs_tx_dir_full: db " ERR directory_full",0   ; NTFS parent index has no room; no write was made

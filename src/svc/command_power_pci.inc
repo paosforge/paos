@@ -15,6 +15,9 @@
 ; Caller is the existing IF-clear storage boundary, immediately after predicate.
 ; Private committed local BOOT LINUX executor only. No call/TTL/budget change.
 command_power_return_pci:
+%ifdef PAOS_LAB_CHANNEL
+    call po_pci
+%endif
     pushfq
     push rax
     push rcx

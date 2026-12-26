@@ -1,6 +1,6 @@
 > **Pre-0.1 preview. Source for reading only.**
 > This is a snapshot of the PaOS source code, published before the first release (0.1 Preview).
-> The tagged test results in this snapshot cover six specific reference machines (listed below).
+> The tagged test results in this snapshot cover specific reference machines: six for most results, and all eight of the current fleet for one (see below).
 > It is **not installable on general hardware**, and there are no downloads here.
 > We are not accepting pull requests yet. See [CONTRIBUTING.md](CONTRIBUTING.md) for the ways you can help now.
 
@@ -20,12 +20,12 @@ Website: https://paosforge.com · Simulator: https://paosforge.com/simulator/
 
 ## What this repository is
 
-- A **one-way snapshot** of the source, copied from our private development system. This is snapshot 13: source version 0.0.328, an engineering build of 2026-11-27.
+- A **one-way snapshot** of the source, copied from our private development system. This is snapshot 14: source version 0.0.329, an engineering build of 2026-12-22.
 - It has **no development history**. Each new snapshot is added as one new commit on top of the last.
 - It contains the OS source, the programs that run inside the Linux virtual machines, the SDK, the generators for the font, Unicode, text and input-method tables, the third-party sources those use, and the license files.
 - It does **not** contain our test lab tools, internal notes, prebuilt boot files or signing keys.
 
-**What changed, December 20, 2026:** this weekly refresh keeps snapshot 12's source, from the latest row-tagged checkpoint of November 28. No newer row tag has been added, and the required scope remains 48 items. The current release test fleet has grown to eight machines. Existing tagged results retain their original six-machine scope; they do not establish results on the two additional machines or on the current engineering build.
+**What changed, December 23, 2026:** this snapshot moves the source to version 0.0.329, the build with the newest row-tagged result. Authenticated remote control (incoming SSH) is the first required item with tagged results on all eight machines of the current fleet, all on that one build. The required scope is 47 items, a corrected count (earlier snapshots said 48). The 18 earlier tagged results keep their original six-machine scope and their own builds; they do not certify this build.
 
 ## What it is not
 
@@ -36,21 +36,23 @@ Website: https://paosforge.com · Simulator: https://paosforge.com/simulator/
 
 ## Where things stand
 
-PaOS 0.1 is defined as 48 required items. Open checks that apply to the whole fleet now require all eight reference machines on one build; machine-specific checks keep their stated applicability. Existing tagged results retain the definitions under which they were completed, including the exceptions and emulator-equivalent checks noted below.
-As of December 20, **18 of 48** have tagged closure results from the former six-machine fleet. Those results belong to their tagged builds; they do not certify all 18 items on the current engineering build or on all eight machines. Current testing remains in progress.
+PaOS 0.1 is defined as 47 required items (a corrected count; earlier snapshots said 48). Open checks that apply to the whole fleet now require all eight reference machines on one build; machine-specific checks keep their stated applicability. Existing tagged results retain the definitions under which they were completed, including the exceptions and emulator-equivalent checks noted below.
+As of December 23, **19 of 47** have tagged closure results: 18 from the former six-machine fleet, and one, authenticated remote control, on all eight current machines. Each result belongs to its tagged build; the 18 earlier results do not certify the current engineering build or the two added machines. Current testing remains in progress.
 
 Closed so far are mostly the low-level foundations, as tested on the six machines covered by those tags: one image that boots on all six machines, the core Secure Boot chain (the full try-and-install journey isn't checked yet), recovery from a bad boot, use of all processor cores, hardware discovery, interrupts and clocks, memory protection, hardware error handling, the common driver framework, the old separate Console retired from view in favour of Terminal (hidden, with no Start entry; a protected recovery path stays), the cryptography and identity base, disk sector geometry checks, system information including the device name, signed-module and bundle admission checks, wired networking checks, TCP retry and timeout handling, and multicore scheduling for scaling, fairness and idle.
 For disk sector geometry, 512-byte transfers passed on four machines; that check was not applicable on the Dell and HP. Refusing unsupported 4Kn geometry before I/O and keeping refused geometry out of the healthy state passed using emulator-equivalent checks, not real 4Kn disks. One transfer result was regraded from its saved original after a grader correction. Broader disk compatibility is planned for 0.2. System information passed its checks on all six machines, including the measured device name.
 
 Signed modules and bundles passed 30 checks on one build across all six machines: signature checking, declared trust anchors, admission permissions, and safe refusal of missing isolation or invalid signatures. These checks do not establish the broader app kit: persistence, larger multi-script bundles, richer widgets and events, mail, and clipboard refinements remain 0.1 work.
 
-Wired networking passed four frozen checks on all six machines (24 results), and TCP retry, timeout, cancellation and cleanup passed six checks on all six (36 results). Multicore scheduling passed eleven checks on all six (66 results), covering scaling, responsiveness, fairness and idle. Inference scaling remains optional 0.1 stretch work, outside these closure checks. Network Monitor and SSH remain in progress.
+Wired networking passed four frozen checks on all six machines (24 results), and TCP retry, timeout, cancellation and cleanup passed six checks on all six (36 results). Multicore scheduling passed eleven checks on all six (66 results), covering scaling, responsiveness, fairness and idle. Inference scaling remains optional 0.1 stretch work, outside these closure checks. Network Monitor, SSH out, and SSH in staying off until you add your own key remain in progress.
+
+Authenticated remote control over incoming SSH passed nine checks on all eight current machines on one engineering build (72 results). The checks cover keeping the existing command set, the included SSH server, who may connect, what they may target and do, refusal of replayed requests, and that remote access works whether or not the console is locked and never unlocks the desktop. One of the nine checks covers authenticated UDP control, a lab-only interface that the public image leaves out. The release build itself is checked again before release.
 
 Headless boot and operation (without an attached display) remains an **open** 0.1 requirement.
 
 The other desktop apps, the Linux guest, broader storage and networking features, and the Try/install journey are **still open**.
 
-## The six machines covered by the tagged results
+## The machines covered by the tagged results
 
 | Machine | Type |
 |---|---|
@@ -61,7 +63,7 @@ The other desktop apps, the Linux guest, broader storage and networking features
 | MSI desktop | Desktop, Intel |
 | Reatan A8 | Mini PC, AMD |
 
-These are the six machines covered by the tagged results above. The current test fleet has eight machines; this snapshot claims no completed checks on the two additions and makes no promise about other PCs.
+These six machines are covered by the 18 earlier tagged results. The current test fleet has eight machines: authenticated remote control is the one tagged result that also covers the two additions. This snapshot makes no promise about other PCs.
 
 ## Reading the code
 

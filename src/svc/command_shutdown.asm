@@ -1,7 +1,7 @@
 ;; MODULE svc/command_shutdown
 ;; LAYER 5
-;; EXPORTS command_shutdown_request, command_shutdown_take, command_shutdown_failed, command_power_return_bootwin, command_power_return_commit, command_power_return_trace, command_power_return_ahci, command_power_return_nvme, command_power_return_nvme_lifetime, command_power_return_nvme_completion, command_power_return_nic, command_power_return_nic_warm, command_power_return_native_nic, command_power_return_work, command_power_return_pci, command_power_return_usb, command_power_return_event, command_power_return_local_begin, command_power_return_local_answer, command_power_return_terminal, power_button_presses_routed, power_button_presses_logged
-;; IMPORTS core/lib/fmt, boot/header, boot/beacon, core/build_id, svc/command_auth, boot/boot_v2_handoff, boot/boot_v2_health, boot/serial, core/time
+;; EXPORTS command_power_observe_begin, command_power_observe_end, command_power_observe_restart_preflight, command_power_observe_terminal_preflight, command_shutdown_request, command_shutdown_take, command_shutdown_failed, command_power_return_bootwin, command_power_return_commit, command_power_return_trace, command_power_return_ahci, command_power_return_nvme, command_power_return_nvme_lifetime, command_power_return_nvme_completion, command_power_return_nic, command_power_return_nic_warm, command_power_return_native_nic, command_power_return_work, command_power_return_pci, command_power_return_usb, command_power_return_event, command_power_return_local_begin, command_power_return_local_answer, command_power_return_terminal, power_button_presses_routed, power_button_presses_logged
+;; IMPORTS dev/blk/ahci, core/percpu_stack, core/lib/fmt, boot/header, boot/beacon, core/build_id, svc/command_auth, boot/boot_v2_handoff, boot/boot_v2_health, boot/serial, core/time
 ;; CAPS
 ;; OWNER saga:rc_power
 ; ============================================================================
@@ -341,3 +341,5 @@ WDATA_BSS_DEFER WDATA_svc_command_shutdown_0
 %include "svc/command_power_return.inc"
 %include "svc/command_power_pci.inc"
 %include "svc/command_power_usb.inc"
+
+%include "svc/command_power_observe.inc"

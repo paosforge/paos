@@ -5,8 +5,8 @@
 %include "hv/boot_guest_lab_profile.inc"
 
 ;; LAYER 5
-;; EXPORTS hv_linux_host_progress, hv_vcon_irq_pend, hv_linux_uart, hv_uart_thre, hv_last_tick_tsc, hv_tick_inj_ct, hv_linux_kernel_size, hv_linux_initrd_size, hv_linux_initrd_gpa, hv_guest_panic_request, hv_panic_armed, hv_panic_injected, hv_panic_text, hv_terminal_status, hv_terminal_poll, hv_terminal_attach, hv_terminal_read, hv_terminal_write, hv_terminal_resize, hv_terminal_detach, hv_linux_exit_hex, hv_linux_exits, hv_linux_host_slices, hv_linux_mb_token, hv_linux_mb_gen, hv_vcon_pmr_bind, hv_vcon_pmr_stop, hv_vcon_pmr_unbind, hv_vcon_pmr_retry, hv_media_guest_select, hv_media_guest_launch, hv_media_window_release, hv_linux_boot_start, hv_linux_boot_poll, hv_linux_load_yield, hv_vmx_detect, hv_guest_linux_start, hv_linux_region, hv_linux_region_capacity, hv_linux_region_resident, hv_linux_gpr, hv_linux_exit_dispatch, hv_linux_host_slice, hv_linux_save_host_msrs, hv_linux_restore_host, hv_linux_restore_host_quiet, hv_linux_host_xsave, hv_linux_xcr0_to_host, hv_linux_xcr0_to_guest, hv_linux_vector_scrub, hv_linux_cr_gpr_map, hv_linux_arm_deadline, hv_linux_wrmsr_rax, hv_launch_mode, hv_launches, hv_launch_rflags, hv_launch_cr0, hv_launch_cr4, hv_launch_hcr0, hv_launch_hcr4, hv_first_ud_bitmap_value, hv_first_ud_latch_arm, hv_vmx_enable, hv_vmx_setup, hv_vmx_map, hv_vmx_launch, hv_vmx_exit_dispatch, hv_vmx_selftest, hv_vmx_can_inject_extint, hv_vmx_inject_extint, hv_vmx_intr_window, hv_vmx_slat_flush, hv_vmx_slat_bits, hv_vmx_guest_cr3, hv_vmx_guest_read, hv_w, hv_register_verbs, hv_status_line, hv_out_ready, hv_out_buf, hv_out_reset, hv_out_str, hv_out_dec, hv_tok_is, hv_skip_spaces, hv_vcon_pmr_bound, hv_vcon_pmr_pending, hv_vcon_pmr_fault, hv_vmx_present, hv_vmxon_ok, hv_ept_built, hv_linux_kboot, hv_guest_launched, hv_guest_booted, hv_guest_launched_ms, hv_vcon_ready, hv_linux_running, hv_linux_vmx_live, hv_linux_eptp, hv_linux_run_req, hv_linux_stop_req, hv_linux_task_started, hv_linux_start_active, hv_linux_start_gen, hv_linux_start_consumed, hv_linux_run_start_tsc, hv_linux_panicked, hv_guest_linux_request_start, hv_guest_linux_task, hv_linux_gpa2hva, hv_linux_gva2hva, hv_vcon_rx_line, hv_vcon_q_ready, hv_vcon_capture_len, hv_vcon_capture_overflow, hv_vcon_capture, hv_vcon_proof_roll_begin, hv_vcon_proof_roll_finish, hv_vcon_proof_roll_abort, hv_vcon_proof_roll_state_reset, hv_vcon_proof_roll_fixture_selftest, hv_vcon_proof_roll_fixture_ok, hv_linux_load_err, hv_launch_refused, hv_launch_vmcsfail, hv_launch_vmxonfail, hv_instr_err, hv_vmwrite_fails, hv_exit_reason, hv_guestcpu_run_tsc_accum, hv_guestcpu_last_progress_tsc, hv_guestcpu_interrupts, hv_guestcpu_halt_wakes, hv_guestcpu_faults, hv_linux_ept_classify, hv_linux_ept_note_decode, hv_ept_exit_gpa, hv_ept_exit_qual, hv_ept_exit_rip, hv_ept_exit_gla, hv_ept_exit_insn, hv_ept_exit_gen, hv_ept_exit_ilen, hv_ept_exit_insn_len, hv_ept_exit_decode_len, hv_ept_exit_access, hv_ept_exit_decode, hv_ept_exit_class, hv_ept_exit_action, hv_ept_exit_bar_match, hv_first_ud_fixture_selftest, hv_first_ud_fixture_ok, hv_first_ud_fixture_stage, hv_first_ud_valid, hv_first_ud_info, hv_first_ud_error, hv_first_ud_idt_info, hv_first_ud_idt_error, hv_first_ud_rip, hv_first_ud_rsp, hv_first_ud_rflags, hv_first_ud_cr2, hv_first_ud_cr3, hv_first_ud_cr4, hv_first_ud_cs, hv_first_ud_gen, hv_first_ud_ordinal, hv_first_ud_no_reinject, hv_first_ud_exit_reason, hv_first_ud_walker_valid, hv_first_ud_page_size, hv_first_ud_gpa, hv_first_ud_offset, hv_first_ud_pml4e, hv_first_ud_pdpte, hv_first_ud_pde, hv_first_ud_pte, hv_first_ud_insn_len, hv_first_ud_console_len, hv_first_ud_console_overflow, hv_first_ud_bitmap_requested, hv_first_ud_bitmap_readback, hv_first_ud_first_r0_info, hv_first_ud_first_r0_gen, hv_first_ud_insn, hv_first_ud_gpr, hv_first_ud_console
-;; IMPORTS boot/guest_source_preload, hv/amdvi_guest, hv/amdvi, hv/a1_dell_route, hv/a1_dell_pio, hv/driver_domain_restart, hv/interpreter_execution, hv/context_execution, hv/boundary_execution, hv/guest_transport, hv/vcpu_svm_dispatch, svc/command_auth, hv/vcpu_status, hv/vcpu_observe, hv/vcpu_start_admit, hv/vcpu_start_close, hv/vcpu_write_guard, hv/vcpu_bsp_context, hv/vcpu_bsp_state, hv/vcpu_bsp, hv/vcpu_ap, hv/vcpu_ap_run, hv/boundary, hv/warm_lifecycle, media/pmr1_host_private, boot/boot_v2_handoff, boot/boot_esp_guid, boot/header, hv/guest_power, boot/serial, boot/gdt, core/dma, core/memmap, core/time, core/sched, svc/command, svc/command_udp, fs/vfs, svc/command_guestfile, hv/vtd, hv/guest_surface, hv/cdp_bridge, hv/domain_channel, hv/hv_ops, hv/guestdisplay, hv/svm, hv/vm_profile, hv/guestentropy, hv/guestrestore, hv/guestsnap, hv/pad_channel, hv/pci_assign, core/memory_budget, hv/input_domain_command, hv/driver_domain, hv/wifi_channel, hv/guestwifi, hv/nic_observation, hv/capability_observation, svc/runtime_progress
+;; EXPORTS hv_linux_initrd_step, hv_linux_initrd_done, hv_linux_initrd_total, hv_linux_host_progress, hv_vcon_irq_pend, hv_linux_uart, hv_uart_thre, hv_last_tick_tsc, hv_tick_inj_ct, hv_linux_kernel_size, hv_linux_initrd_size, hv_linux_initrd_gpa, hv_guest_panic_request, hv_panic_armed, hv_panic_injected, hv_panic_text, hv_terminal_status, hv_terminal_poll, hv_terminal_attach, hv_terminal_read, hv_terminal_write, hv_terminal_resize, hv_terminal_detach, hv_linux_exit_hex, hv_linux_exits, hv_linux_host_slices, hv_linux_mb_token, hv_linux_mb_gen, hv_vcon_pmr_bind, hv_vcon_pmr_stop, hv_vcon_pmr_unbind, hv_vcon_pmr_retry, hv_media_guest_select, hv_media_guest_launch, hv_media_window_release, hv_linux_boot_start, hv_linux_boot_poll, hv_linux_load_yield, hv_vmx_detect, hv_guest_linux_start, hv_linux_region, hv_linux_region_capacity, hv_linux_region_resident, hv_linux_gpr, hv_linux_exit_dispatch, hv_linux_host_slice, hv_linux_save_host_msrs, hv_linux_restore_host, hv_linux_restore_host_quiet, hv_linux_host_xsave, hv_linux_xcr0_to_host, hv_linux_xcr0_to_guest, hv_linux_vector_scrub, hv_linux_cr_gpr_map, hv_linux_arm_deadline, hv_linux_wrmsr_rax, hv_launch_mode, hv_launches, hv_launch_rflags, hv_launch_cr0, hv_launch_cr4, hv_launch_hcr0, hv_launch_hcr4, hv_first_ud_bitmap_value, hv_first_ud_latch_arm, hv_vmx_enable, hv_vmx_setup, hv_vmx_map, hv_vmx_launch, hv_vmx_exit_dispatch, hv_vmx_selftest, hv_vmx_can_inject_extint, hv_vmx_inject_extint, hv_vmx_intr_window, hv_vmx_slat_flush, hv_vmx_slat_bits, hv_vmx_guest_cr3, hv_vmx_guest_read, hv_w, hv_register_verbs, hv_status_line, hv_out_ready, hv_out_buf, hv_out_reset, hv_out_str, hv_out_dec, hv_tok_is, hv_skip_spaces, hv_vcon_pmr_bound, hv_vcon_pmr_pending, hv_vcon_pmr_fault, hv_vmx_present, hv_vmxon_ok, hv_ept_built, hv_linux_kboot, hv_guest_launched, hv_guest_booted, hv_guest_launched_ms, hv_vcon_ready, hv_linux_running, hv_linux_vmx_live, hv_linux_eptp, hv_linux_run_req, hv_linux_stop_req, hv_linux_task_started, hv_linux_start_active, hv_linux_start_gen, hv_linux_start_consumed, hv_linux_run_start_tsc, hv_linux_panicked, hv_guest_linux_request_start, hv_guest_linux_task, hv_linux_gpa2hva, hv_linux_gva2hva, hv_vcon_rx_line, hv_vcon_q_ready, hv_vcon_capture_len, hv_vcon_capture_overflow, hv_vcon_capture, hv_vcon_proof_roll_begin, hv_vcon_proof_roll_finish, hv_vcon_proof_roll_abort, hv_vcon_proof_roll_state_reset, hv_vcon_proof_roll_fixture_selftest, hv_vcon_proof_roll_fixture_ok, hv_linux_load_err, hv_launch_refused, hv_launch_vmcsfail, hv_launch_vmxonfail, hv_instr_err, hv_vmwrite_fails, hv_exit_reason, hv_guestcpu_run_tsc_accum, hv_guestcpu_last_progress_tsc, hv_guestcpu_interrupts, hv_guestcpu_halt_wakes, hv_guestcpu_faults, hv_linux_ept_classify, hv_linux_ept_note_decode, hv_ept_exit_gpa, hv_ept_exit_qual, hv_ept_exit_rip, hv_ept_exit_gla, hv_ept_exit_insn, hv_ept_exit_gen, hv_ept_exit_ilen, hv_ept_exit_insn_len, hv_ept_exit_decode_len, hv_ept_exit_access, hv_ept_exit_decode, hv_ept_exit_class, hv_ept_exit_action, hv_ept_exit_bar_match, hv_first_ud_fixture_selftest, hv_first_ud_fixture_ok, hv_first_ud_fixture_stage, hv_first_ud_valid, hv_first_ud_info, hv_first_ud_error, hv_first_ud_idt_info, hv_first_ud_idt_error, hv_first_ud_rip, hv_first_ud_rsp, hv_first_ud_rflags, hv_first_ud_cr2, hv_first_ud_cr3, hv_first_ud_cr4, hv_first_ud_cs, hv_first_ud_gen, hv_first_ud_ordinal, hv_first_ud_no_reinject, hv_first_ud_exit_reason, hv_first_ud_walker_valid, hv_first_ud_page_size, hv_first_ud_gpa, hv_first_ud_offset, hv_first_ud_pml4e, hv_first_ud_pdpte, hv_first_ud_pde, hv_first_ud_pte, hv_first_ud_insn_len, hv_first_ud_console_len, hv_first_ud_console_overflow, hv_first_ud_bitmap_requested, hv_first_ud_bitmap_readback, hv_first_ud_first_r0_info, hv_first_ud_first_r0_gen, hv_first_ud_insn, hv_first_ud_gpr, hv_first_ud_console
+;; IMPORTS hv/netmon_outage_owner, boot/guest_source_preload, hv/driver_domain_net, hv/amdvi_guest, hv/amdvi, hv/a1_dell_route, hv/a1_dell_pio, hv/driver_domain_restart, hv/interpreter_execution, hv/context_execution, hv/boundary_execution, hv/guest_transport, hv/vcpu_svm_dispatch, svc/command_auth, hv/vcpu_status, hv/vcpu_observe, hv/vcpu_start_admit, hv/vcpu_start_close, hv/vcpu_write_guard, hv/vcpu_bsp_context, hv/vcpu_bsp_state, hv/vcpu_bsp, hv/vcpu_ap, hv/vcpu_ap_run, hv/boundary, hv/warm_lifecycle, media/pmr1_host_private, boot/boot_v2_handoff, boot/boot_esp_guid, boot/header, hv/guest_power, boot/serial, boot/gdt, core/dma, core/memmap, core/time, core/sched, svc/command, svc/command_udp, fs/vfs, svc/command_guestfile, hv/vtd, hv/guest_surface, hv/cdp_bridge, hv/domain_channel, hv/hv_ops, hv/guestdisplay, hv/svm, hv/vm_profile, hv/guestentropy, hv/guestrestore, hv/guestsnap, hv/pad_channel, hv/pci_assign, core/memory_budget, hv/input_domain_command, hv/driver_domain, hv/wifi_channel, hv/guestwifi, hv/nic_observation, hv/capability_observation, svc/runtime_progress
 ;; CAPS
 ;; OWNER saga:hv
 %include "hv/vcpu_bsp.inc"
@@ -123,6 +123,7 @@ VMXF_G_ACTIVITY     equ 0x4826
 VMXF_G_SYSENTER_CS  equ 0x482A
 VMXF_PREEMPT_TIMER  equ 0x482E
 VMXF_EPTP           equ 0x201A
+VMXF_G_EFER         equ 0x2806
 VMXF_G_PHYS_ADDR    equ 0x2400
 VMXF_EXIT_QUAL      equ 0x6400
 VMXF_G_LINEAR_ADDR  equ 0x640A
@@ -669,6 +670,11 @@ cmd_verb_guestvm:
     test al, al
     jnz  .do_boundcost
     mov  rdi, rbx
+    lea  rsi, [rel str_sub_boundprev]
+    call hv_tok_is
+    test al, al
+    jnz  .do_boundprev
+    mov  rdi, rbx
     lea  rsi, [rel str_sub_ctxexec]
     call hv_tok_is
     test al, al
@@ -967,6 +973,9 @@ cmd_verb_guestvm:
 .do_boundcost:
     mov r11d,1
     jmp .exec_cpu
+.do_boundprev:
+    mov r11d,2                         ; read-only X4 previous-VM pair page
+    jmp .exec_cpu
 .do_ctxexec:
     lea rdi,[rbx+7]
     call hv_skip_spaces
@@ -1035,7 +1044,12 @@ cmd_verb_guestvm:
     call hv_boundary_exec_render
     jmp .done
 .cost_render:
+    cmp r11d,2
+    je .prev_render
     call hv_boundary_cost_render
+    jmp .done
+.prev_render:
+    call hv_boundary_prev_render
     jmp .done
 .exec_args:
     call hv_out_reset
@@ -1703,6 +1717,10 @@ hv_guest_linux_start:
     mov  [rel hv_linux_slice_end_tsc], rax
     mov  [rel hv_linux_slice_yield_tsc], rax
     mov  [rel hv_linux_slice_max_gap_tsc], rax
+    mov  [rel hv_linux_solo_entry_tsc], rax  ; T1-4: same per-START reset (RAX=0)
+    mov  [rel hv_linux_solo_exit_tsc], rax
+    mov  [rel hv_linux_solo_guest_tsc], rax
+    mov  [rel hv_linux_solo_root_tsc], rax
     mov  [rel hv_linux_kernel_size], eax
     mov  [rel hv_linux_initrd_size], eax
     mov  [rel hv_tick_inj_ct], eax
@@ -1714,6 +1732,7 @@ hv_guest_linux_start:
     mov  [rel hv_vmwrite_fails], eax
     call hv_linux_exit_reset
     call hv_linux_async_reset
+    call hv_tick_state_reset
     call hv_s7f_reset                        ; T1-5 S7 (VM 118485)
     call hv_linux_ept_detail_reset
     call hv_first_ud_reset
@@ -2697,6 +2716,17 @@ hv_linux_stream:
     add  r13, rbx
     add  r14, rbx
     sub  r15, rbx
+    ; Passive initramfs cursor: only complete reads in this START's phase8.
+    ; Publish before the existing cooperative point can record a fault-stop.
+    cmp  byte [rel hv_linux_load_phase], 8
+    jne  .progress_done
+    cmp  byte [rel hv_linux_initrd_step], 3
+    jne  .progress_done
+    mov  eax, [rel hv_linux_load_gen]
+    cmp  eax, [rel hv_linux_start_consumed]
+    jne  .progress_done
+    add  [rel hv_linux_initrd_done], rbx
+.progress_done:
     call hv_linux_load_yield
     jmp  .loop
 .ok:
@@ -2731,7 +2761,16 @@ hv_linux_prepare:
     ; or a completed load from a phase. Existing kboot/load_err remain decisive.
     mov  eax, [rel hv_linux_start_consumed]
     mov  [rel hv_linux_load_gen], eax
+    mov  byte [rel hv_linux_initrd_step], 0
+    mov  qword [rel hv_linux_initrd_done], 0
+    mov  qword [rel hv_linux_initrd_total], 0
     mov  byte [rel hv_linux_load_phase], 1    ; reserve
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|1                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     call hv_linux_reserve
     test rax, rax
     jnz  .have_mem
@@ -2751,6 +2790,12 @@ hv_linux_prepare:
     mov  rdi, r15
     call guestsnap_after_reserve            ; RCQ-18 S2: an overlapping region drops it
     mov  byte [rel hv_linux_load_phase], 2    ; prepare owned display/control span
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|2                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     call guestdisplay_clear                 ; validate/scrub future owned leaf first
     test eax, eax
     jz   .display_bad
@@ -2788,6 +2833,12 @@ hv_linux_prepare:
 .ordinary_ram:
     ; Sliced: a START's first touch of a large profile's RAM is a load span too.
     mov  byte [rel hv_linux_load_phase], 3    ; clear guest RAM
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|3                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     mov  rdi, r14
     mov  rdx, [rel hv_linux_ram_bytes]
 .clear_ram:
@@ -2804,6 +2855,12 @@ hv_linux_prepare:
     test rdx, rdx
     jnz  .clear_ram
     mov  byte [rel hv_linux_load_phase], 4    ; choose pair, stat/read kernel setup
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|4                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     call hv_guest_files_begin               ; choose one pair/handle for this entire START
     test eax, eax
     jnz  .bz_bad
@@ -2861,6 +2918,12 @@ hv_linux_prepare:
     jnz  .kernel_io
 .setup_done:
     mov  byte [rel hv_linux_load_phase], 5    ; stream kernel payload
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|5                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     sub  r12, r13                            ; payload length
     cmp  r12, HV_LINUX_INITRD_GPA - HV_LINUX_KERN_GPA
     ja   .bz_bad
@@ -2878,6 +2941,12 @@ hv_linux_prepare:
     test rdi, rdi
     jz   .kernel_pinned
     mov  byte [rel hv_linux_load_phase], 6    ; verify whole kernel pin
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|6                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     lea  rsi, [r14 + HV_LINUX_HDR_GPA]       ; setup sectors || payload == the file
     mov  rdx, r13
     lea  rcx, [r14 + HV_LINUX_KERN_GPA]
@@ -2887,6 +2956,12 @@ hv_linux_prepare:
     jnz  .pin_bad
 .kernel_pinned:
     mov  byte [rel hv_linux_load_phase], 7    ; boot parameters and command line
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|7                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
 
     ; Proven Classic boot_params/zero-page shape.
     lea  r13, [r14 + HV_LINUX_BP_GPA]
@@ -2981,7 +3056,14 @@ hv_linux_prepare:
 
     ; Initramfs is independently stat'ed and streamed to its bounded GPA.
 .initrd_stat:
+    mov  byte [rel hv_linux_initrd_step], 1 ; stat not yet complete
     mov  byte [rel hv_linux_load_phase], 8    ; stat/place/stream initramfs
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|8                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     mov  edi, [rel vfs_disk_handle]
     mov  rsi, [rel hv_linux_initrd_name_ptr]
     lea  rdx, [rel hv_linux_stat]
@@ -2991,6 +3073,8 @@ hv_linux_prepare:
     mov  r12, [rel hv_linux_stat]            ; fs_stat.size is ABI offset zero
     test r12, r12
     jz   .initrd_bad
+    mov  [rel hv_linux_initrd_total], r12
+    mov  byte [rel hv_linux_initrd_step], 2 ; stat complete, placement pending
     mov  rax, [rel vm_profile_idep]
     test rax, rax
     jnz  .initrd_profile
@@ -3045,15 +3129,23 @@ hv_linux_prepare:
     mov  rcx, r14
     add  rcx, [rel hv_linux_initrd_gpa]
     mov  r8, r12
+    mov  byte [rel hv_linux_initrd_step], 3 ; placed, exact stream pending
     call hv_linux_stream
     cmp  rax, HV_LINUX_STREAM_STOPPED
     je   .load_stopped
     test rax, rax
     jnz  .initrd_bad
+    mov  byte [rel hv_linux_initrd_step], 4 ; stream complete, not pin verification
     mov  rdi, [rel vm_profile_idep]
     test rdi, rdi
     jz   .initrd_pinned
     mov  byte [rel hv_linux_load_phase], 9    ; verify whole initramfs pin
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|9                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     mov  rsi, r14
     add  rsi, [rel hv_linux_initrd_gpa]
     mov  rdx, r12
@@ -3086,6 +3178,12 @@ hv_linux_prepare:
 .ivmd_reserved:
 %endif
     mov  byte [rel hv_linux_load_phase], 10   ; initial guest page tables
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|10                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     ; Guest CR3 paging: identity-map GPA 0..64 MiB with 2 MiB leaves.
     mov  qword [r14 + 0x1000], 0x2003
     mov  qword [r14 + 0x2000], 0x3003
@@ -3105,6 +3203,12 @@ hv_linux_prepare:
 
 .slat:
     mov  byte [rel hv_linux_load_phase], 11   ; SLAT and selected device preparation
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|11                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     ; The SLAT maps guest GPAs onto the dynamically discovered, aligned HPA
     ; range, in the active backend's format (EPT: RWX tables, 0xB7 leaves).
     mov  edi, HV_SLAT_TABLE
@@ -3265,6 +3369,12 @@ hv_linux_prepare:
     or   rax, rcx
     mov  [rel hv_linux_eptp], rax
     mov  byte [rel hv_linux_load_phase], 12   ; prepared, not yet VM entry
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    mov edi,0x0300|12                ; lab mark: loader phase
+    call nd_phase_mark
+    pop rdi
+%endif
     xor  eax, eax
     jmp  .out
 .display_bad:
@@ -4475,6 +4585,7 @@ hv_linux_enter:
     call hv_linux_vector_scrub               ; HV-XCR0 V3: no earlier guest's or host task's vector state
 .scrubbed:
     call vst_status_bsp_begin
+    call hv_linux_solo_entry_mark            ; T1-4: passive, single-vCPU only
     call vcb_context_save
     mov  rdi, rsp
     call hv_vmx_boundary_enter
@@ -4554,6 +4665,14 @@ hv_linux_enter:
     VCB_GANG_DOWN
     HV_BOUNDARY_LAND
     VCB_CONTEXT_LAND
+    ; SDM 3C: VM exit keeps the guest's CR0.CD/NW in the host (our CR0
+    ; mask is 0). Linux cache_disable() would leave the host uncached.
+    mov  rax, cr0
+    test eax, (1 << 30) | (1 << 29)
+    jz   .host_cr0_cached
+    and  rax, ~((1 << 30) | (1 << 29))
+    mov  cr0, rax
+.host_cr0_cached:
     mov  rdi, rsp
     call hv_boundary_exit
     mov rdi,rsp
@@ -4561,6 +4680,7 @@ hv_linux_enter:
     call hv_boundary_exec_vmx
     call vcb_context_host
     call vst_status_bsp_end
+    call hv_linux_solo_exit_mark             ; T1-4: passive, single-vCPU only
     call vcb_dispatch
     test eax, eax
     jz   .teardown
@@ -4568,6 +4688,7 @@ hv_linux_enter:
     test eax, eax
     jz   .teardown
     call vst_status_bsp_begin
+    call hv_linux_solo_entry_mark            ; T1-4: passive, single-vCPU only
     call vcb_context_save
     mov  rdi, rsp
     call hv_vmx_boundary_enter
@@ -6323,7 +6444,7 @@ hv_linux_virtio_mmio:
     mov  rsi, r13
     call hv_linux_ept_classify
     test eax, eax
-    jz   .bad
+    jz   .absent
     mov  r15, r12
     mov  ecx, HV_VCON_GPA                 ; same safe zero-extended subtraction
     sub  r15, rcx
@@ -6414,6 +6535,180 @@ hv_linux_virtio_mmio:
     jae  .resume_ok                       ; guestinput counts its own writes
     inc  dword [rel guestnet_mmio_writes]
 .resume_ok:
+    mov  eax, 1
+    ret
+; A NIC-assignment profile has a 3..4 GiB device hole, never guest RAM.
+; An absent platform device in that hole answers all ones; it does not grant
+; host MMIO. Known virtual apertures and assigned BARs retain their existing
+; service/refusal, including a failed BAR map. Only aligned dword MOV loads
+; and stores in 64-bit CPL0 code complete here. Unsupported instructions,
+; fetches, event delivery and permission faults still stop. No SLAT mapping,
+; host address dereference, device access or new timeout is introduced.
+.absent:
+    test dword [rel vm_profile_dev_mask], 1 << 15 ; VP_DEV_NICASSIGN
+    jz   .bad
+    mov  ecx, 0xC0000000
+    cmp  r12, rcx
+    jb   .bad
+    mov  rcx, 0x100000000
+    cmp  r12, rcx
+    jae  .bad
+    test r12b, 3
+    jnz  .bad
+    ; Framebuffer and virtio banks remain registered even if omitted.
+    mov  ecx, 0xC1000000
+    cmp  r12, rcx
+    jb   .bad
+    mov  rax, r12
+    mov  ecx, HV_VCON_GPA
+    sub  rax, rcx
+    cmp  rax, 0xA000
+    jb   .bad
+    mov  eax, r13d
+    and  eax, 0x3F                       ; no fetch, no present/permission fault
+    cmp  eax, 1
+    je   .absent_direction
+    cmp  eax, 2
+    jne  .bad
+.absent_direction:
+    cmp  qword [rel hv_svm_cur_vmcb], 0
+    jne  .absent_final
+    mov  eax, r13d                       ; Intel: final access, never a guest table walk
+    and  eax, 0x180
+    cmp  eax, 0x180
+    jne  .bad
+.absent_final:
+    mov  rdi, r12
+    call vtd_guest_gpa_is_secondary_bar
+    test eax, eax
+    jnz  .bad
+    mov  edi, VMXF_IDT_VEC_INFO
+    call hv_guest_read
+    test eax, 0x80000000
+    jnz  .bad
+    mov  edi, VMXF_G_RFLAGS
+    call hv_guest_read
+    test eax, (1 << 8) | (1 << 17)         ; TF/v8086 cannot be silently completed
+    jnz  .bad
+    mov  edi, VMXF_G_CS_AR
+    call hv_guest_read
+    and  eax, (1 << 16) | (1 << 14) | (1 << 13) | (1 << 7) | (3 << 5)
+    cmp  eax, (1 << 13) | (1 << 7)         ; usable present CPL0 long code, D=0
+    jne  .bad
+    mov  edi, VMXF_G_EFER                 ; guest EFER.LMA
+    call hv_guest_read
+    test eax, 1 << 10
+    jz   .bad
+    mov  edi, VMXF_G_CR0
+    call hv_guest_read
+    and  eax, 0x80000001
+    cmp  eax, 0x80000001
+    jne  .bad
+    mov  edi, VMXF_G_CR4
+    call hv_guest_read
+    and  eax, (1 << 5) | (1 << 12)
+    cmp  eax, 1 << 5                      ; four-level PAE, not LA57
+    jne  .bad
+    mov  edi, VMXF_G_RIP
+    call hv_guest_read
+    mov  r14, rax
+    xor  ebx, ebx
+    lea  r15, [rel hv_vcon_ibuf]
+    mov  qword [r15], 0
+.absent_fetch:
+    cmp  ebx, 8
+    jae  .absent_fetched
+    lea  rdi, [r14 + rbx]
+    call hv_linux_gva2hva                 ; existing guest-RAM-only instruction walk
+    test rax, rax
+    jz   .absent_fetched
+    mov  al, [rax]
+    mov  [r15 + rbx], al
+    inc  ebx
+    jmp  .absent_fetch
+.absent_fetched:
+    xor  ecx, ecx
+    xor  r8d, r8d
+    movzx eax, byte [r15]
+    mov  edx, eax
+    and  edx, 0xF0
+    cmp  edx, 0x40
+    jne  .absent_opcode
+    test eax, 8                          ; REX.W / non-dword never accepted
+    jnz  .bad
+    shr  eax, 2
+    and  eax, 1
+    shl  eax, 3
+    mov  r8d, eax                         ; extended register number
+    inc  ecx
+.absent_opcode:
+    movzx r9d, byte [r15 + rcx]
+    cmp  r9d, 0x8B
+    jne  .absent_store
+    test r13b, 1
+    jz   .bad
+    jmp  .absent_modrm
+.absent_store:
+    cmp  r9d, 0x89
+    jne  .bad
+    test r13b, 2
+    jz   .bad
+.absent_modrm:
+    inc  ecx
+    movzx eax, byte [r15 + rcx]
+    inc  ecx
+    mov  edx, eax
+    shr  edx, 6
+    cmp  edx, 3
+    je   .bad
+    mov  r10d, eax
+    shr  r10d, 3
+    and  r10d, 7
+    or   r10d, r8d
+    and  eax, 7
+    cmp  eax, 4
+    jne  .absent_no_sib
+    movzx eax, byte [r15 + rcx]
+    and  eax, 7
+    inc  ecx
+.absent_no_sib:
+    cmp  edx, 1
+    jne  .absent_disp32
+    inc  ecx
+    jmp  .absent_length
+.absent_disp32:
+    cmp  edx, 2
+    je   .absent_four
+    cmp  eax, 5                          ; mod0 rm5 or SIB no-base has disp32
+    jne  .absent_length
+.absent_four:
+    add  ecx, 4
+.absent_length:
+    cmp  ecx, ebx                        ; every instruction byte was guest-owned
+    ja   .bad
+    lea  rdx, [rel hv_linux_cr_gpr_map]
+    movzx edx, byte [rdx + r10]
+    cmp  edx, 0xFF                       ; RSP is not in the ordinary GPR array
+    je   .bad
+    cmp  r9d, 0x8B
+    jne  .absent_complete
+    lea  rax, [rel hv_linux_gpr]
+    mov  esi, 0xFFFFFFFF                 ; MOV r32 zero-extends the absent response
+    mov  [rax + rdx], rsi
+.absent_complete:
+    ; Ignored stores never touch any host backing. All validation precedes RIP.
+    mov  [rel hv_ept_exit_decode_len], ecx
+    mov  byte [rel hv_ept_exit_decode], HV_EPT_DECODE_OK
+    mov  byte [rel hv_ept_exit_action], HV_EPT_ACTION_RESUME
+    lea  rsi, [r14 + rcx]
+    mov  edi, VMXF_G_RIP
+    call hv_guest_write
+    mov  edi, VMXF_G_INTERRUPT
+    call hv_guest_read
+    and  rax, ~3                         ; completion consumes STI/MOV-SS shadow
+    mov  edi, VMXF_G_INTERRUPT
+    mov  rsi, rax
+    call hv_guest_write
     mov  eax, 1
     ret
 .bar_resume:
@@ -6531,6 +6826,8 @@ hv_vcon_capture_byte:
     pop rdi
     mov rax,[rsp]
 %endif
+    mov rax,[rsp]
+    call nmo_owner_byte
     call nd_console_byte
     call nd_restart_byte
 %endif
@@ -8033,6 +8330,8 @@ hv_try_inject_tick:
     call hv_pic_try_inject
     test eax, eax
     jz   .no
+    xor  edi, edi
+    call hv_intr_window                    ; queued IRQ0 consumes a retained window request
     inc  dword [rel hv_tick_inj_ct]
     inc  qword [rel hv_guestcpu_interrupts]
     rdtsc
@@ -8046,7 +8345,26 @@ hv_try_inject_tick:
     xor  edi, edi                          ; classic PIC tick runs only on BSP vCPU0
     call vst_tick_refusal                  ; observe existing EDX; preserve result/flags
     pop  rdi
+    cmp  edx, HV_PICINJ_IF
+    je   .window
+    cmp  edx, HV_PICINJ_SHADOW
+    jne  .refused
+.window:
+    mov  edi, 1
+    call hv_intr_window                    ; wake when IF=1 and STI/MOV-SS shadow clears
+.refused:
     xor  eax, eax
+    ret
+
+; Finish reason 7 only after normal arbitration has retried injection. Clear
+; even if the PIC became masked or another event owned this entry: retaining
+; bit 2 at an open window would immediately exit again without guest progress.
+hv_tick_window_complete:
+    cmp  dword [rel hv_exit_reason], 7
+    jne  .done
+    xor  edi, edi
+    call hv_intr_window
+.done:
     ret
 
 ; hv_glapic_msr(ECX = MSR, EDX = 1 for WRMSR) -> EAX = GLAPIC_MSR_* (RCQ-50 S4).
@@ -8531,6 +8849,7 @@ hv_linux_exit_dispatch:
     inc  dword [rel hv_linux_exits]
     call hv_linux_exit_observe
     call hv_linux_async_observe
+    call hv_tick_state_observe              ; passive current-exit IRQ admission facts
     call hv_s7f_observe                      ; T1-5 S7 (VM 118485): passive, keeps every register
     cmp  byte [rel hv_panic_injected], 1
     jne  .decode
@@ -9512,9 +9831,9 @@ hv_linux_exit_dispatch:
     ret
 %endif
 .intrwin:
-    ; Classic's proven IRQ-window path: bit 2 must be cleared on reason 7 or
-    ; every subsequent entry exits immediately. The normal resume arbitration
-    ; then retries retained RTL work at this exact IF=1/no-shadow boundary.
+    ; Retry retained tick/RTL work through normal resume arbitration at this
+    ; IF=1/no-shadow boundary. RTL retires its own request here; the common
+    ; budget tail clears any tick request after injection has been retried.
     call vtd_guest_dataplane_intr_window_exit
     jmp  .resume
 .resume:
@@ -9624,6 +9943,7 @@ hv_linux_exit_dispatch:
 .budget:
     call hvcw_pump                          ; one bounded private service opportunity
 .budget_check:
+    call hv_tick_window_complete            ; reason 7: retry first, then disarm
     cmp  byte [rel hv_linux_stop_req], 1
     jne  .not_stopping
     mov  byte [rel hv_linux_stop_req], 0
@@ -10379,6 +10699,7 @@ hv_render_stat:
     call hv_render_gfile                     ; root 119659: guest-pair file source, tail, only facts
     call hv_render_s7f                       ; T1-5 S7 (VM 118485): only once latched; last, so a clip cuts only it
     call hv_render_s7g                       ; T1-5 S7 rendezvous: after every field, so a clip cuts only it
+    call hv_tick_state_render               ; retained facts only; no VMCS access from STAT
     ret
 
 ; hv_render_gfile (root 119659 / SEC 119661 (4) + 119673): the guest pair's file source, in the STAT tail
@@ -10521,6 +10842,124 @@ hv_render_slice_diag:
     mov  rax, [rel hv_linux_slice_max_gap_tsc]
     call hv_slice_tsc_ms
     call hv_out_dec
+.out:
+    ret
+
+; T1-4 (Intel desktop-linux kboot=0 legs, single vCPU): passive timing that
+; the two-vCPU vob rows cannot give, because vst_status_bsp_begin/end run only
+; when vca_ready != 0. Entry mark sits beside vst_status_bsp_begin (before the
+; context save and VM entry); exit mark beside vst_status_bsp_end (after the
+; exit's host restore). guest = entry mark to exit mark (includes the boundary
+; work around VM entry/exit, like vob's interval); root = exit mark to the next
+; entry mark (exit handling, host turns, pumps). Nothing reads these except the
+; EXITSTAT render below. Preserves every register except flags.
+hv_linux_solo_entry_mark:
+    cmp  qword [rel vca_ready], 0
+    jne  .out
+    push rax
+    push rcx
+    push rdx
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  [rel hv_linux_solo_entry_tsc], rax
+    mov  rcx, [rel hv_linux_solo_exit_tsc]
+    test rcx, rcx
+    jz   .done                               ; first entry of a START
+    sub  rax, rcx
+    jb   .done                               ; a backwards TSC records nothing
+    add  [rel hv_linux_solo_root_tsc], rax
+    jnc  .done
+    mov  qword [rel hv_linux_solo_root_tsc], -1 ; saturate
+.done:
+    pop  rdx
+    pop  rcx
+    pop  rax
+.out:
+    ret
+
+hv_linux_solo_exit_mark:
+    cmp  qword [rel vca_ready], 0
+    jne  .out
+    push rax
+    push rcx
+    push rdx
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  [rel hv_linux_solo_exit_tsc], rax
+    mov  rcx, [rel hv_linux_solo_entry_tsc]
+    test rcx, rcx
+    jz   .done
+    sub  rax, rcx
+    jb   .done
+    add  [rel hv_linux_solo_guest_tsc], rax
+    jnc  .done
+    mov  qword [rel hv_linux_solo_guest_tsc], -1 ; saturate
+.done:
+    pop  rdx
+    pop  rcx
+    pop  rax
+.out:
+    ret
+
+; T1-4: EXITSTAT append, Intel single-vCPU only (VMX active, vca_ready == 0),
+; after the async block. sls = host slices that yielded; sly = TSC inside
+; sched_yield; slg = longest yield end to next yield start (D8's values, which
+; STAT prints only for two vCPUs); sgu/sru = guest/root sums above. Times are
+; us, saturated u32. Timer exits are already EXITSTAT's timer=. Retained RAM
+; only. Clobbers caller-saved.
+hv_linux_solo_slice_render:
+    lea  rax, [rel hv_ops_vmx]
+    cmp  [rel hv_ops_active], rax
+    jne  .out
+    cmp  qword [rel vca_ready], 0
+    jne  .out
+    lea  rdi, [rel str_hv_solo_slices]
+    call hv_out_str
+    mov  eax, [rel hv_linux_host_slices]
+    call hv_out_dec
+    lea  rdi, [rel str_hv_solo_yield]
+    call hv_out_str
+    mov  rax, [rel hv_linux_slice_yield_tsc]
+    call hv_slice_tsc_us
+    call hv_out_dec
+    lea  rdi, [rel str_hv_solo_gap]
+    call hv_out_str
+    mov  rax, [rel hv_linux_slice_max_gap_tsc]
+    call hv_slice_tsc_us
+    call hv_out_dec
+    lea  rdi, [rel str_hv_solo_guest]
+    call hv_out_str
+    mov  rax, [rel hv_linux_solo_guest_tsc]
+    call hv_slice_tsc_us
+    call hv_out_dec
+    lea  rdi, [rel str_hv_solo_root]
+    call hv_out_str
+    mov  rax, [rel hv_linux_solo_root_tsc]
+    call hv_slice_tsc_us
+    call hv_out_dec
+.out:
+    ret
+
+; RAX = TSC ticks -> EAX = us, saturated at 0xFFFFFFFF (tsc_khz or the same
+; 3 GHz fallback as hv_slice_tsc_ms). Clobbers RAX,RCX,RDX.
+hv_slice_tsc_us:
+    mov  rcx, [rel tsc_khz]
+    test rcx, rcx
+    jnz  .rate
+    mov  ecx, 3000000
+.rate:
+    mov  edx, 1000
+    mul  rdx                                 ; RDX:RAX = ticks * 1000
+    cmp  rdx, rcx
+    jae  .saturate                           ; quotient would not fit 64 bits
+    div  rcx
+    mov  ecx, 0xFFFFFFFF
+    cmp  rax, rcx
+    jbe  .out
+.saturate:
+    mov  eax, 0xFFFFFFFF
 .out:
     ret
 
@@ -10932,6 +11371,76 @@ hv_linux_exit_observe:
     popfq
     ret
 
+; Current tick admission state, sampled at an actual vCPU exit before emulation.
+; This separate block leaves the established EXITSTAT sample layouts intact.
+hv_tick_state_reset:
+    pushfq
+    push rax
+    push rcx
+    push rdi
+    lea  rdi, [rel hv_tick_state]
+    xor  eax, eax
+    mov  ecx, (hv_tick_state_end - hv_tick_state) / 8
+    cld
+    rep  stosq
+    pop  rdi
+    pop  rcx
+    pop  rax
+    popfq
+    ret
+
+hv_tick_state_observe:
+    pushfq
+    push rax
+    push rdi
+    push r11
+    mov  edi, VMXF_G_RFLAGS
+    call hv_guest_read
+    shr  rax, 9
+    and  eax, 1
+    mov  [rel hv_tick_state_if], rax
+    mov  edi, VMXF_G_INTERRUPT
+    call hv_guest_read
+    mov  [rel hv_tick_state_block], rax
+    mov  edi, VMXF_G_RIP
+    call hv_guest_read
+    mov  [rel hv_tick_state_rip], rax
+    movzx eax, byte [rel hv_pic_mask]
+    mov  [rel hv_tick_state_pic], rax
+    mov  eax, [rel hv_linux_start_consumed]
+    mov  [rel hv_tick_state_gen], rax
+    mov  qword [rel hv_tick_state_valid], 1
+    pop  r11
+    pop  rdi
+    pop  rax
+    popfq
+    ret
+
+hv_tick_state_render:
+    cmp  qword [rel hv_tick_state_valid], 1
+    jne  .done
+    mov  eax, [rel hv_linux_start_consumed]
+    cmp  rax, [rel hv_tick_state_gen]
+    jne  .done
+    lea  rdi, [rel str_hv_tick_if]
+    call hv_out_str
+    mov  rax, [rel hv_tick_state_if]
+    call hv_linux_exit_hex
+    lea  rdi, [rel str_hv_tick_block]
+    call hv_out_str
+    mov  rax, [rel hv_tick_state_block]
+    call hv_linux_exit_hex
+    lea  rdi, [rel str_hv_tick_rip]
+    call hv_out_str
+    mov  rax, [rel hv_tick_state_rip]
+    call hv_linux_exit_hex
+    lea  rdi, [rel str_hv_tick_pic]
+    call hv_out_str
+    mov  rax, [rel hv_tick_state_pic]
+    call hv_linux_exit_hex
+.done:
+    ret
+
 ; Async exits can continue after synchronous I/O has stopped. Keep a separate
 ; first/every-1024th async sample: overwriting the last PIO sample would lose
 ; useful history, while treating it as current execution mislocates a stall.
@@ -11046,11 +11555,15 @@ hv_linux_exit_render:
 ; Fixed-size hex of little-endian u64s avoids overflow of the 1024-byte reply.
 hv_linux_domain_render:
     push rbx
-    sub  rsp, 256                       ; 200-byte first fault +48-byte SVM latch
+    sub  rsp, 288                       ; 200-byte first fault +48-byte SVM latch +32 lab ready
     mov  rdi, rsp
     call nd_fault_snapshot
     lea  rdi, [rsp+200]
     call hv_svm_fault_snapshot
+%ifdef PAOS_LAB_CHANNEL
+    lea  rdi, [rsp+248]
+    call nd_ready_inputs_snapshot       ; lab: guest-supplied ready inputs, RAM copy only
+%endif
     mov  eax, [rel hv_linux_start_gen]
     cmp  eax, [rel hv_linux_start_consumed]
     je   .sampled
@@ -11092,7 +11605,15 @@ hv_linux_domain_render:
 .next:
     cmp  ebx, 248
     jb   .byte
-    add  rsp, 256
+%ifdef PAOS_LAB_CHANNEL
+    jne  .ready_next
+    lea  rdi, [rel str_hv_domain_ready]
+    call hv_out_str
+.ready_next:
+    cmp  ebx, 280
+    jb   .byte
+%endif
+    add  rsp, 288
     pop  rbx
     ret
 .digit:
@@ -11189,6 +11710,9 @@ hv_linux_startup_render:
     call hv_out_str
     mov  rax, [rel vsm_progress_exit1]
     call hv_linux_exit_hex
+    ; T1-4: last on EXITSTAT, so the ordinary tail stays byte-equal and a clip cuts only this.
+    ; Prints only for one Intel vCPU (vca_ready=0); otherwise it returns at once.
+    call hv_linux_solo_slice_render
     ret
 
 ; Fixed-width hexadecimal keeps full guest virtual addresses and u64 counts.
@@ -11574,6 +12098,11 @@ str_hv_stat_intr_exits: db " intr_exits=", 0
 str_hv_stat_host_slices: db " host_slices=", 0
 ; T2-4 D8 Intel S7 slice diagnostic (VM 107717): read-only, same placement rule.
 str_hv_stat_slice_timer: db " slice_timer_exits=", 0
+str_hv_solo_slices:   db " sls=", 0
+str_hv_solo_yield:    db " sly=", 0
+str_hv_solo_gap:      db " slg=", 0
+str_hv_solo_guest:    db " sgu=", 0
+str_hv_solo_root:     db " sru=", 0
 str_hv_stat_slice_nonroot: db " slice_nonroot_ms=", 0
 str_hv_stat_slice_yield: db " slice_yield_ms=", 0
 str_hv_stat_slice_gap: db " slice_max_gap_ms=", 0
@@ -11757,6 +12286,7 @@ str_sub_capcase: db "CAPCASE",0
 str_hv_cap_args: db " GUESTVM CAPCASE error=args",0
 str_sub_boundexec: db "BOUNDEXEC",0
 str_sub_boundcost: db "BOUNDCOST",0
+str_sub_boundprev: db "BOUNDPREV",0
 str_sub_boundstat: db "BOUNDSTAT", 0
 str_sub_boundstat_amd: db "AMD", 0
 str_sub_boundstat_intel: db "INTEL", 0
@@ -11766,6 +12296,7 @@ str_sub_domain_diag: db "DOMAIN", 0
 str_hv_domain_pre: db " GUESTVM EXITSTAT DOMAIN rev=1 start_gen=", 0
 str_hv_domain_fs: db " fs=", 0
 str_hv_domain_svm: db " svm=", 0
+str_hv_domain_ready: db " ready=", 0     ; LAB only, after svm
 str_hv_domain_args: db " GUESTVM EXITSTAT error=args", 0
 str_sub_profiles: db "PROFILES", 0           ; RCQ-18 profile verbs
 str_sub_plan:     db "PLAN", 0
@@ -11898,6 +12429,11 @@ hv_guest_booted:   resb 1                     ; sticky: exact guest console reac
 hv_linux_load_err: resb 1                     ; 0=loaded/launched; nonzero failed rung
 hv_linux_load_phase: resb 1                   ; last preparation phase; see load_gen
 hv_linux_load_gen: resd 1                     ; consumed START generation at prepare entry
+; Passive phase8 observation, reset before each prepare's first long operation.
+hv_linux_initrd_step: resb 1                  ; 0 none,1 stat,2 place,3 stream,4 copied
+alignb 8
+hv_linux_initrd_done: resq 1                  ; complete read bytes only, not VM readiness
+hv_linux_initrd_total: resq 1                 ; stat size, not a successful pin check
 hv_launch_mode:    resb 1                     ; 0=R1 HLT stub, 1=R2 Linux appliance
 hv_linux_vmx_live: resb 1
 hv_linux_xcr0_saved: resb 1
@@ -12113,6 +12649,17 @@ hv_linux_slice_yield_tsc: resq 1             ; sum of TSC spent inside sched_yie
 hv_linux_slice_max_gap_tsc: resq 1           ; max TSC from one yield's end to the next start
 %endmacro
 WDATA_BSS_DEFER WDATA_BSS_hv_vmx_slicediag
+
+; T1-4: single-vCPU guest/root timing for the last START, own block so every
+; pinned block keeps its layout. Zeroed with the D8 slice values.
+%macro WDATA_BSS_hv_vmx_solotime 0
+alignb 8
+hv_linux_solo_entry_tsc: resq 1              ; TSC at the last entry mark; 0 = none yet
+hv_linux_solo_exit_tsc: resq 1               ; TSC at the last exit mark; 0 = none yet
+hv_linux_solo_guest_tsc: resq 1              ; sum of entry-mark to exit-mark TSC
+hv_linux_solo_root_tsc: resq 1               ; sum of exit-mark to next entry-mark TSC
+%endmacro
+WDATA_BSS_DEFER WDATA_BSS_hv_vmx_solotime
 
 ; HV-XCR0 (RCQ-24): guest/exit XCR0 and XSETBV refusal state, outside the pinned split blocks.
 %macro WDATA_BSS_hv_vmx_xcr0 0
@@ -12351,3 +12898,24 @@ vcb_pred_0014241a:
 vcb_pred_001426a6:
     mov esi, 0x001426A6
     jmp vcb_fail_stop_detail
+
+; Passive STAT tail: a current-exit snapshot, never a live VMCS read by the BSP.
+%macro WDATA_BSS_hv_vmx_tick_state 0
+alignb 8
+hv_tick_state:
+hv_tick_state_if: resq 1
+hv_tick_state_block: resq 1
+hv_tick_state_rip: resq 1
+hv_tick_state_pic: resq 1
+hv_tick_state_gen: resq 1
+hv_tick_state_valid: resq 1
+hv_tick_state_end:
+%endmacro
+WDATA_BSS_DEFER WDATA_BSS_hv_vmx_tick_state
+%macro WDATA_hv_vmx_tick_state 0
+str_hv_tick_if: db ' tick_if=',0
+str_hv_tick_block: db ' tick_interruptibility=',0
+str_hv_tick_rip: db ' tick_rip=',0
+str_hv_tick_pic: db ' tick_pic_mask=',0
+%endmacro
+WDATA_DEFER WDATA_hv_vmx_tick_state

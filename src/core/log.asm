@@ -1003,33 +1003,33 @@ boot_wait_ledger_kat:
     push r15
     sub  rsp, 8
     cmp  dword [rel boot_wait_count], 0
-    je   .bad
+    je   .bad_count_zero
     cmp  dword [rel boot_wait_count], BOOT_WAIT_MAX
-    ja   .bad
+    ja   .bad_count_max
     cmp  dword [rel boot_wait_dropped], 0
-    jne  .bad
+    jne  .bad_dropped
     call boot_wait_phases_valid
     test eax, eax
-    jz   .bad
+    jz   .bad_phases
     lea  rdi, [rel boot_wait_records]
     mov  esi, [rel boot_wait_count]
     call boot_wait_rows_valid
     test eax, eax
-    jz   .bad
+    jz   .bad_rows
     call boot_wait_coverage_valid
     test eax, eax
-    jz   .bad
+    jz   .bad_coverage
     mov  r12, [rel tsc_khz]
     test r12, r12
-    jz   .bad
+    jz   .bad_khz
     mov  rax, BOOT_WAIT_OBSERVER_TAX_BUDGET_MS
     mul  r12
     test rdx, rdx
-    jnz  .bad
+    jnz  .bad_tax_overflow
     cmp  qword [rel boot_wait_cost_tsc], 0
-    je   .bad
+    je   .bad_tax_zero
     cmp  [rel boot_wait_cost_tsc], rax
-    ja   .bad
+    ja   .bad_tax_over
     xor  r15d, r15d
     lea  rbx, [rel boot_wait_records]
     mov  ebp, [rel boot_wait_count]
@@ -1037,25 +1037,25 @@ boot_wait_ledger_kat:
     mov  eax, [rbx + 44]
     mul  r12
     test rdx, rdx
-    jnz  .bad
+    jnz  .bad_row_budget_overflow
     cmp  [rbx + 32], rax
-    ja   .bad
+    ja   .bad_row_budget
     mov  rax, [rbx + 24]
     cmp  rax, [rel boot_wait_last_end]
-    ja   .bad
+    ja   .bad_row_after_end
     add  r15, [rbx + 32]
-    jc   .bad
+    jc   .bad_sum_overflow
     add  rbx, BOOT_WAIT_REC_SIZE
     dec  ebp
     jnz  .budget
 .reconcile:
     cmp  r15, [rel boot_wait_recorded_tsc]
-    jne  .bad                            ; known+unknown must equal retained raw coverage
+    jne  .bad_sum_recorded               ; known+unknown must equal retained raw coverage
     mov  rax, [rel boot_wait_last_end]
     sub  rax, [rel boot_tsc_start]
-    jb   .bad
+    jb   .bad_extent
     cmp  r15, rax
-    ja   .bad
+    ja   .bad_sum_extent
     xor  r12d, r12d
     xor  r10d, r10d
 .phase:
@@ -1068,11 +1068,11 @@ boot_wait_ledger_kat:
     test r13, r13
     jz   .not_started
     cmp  r13, r10
-    jb   .bad
+    jb   .bad_phase_order
     test r14, r14
     jz   .active_phase
     cmp  r14, r13
-    jb   .bad
+    jb   .bad_phase_reversed
     mov  r10, r14
     sub  r14, r13
     xor  r15d, r15d
@@ -1084,14 +1084,14 @@ boot_wait_ledger_kat:
     cmp  [rbx + 12], r12b
     jne  .sum_next
     add  r15, [rbx + 32]
-    jc   .bad
+    jc   .bad_phase_sum_overflow
 .sum_next:
     add  rbx, BOOT_WAIT_REC_SIZE
     dec  ebp
     jmp  .sum
 .sum_done:
     cmp  r15, r14
-    ja   .bad
+    ja   .bad_phase_sum
     jmp  .next_phase
 .active_phase:
     mov  r10, -1
@@ -1107,12 +1107,82 @@ boot_wait_ledger_kat:
     jmp  .out
 .not_started:
     cmp  r12d, 7
-    jne  .bad                            ; mandatory P0-P6 prefix remains required
+    jne  .bad_p7_prefix                  ; mandatory P0-P6 prefix remains required
     cmp  qword [rel boot_phase_tsc + 6*16 + 8], 0
-    jne  .bad                            ; explicit active edge, no UINT64 sentinel alias
+    jne  .bad_p7_edge                    ; explicit active edge, no UINT64 sentinel alias
     jmp  .passed                         ; no P7 extent exists to reconcile yet
-.bad:
-    lea  rdi, [rel str_boot_wait_failed]
+; Failure-only: each refusal site names its own check in one complete FAIL
+; line (one serial_string transaction, so no peer can split it). The
+; checks, their order and every bound are unchanged.
+.bad_count_zero:
+    lea  rdi, [rel str_boot_wait_fail_count_zero]
+    jmp  .fail
+.bad_count_max:
+    lea  rdi, [rel str_boot_wait_fail_count_max]
+    jmp  .fail
+.bad_dropped:
+    lea  rdi, [rel str_boot_wait_fail_dropped]
+    jmp  .fail
+.bad_phases:
+    lea  rdi, [rel str_boot_wait_fail_phases]
+    jmp  .fail
+.bad_rows:
+    lea  rdi, [rel str_boot_wait_fail_rows]
+    jmp  .fail
+.bad_coverage:
+    lea  rdi, [rel str_boot_wait_fail_coverage]
+    jmp  .fail
+.bad_khz:
+    lea  rdi, [rel str_boot_wait_fail_khz]
+    jmp  .fail
+.bad_tax_overflow:
+    lea  rdi, [rel str_boot_wait_fail_tax_overflow]
+    jmp  .fail
+.bad_tax_zero:
+    lea  rdi, [rel str_boot_wait_fail_tax_zero]
+    jmp  .fail
+.bad_tax_over:
+    lea  rdi, [rel str_boot_wait_fail_tax_over]
+    jmp  .fail
+.bad_row_budget_overflow:
+    lea  rdi, [rel str_boot_wait_fail_row_budget_overflow]
+    jmp  .fail
+.bad_row_budget:
+    lea  rdi, [rel str_boot_wait_fail_row_budget]
+    jmp  .fail
+.bad_row_after_end:
+    lea  rdi, [rel str_boot_wait_fail_row_after_end]
+    jmp  .fail
+.bad_sum_overflow:
+    lea  rdi, [rel str_boot_wait_fail_sum_overflow]
+    jmp  .fail
+.bad_sum_recorded:
+    lea  rdi, [rel str_boot_wait_fail_sum_recorded]
+    jmp  .fail
+.bad_extent:
+    lea  rdi, [rel str_boot_wait_fail_extent]
+    jmp  .fail
+.bad_sum_extent:
+    lea  rdi, [rel str_boot_wait_fail_sum_extent]
+    jmp  .fail
+.bad_phase_order:
+    lea  rdi, [rel str_boot_wait_fail_phase_order]
+    jmp  .fail
+.bad_phase_reversed:
+    lea  rdi, [rel str_boot_wait_fail_phase_reversed]
+    jmp  .fail
+.bad_phase_sum_overflow:
+    lea  rdi, [rel str_boot_wait_fail_phase_sum_overflow]
+    jmp  .fail
+.bad_phase_sum:
+    lea  rdi, [rel str_boot_wait_fail_phase_sum]
+    jmp  .fail
+.bad_p7_prefix:
+    lea  rdi, [rel str_boot_wait_fail_p7_prefix]
+    jmp  .fail
+.bad_p7_edge:
+    lea  rdi, [rel str_boot_wait_fail_p7_edge]
+.fail:
     call serial_string
 .out:
     add  rsp, 8
@@ -1956,7 +2026,29 @@ str_timeline_kat_fail: db "[PAOS64] P6 svc: timeline ordering/overflow KAT FAIL"
 str_timeline_recorded: db "[PAOS64] P6 svc: marker timeline recorded [boot.timeline.recorded]",13,10,0
 str_boot_wait_recorded: db "[PAOS64] boot wait ledger: bounded records present [boot.wait_ledger.recorded]",13,10,0
 str_boot_wait_reconciled: db "[PAOS64] boot wait ledger: reconciliation KAT PASS [boot.wait_ledger.reconciled.kat]",13,10,0
-str_boot_wait_failed: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL",13,10,0
+str_boot_wait_fail_count_zero: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=count_zero",13,10,0
+str_boot_wait_fail_count_max: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=count_max",13,10,0
+str_boot_wait_fail_dropped: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=dropped",13,10,0
+str_boot_wait_fail_phases: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=phases",13,10,0
+str_boot_wait_fail_rows: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=rows",13,10,0
+str_boot_wait_fail_coverage: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=coverage",13,10,0
+str_boot_wait_fail_khz: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=khz",13,10,0
+str_boot_wait_fail_tax_overflow: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=tax_overflow",13,10,0
+str_boot_wait_fail_tax_zero: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=tax_zero",13,10,0
+str_boot_wait_fail_tax_over: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=tax_over",13,10,0
+str_boot_wait_fail_row_budget_overflow: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=row_budget_overflow",13,10,0
+str_boot_wait_fail_row_budget: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=row_budget",13,10,0
+str_boot_wait_fail_row_after_end: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=row_after_end",13,10,0
+str_boot_wait_fail_sum_overflow: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=sum_overflow",13,10,0
+str_boot_wait_fail_sum_recorded: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=sum_recorded",13,10,0
+str_boot_wait_fail_extent: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=extent",13,10,0
+str_boot_wait_fail_sum_extent: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=sum_extent",13,10,0
+str_boot_wait_fail_phase_order: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=phase_order",13,10,0
+str_boot_wait_fail_phase_reversed: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=phase_reversed",13,10,0
+str_boot_wait_fail_phase_sum_overflow: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=phase_sum_overflow",13,10,0
+str_boot_wait_fail_phase_sum: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=phase_sum",13,10,0
+str_boot_wait_fail_p7_prefix: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=p7_prefix",13,10,0
+str_boot_wait_fail_p7_edge: db "[PAOS64] boot wait ledger: reconciliation KAT FAIL check=p7_edge",13,10,0
 str_boot_wait_owner_serial: db "bootwait.serial",0
 str_boot_wait_owner_unknown: db "bootwait.unattributed",0
 

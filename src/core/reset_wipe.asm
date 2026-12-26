@@ -181,6 +181,9 @@ reset_wipe_all:
     RW_WIPE  nid_runtime_public, 32
     RW_CLEAR node_identity_store_state
     RW_CLEAR nis_busy
+    RW_CLEAR nis_legacy_state
+    RW_CLEAR nis_activation_allowed
+    RW_WIPE_RANGE nis_data_private, nis_data_private_end
     RW_WIPE_RANGE nis_private, nis_private_end
     ; the SSH host key seed (it IS the private key), the last KDF output and
     ; every connection's session keys (heap table)

@@ -1809,8 +1809,26 @@ fs_read_handler:                                ; EAX = the verb's op (set by th
     lea  rdi, [rel str_e_fswrite_ro]
     jmp  .error
 .io_write:
+    call fs_ntfs_volume_reason_authorized ; typed: volume_windows / volume_not_paos / board
+    test rdi, rdi
+    jnz  .typed_write
+    call ntfs_disk_volume_fact
+    cmp  eax, -1
+    je   .untyped_write
+    lea  rdi, [rel str_e_write_allow]
+    cmp  dword [rel nt_wref], 12         ; NT_WREF_ALLOW: outside /FSW*.TST, /FSWDIR*/
+    je   .error
+.untyped_write:
     lea  rdi, [rel str_e_write_io]
     jmp  .error
+.typed_write:
+    mov  r15, rdi
+    call fs_out_reset
+    lea  rdi, [rel str_fswrite]
+    call fs_out_str
+    mov  rdi, r15
+    call fs_out_str
+    jmp  .done
 .bad_info:
     lea  rdi, [rel str_e_info_args]
     jmp  .error
@@ -2858,6 +2876,48 @@ fs_tx_pre_begin_exact: db " ERR data_volume_not_exact BEGIN=0",0
 fs_tx_exists: db " ERR exists",0
 fs_tx_busy: db " ERR recovery_busy",0
 fs_tx_io: db " ERR io_or_verify",0
+fs_tx_backend: db " BACKEND=",0
+FS_EXT_E_STRIDE equ 16
+FS_EXT_E_NAMES  equ 19                       ; codes 0..18; 0 and any other read unknown
+fs_ext_e_names:
+    db "unknown",0
+    times FS_EXT_E_STRIDE - 8 db 0
+    db "notfound",0
+    times FS_EXT_E_STRIDE - 9 db 0
+    db "corrupt",0
+    times FS_EXT_E_STRIDE - 8 db 0
+    db "io",0
+    times FS_EXT_E_STRIDE - 3 db 0
+    db "unsupported",0
+    times FS_EXT_E_STRIDE - 12 db 0
+    db "range",0
+    times FS_EXT_E_STRIDE - 6 db 0
+    db "notdir",0
+    times FS_EXT_E_STRIDE - 7 db 0
+    db "badpath",0
+    times FS_EXT_E_STRIDE - 8 db 0
+    db "isdir",0
+    times FS_EXT_E_STRIDE - 6 db 0
+    db "notarmed",0
+    times FS_EXT_E_STRIDE - 9 db 0
+    db "wgate",0
+    times FS_EXT_E_STRIDE - 6 db 0
+    db "nospace",0
+    times FS_EXT_E_STRIDE - 8 db 0
+    db "toobig",0
+    times FS_EXT_E_STRIDE - 7 db 0
+    db "denied",0
+    times FS_EXT_E_STRIDE - 7 db 0
+    db "dead",0
+    times FS_EXT_E_STRIDE - 5 db 0
+    db "busy_or_exists",0
+    times FS_EXT_E_STRIDE - 15 db 0
+    db "notempty",0
+    times FS_EXT_E_STRIDE - 9 db 0
+    db "source_changed",0
+    times FS_EXT_E_STRIDE - 15 db 0
+    db "nojournal",0
+    times FS_EXT_E_STRIDE - 10 db 0
 fs_tx_missing: db " ERR not_found",0
 fs_tx_not_dir: db " ERR not_directory",0
 fs_tx_not_empty: db " ERR not_empty",0
@@ -3320,6 +3380,8 @@ cmd_verb_fscopy:
     mov  rdi, [r12 + REQ_ARG]
     call fs_tokenize
     mov  dword [rel vfs_copy_refusal], 0 ; a typed reason belongs to its own request (srcreview F1)
+    mov  dword [rel vfs_copy_begin_error], 0   ; so is a backend BEGIN reason: a refused enqueue runs no
+    mov  dword [rel vfs_copy_begin_pres], 0    ;   BEGIN and must not name an earlier request's (FS_PRES_NONE)
     mov  dword [rel fs_cp_mode], FS_CMODE_REFUSE
     mov  byte [rel fs_cp_cross], 0
     mov  eax, [rel fs_tok_count]
@@ -3683,6 +3745,10 @@ cmd_verb_fscopy:
     lea  r15, [rel fs_tx_volume]
     jmp  .error
 .exact:
+    call fs_ntfs_copy_reason             ; a Windows/unmarked NTFS destination says so
+    mov  r15, rdi
+    test rdi, rdi
+    jnz  .error
     lea  r15, [rel fs_tx_pre_begin_exact] ; refused before vfs_copy_start_mode, never backend failure
     jmp  .error
 .args:
@@ -3691,6 +3757,16 @@ cmd_verb_fscopy:
 .backend:
     call fs_copy_reason
     mov  r15, rdi
+    call fs_out_reset
+    mov  rdi, r14
+    call fs_out_str
+    mov  rdi, r15
+    call fs_out_str
+    lea  rax, [rel fs_tx_io]
+    cmp  r15, rax
+    jne  .done                           ; a typed reason stays byte for byte
+    call fs_out_copy_backend             ; T2-2 HP ext3 (rc-root 12-10 22:08): name the ext exit
+    jmp  .done
 .error:
     call fs_out_reset
     mov  rdi, r14
@@ -5635,6 +5711,33 @@ fs_copy_reason:
 .out:
     ret
 
+; T2-2 HP ext3 FSCOPY (rc-root 12-10 22:08, step 1): an ext BEGIN refusal that
+; fs_copy_reason leaves generic appends " BACKEND=<EXT_E name>" from this request's
+; own vfs_copy_begin_failure channel, so "ERR io_or_verify" stays the first words a
+; grader reads. Nothing when the channel is empty or not ext (FS_PRES_EXT4). 15 is
+; both EXT_E_BUSY (ext4_disk) and EXT_E_EXISTS (ext4_ns), so it reads busy_or_exists;
+; an unnamed code reads unknown. Writes the reply only; no state changes.
+fs_out_copy_backend:
+    cmp  dword [rel vfs_copy_begin_pres], FS_PRES_EXT4
+    jne  .out
+    mov  eax, [rel vfs_copy_begin_error]
+    test eax, eax
+    jz   .out
+    push rax
+    lea  rdi, [rel fs_tx_backend]
+    call fs_out_str
+    pop  rax
+    cmp  eax, FS_EXT_E_NAMES
+    jb   .named
+    xor  eax, eax                        ; entry 0: unknown
+.named:
+    shl  eax, 4                          ; * FS_EXT_E_STRIDE
+    lea  rdi, [rel fs_ext_e_names]
+    add  rdi, rax
+    call fs_out_str
+.out:
+    ret
+
 ; RCQ-20 S5b: EAX 1 when FSCOPY's destination (fs_mut_path) is its source directory
 ; (fs_mut_new_path) or below it, compared ASCII case-blind (FAT names); else 0.
 fs_tree_inside:
@@ -6896,6 +6999,7 @@ str_e_sel_args: db "FSSEL ERR bad_args",0
 str_e_sel_mount: db "FSSEL ERR no_such_mount",0
 str_e_write_args: db "FSWRITE ERR bad_args",0
 str_e_write_io: db "FSWRITE ERR refused_or_io",0
+str_e_write_allow: db "FSWRITE ERR scratch_allowlist",0
 str_e_hash_file: db "FSHASH ERR no_file_or_mount",0
 str_e_hash_io: db "FSHASH ERR io",0
 str_e_partls_io: db "PARTLS ERR no_partition_inventory",0

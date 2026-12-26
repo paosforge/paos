@@ -1,8 +1,8 @@
 ;; MODULE gui/app_install
 ;; LAYER 6
 ;; PURPOSE Owner install decision for one checked package candidate: offer, intent and checker.
-;; EXPORTS app_install_declare, app_install_init, app_install_offer, app_install_tick, app_install_intent_check, app_install_intent_consume, app_install_store_descriptor, app_install_store_copy, app_install_store_execution_policy, cmd_verb_appinstall
-;; IMPORTS gui/app_installed, gui/app_store_observe, gui/app_store_install, gui/app_package_card, gui/widget, gui/window_mgmt, gui/window, svc/app_package, svc/app_analysis, svc/command, sec/app_install_grants, sec/session, fs/vfs, core/heap, core/time, core/smp, dev/input/ps2, boot/gop
+;; EXPORTS app_install_pane_declare, app_install_pane_reply_retire, app_install_declare, app_install_init, app_install_offer, app_install_tick, app_install_intent_check, app_install_intent_consume, app_install_store_descriptor, app_install_store_copy, app_install_store_execution_policy, cmd_verb_appinstall
+;; IMPORTS gui/command_gui, gui/app_installed, gui/app_store_observe, gui/app_store_install, gui/app_package_card, gui/widget, gui/window_mgmt, gui/window, svc/app_package, svc/app_analysis, svc/command, sec/app_install_grants, sec/session, fs/vfs, core/heap, core/time, core/smp, dev/input/ps2, boot/gop
 ;; OWNER saga:app_package
 ;; CONTEXT: bsp_only
 ; Offering installs, grants and enrolls nothing. The owner's button freezes one
@@ -1562,6 +1562,151 @@ ain_file_tick:
 
 ain_verb: db 'APPINSTALL',0
 ain_status_word: db 'STATUS',0
+; INSTALLPANE_COMMAND_BEGIN
+; Read cached native phase and window presentation only. No policy, VM,
+; local input, binding refresh, lifecycle transition or private identity output.
+app_install_pane_declare:
+    lea  rdi, [rel str_verb_installpane]
+    lea  rsi, [rel cmd_verb_installpane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_installpane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call app_install_pane_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call app_install_pane_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+app_install_pane_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 shown,2 focused,3 file pending. EDX cached
+; bounded phase; ECX cached bounded existing public file-status enumeration.
+; Pure original ain_scan; never ain_ok/current/tick/file IO/intent/store calls.
+app_install_pane_read_state:
+    push rbx
+    push r12
+    push r13
+    xor ebx,ebx
+    mov r12d,0xffffffff
+    mov r13d,0xffffffff
+    cmp byte [rel ain_initialized],1
+    jne .out
+    or ebx,1
+    mov eax,[rel ain_state]
+    cmp eax,AIN_FINISHED
+    ja .file_status
+    mov r12d,eax
+.file_status:
+    mov eax,[rel ain_file_status]
+    cmp eax,AIN_FILE_REFUSED
+    ja .pending
+    mov r13d,eax
+.pending:
+    cmp byte [rel ain_file_pending],1
+    jne .window
+    or ebx,8
+.window:
+    cmp dword [rel ain_gen],0
+    je .out
+    call ain_scan
+    cmp eax,-1
+    je .out
+    lea rcx,[rel wm_state]
+    cmp dword [rcx+rax*4],WM_VISIBLE
+    jne .out
+    or ebx,2
+    cmp eax,[rel wm_focus]
+    jne .out
+    or ebx,4
+.out:
+    mov eax,ebx
+    mov edx,r12d
+    mov ecx,r13d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+app_install_pane_reply:
+    push rbx
+    push r12
+    push r13
+    call app_install_pane_read_state
+    mov ebx,eax
+    mov r12d,edx
+    mov r13d,ecx
+    lea rdi,[rel str_inpr_initialized]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_inpr_phase]
+    call gui_out_str
+    mov edi,r12d
+    call gui_out_dec
+    lea rdi,[rel str_inpr_file_status]
+    call gui_out_str
+    mov edi,r13d
+    call gui_out_dec
+    lea rdi,[rel str_inpr_file_pending]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,3
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_inpr_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_inpr_focused]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,2
+    and edi,1
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+str_verb_installpane: db "INSTALLPANE",0
+str_inpr_initialized: db " INSTALLPANE initialized=",0
+str_inpr_phase: db " phase=",0
+str_inpr_file_status: db " file_status=",0
+str_inpr_file_pending: db " file_pending=",0
+str_inpr_shown: db " shown=",0
+str_inpr_focused: db " focused=",0
+; INSTALLPANE_COMMAND_END
+
 ain_title: db 'Allow this?',0
 ain_text_head: db 'You want to install this app.',0
 ain_text_name: db 'Name: ',0

@@ -37,6 +37,9 @@ PMOD_FIRST_SIZE        equ 58
 PMOD_SECOND_SIZE       equ 82
 PMOD_WDOG_VECTOR       equ 0xF2
 PMOD_APIC_EOI          equ 0x0B0
+PMOD_APIC_INITIAL_COUNT equ 0x380
+PMOD_APIC_CURRENT_COUNT equ 0x390
+PMOD_APIC_DIVIDE_CONFIG equ 0x3E0
 PMOD_APIC_LVT_TIMER    equ 0x320
 PMOD_TSC_DEADLINE_MSR  equ 0x6E0
 PMOD_SENSITIVE_CTX_MAX equ 16384         ; one bounded secret-bearing context per sensitive call
@@ -648,6 +651,8 @@ pmod_watchdog_isr:
     or   rax, rdx
     cmp  rax, [rel pmod_watchdog_deadline]
     jae  .expired
+    cmp  byte [rel pmod_watchdog_oneshot], 1
+    je   .oneshot_early
     cmp  byte [rel pmod_watchdog_deadline_mode], 1
     jne  .spurious
     cmp  byte [rel pmod_watchdog_periodic_fallback], 1
@@ -675,6 +680,16 @@ pmod_watchdog_isr:
     call smp_lapic_write32
     jc   .expired
     mov  byte [rel pmod_watchdog_periodic_fallback], 1
+    jmp  .spurious
+.oneshot_early:
+    ; A rounded-down count or an already pending IRQ can arrive before D.
+    ; Re-arm only the remaining time to the SAME absolute deadline. Exhaustion
+    ; fails closed; a sensitive call never falls back to periodic delivery.
+    cmp  byte [rel pmod_watchdog_rearms], PMOD_WDOG_REARM_MAX
+    jae  .expired
+    inc  byte [rel pmod_watchdog_rearms]
+    call pmod_oneshot_arm
+    jc   .expired
     jmp  .spurious
 .expired:
     ; Observability only (ROOT105664): TSC at the expiry decision. RAX/RDX are
@@ -748,6 +763,7 @@ pmod_sandbox_call_budget:
     cmp  byte [rel pmod_call_active], 0
     jne  .unavailable
     mov  byte [rel pmod_call_active], 1
+    mov  byte [rel pmod_watchdog_oneshot], 0
     mov  [rel pmod_call_budget_ms], r8
     mov  rdi, r15
     call cap_enter_scope
@@ -835,6 +851,8 @@ pmod_sandbox_call_budget:
     mov  rsi, r14
     jmp  r12
 .periodic_arm:
+    cmp  byte [rel pmod_sensitive_active], 1
+    je   .oneshot_arm
     ; Port the scheduler's complete DCR/LVT/initial-count sequence. The
     ; scheduler owns the calibrated reload; PMOD changes only its IRQ owner.
     ; Keep IF masked until all recovery and deadline state is published.
@@ -858,6 +876,33 @@ pmod_sandbox_call_budget:
     mov  byte [rel pmod_watchdog_armed], 1
     sti
     jmp  .invoke
+.oneshot_arm:
+    ; Sensitive calls on CPUs without TSC-deadline use a calibrated one-shot,
+    ; never a one-tick-late periodic sample. Keep the original masked full-fit
+    ; check and absolute deadline; no extra time or renewed lease is granted.
+    cli
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  rdx, rax
+    mov  rcx, [rel tsc_khz]
+    imul rcx, [rel pmod_call_budget_ms]
+    add  rax, rcx
+    call pmod_deadline_cap
+    jc   .deadline_passed
+    mov  [rel pmod_watchdog_deadline], rax
+    mov  byte [rel pmod_watchdog_rearms], 0
+    mov  byte [rel pmod_watchdog_periodic_fallback], 0
+    call pmod_oneshot_arm
+    jc   .oneshot_failed
+    mov  byte [rel pmod_watchdog_oneshot], 1
+    mov  byte [rel pmod_watchdog_lvt_ok], 1
+    mov  byte [rel pmod_watchdog_armed], 1
+    sti
+    jmp  .invoke
+.oneshot_failed:
+    mov  byte [rel pmod_call_status], -3
+    jmp  .cleanup
 .deadline_passed:
     ; The caller's original D was already reached at arm (RCX=0), or the whole
     ; lease plus the full-fit caller's reserve no longer fits before it (RCX=1):
@@ -945,6 +990,113 @@ pmod_sandbox_call_budget:
     pop  rbx
     ret
 
+; Arm the calibrated LAPIC one-shot (mode 00, divide by 16) for the
+; remaining time to pmod_watchdog_deadline. IF must be masked. The scheduler's
+; measured ticks/ms use this same divisor, calibrated against the TSC by C6.
+; Counts round DOWN. After each write, read the remaining hardware count and
+; sample the TSC AFTER the read: ceil(count * tsc_khz / ticks_per_ms) must fit
+; before D. Thus programming latency cannot extend the timer past D. If it
+; does not fit, subtract twice the observed overhang and retry (bounded by the
+; existing rearm limit); never enter on an unverified arm. Unknown calibration,
+; arithmetic/backend failure or an unprogrammably near D fails closed.
+; CF=0 armed, CF=1 unavailable/expired. Preserve everything except the normal
+; LAPIC scratch RAX/RCX/RDX/RSI, including when called from the watchdog ISR.
+pmod_oneshot_arm:
+    push rbx
+    push rbp
+    push rdi
+    push r8
+    push r9
+    push r10
+    cmp  byte [rel smp_bsp_tick_calibrated], 1
+    jne  .bad
+    mov  r8d, [rel smp_timer_initial_count]
+    test r8, r8
+    jz   .bad
+    mov  r9, [rel tsc_khz]
+    test r9, r9
+    jz   .bad
+    mov  esi, PMOD_APIC_DIVIDE_CONFIG
+    mov  edx, 0x03
+    call smp_lapic_write32
+    jc   .bad
+    mov  esi, PMOD_APIC_LVT_TIMER
+    mov  edx, PMOD_WDOG_VECTOR           ; mode 00, unmasked
+    call smp_lapic_write32
+    jc   .bad
+    mfence
+    xor  ebx, ebx                       ; measured programming guard, TSC ticks
+    mov  ebp, PMOD_WDOG_REARM_MAX
+.retry:
+    lfence
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    mov  rcx, [rel pmod_watchdog_deadline]
+    sub  rcx, rax
+    jbe  .bad
+    sub  rcx, rbx
+    jbe  .bad
+    mov  rax, rcx
+    mul  r8
+    cmp  rdx, r9
+    jae  .bad                           ; quotient overflow
+    div  r9                             ; floor(remaining TSC * ticks/ms / kHz)
+    test rax, rax
+    jz   .bad                           ; zero disarms the LAPIC; never accept it
+    mov  edx, 0xFFFFFFFF
+    cmp  rax, rdx
+    cmova rax, rdx                      ; an earlier IRQ can only shorten work
+    mov  r10d, eax
+    mov  edx, eax
+    mov  esi, PMOD_APIC_INITIAL_COUNT
+    call smp_lapic_write32
+    jc   .bad
+    mov  esi, PMOD_APIC_CURRENT_COUNT
+    call smp_lapic_read32
+    jc   .bad
+    cmp  eax, r10d
+    ja   .bad                           ; non-countdown/readback contradiction
+    test eax, eax
+    jz   .bad
+    mul  r9
+    cmp  rdx, r8
+    jae  .bad
+    div  r8
+    test rdx, rdx
+    jz   .duration
+    add  rax, 1                         ; remaining duration rounds UP
+    jc   .bad
+.duration:
+    mov  rdi, rax
+    lfence
+    rdtsc
+    shl  rdx, 32
+    or   rax, rdx
+    add  rax, rdi
+    jc   .bad
+    sub  rax, [rel pmod_watchdog_deadline]
+    jbe  .ok
+    add  rax, rax                       ; subtract measured programming latency
+    jc   .bad
+    add  rbx, rax
+    jc   .bad
+    dec  ebp
+    jnz  .retry
+.bad:
+    stc
+    jmp  .out
+.ok:
+    clc
+.out:
+    pop  r10
+    pop  r9
+    pop  r8
+    pop  rdi
+    pop  rbp
+    pop  rbx
+    ret
+
 ; Fence timing observability (ROOT105664), called once per completed fence
 ; call at the end of cleanup: host CR3/stack/capabilities and the scheduler
 ; timer are restored, IF is still masked, caller RFLAGS not yet restored.
@@ -981,6 +1133,10 @@ pmod_fence_obs_exit:
     mov  [rel pmod_fence_obs_max_late_tsc], rcx
 .late_kept:
     movzx eax, byte [rel pmod_watchdog_deadline_mode]
+    cmp  byte [rel pmod_watchdog_oneshot], 1
+    jne  .not_oneshot
+    mov  eax, 3
+.not_oneshot:
     cmp  byte [rel pmod_watchdog_periodic_fallback], 0
     je   .mode
     mov  eax, 2
@@ -1082,9 +1238,9 @@ pmod_sandbox_call_sensitive:
 ;   not entered). D is converted exactly once: D_tsc = time_monotonic_tsc_origin
 ;   + floor(D * tsc_khz / 1000), so monotonic(D_tsc) <= D. The arm, inside the
 ;   existing CLI boundary, uses min(arm + lease, D_tsc); nothing is renewed or
-;   rounded up. The cutoff is strict at D only while TSC-deadline delivery holds
-;   (pmod_call_deadline_strict=1); periodic sampling may add up to one
-;   calibrated tick. IRQ delivery and the cleanup after the cutoff are the
+;   rounded up. Strict delivery is the absolute TSC-deadline timer or the
+;   verified calibrated LAPIC one-shot on CPUs without it. Periodic sampling
+;   (including ADL071 fallback) never earns strict=1. IRQ delivery and cleanup are the
 ;   caller's reserve to budget.
 pmod_sandbox_call_sensitive_until:
     xor  ecx, ecx                       ; no full-fit reserve (RCX is not an argument here)
@@ -1205,20 +1361,29 @@ pmod_sensitive_gate:
     mov  [rel pmod_call_deadline_cap], r9
     mov  byte [rel pmod_fence_obs_stamped], 0   ; observability: set only by this call's cleanup
     mov  [rel pmod_call_fit_reserve_tsc], rcx
+    mov  byte [rel pmod_watchdog_oneshot], 0
+    mov  byte [rel pmod_sensitive_active], 1
     xor  ecx, ecx                       ; no capabilities, whatever the caller held
     sub  rsp, 8
     call pmod_sandbox_call_budget
     add  rsp, 8
     mov  qword [rel pmod_call_deadline_cap], 0
     mov  qword [rel pmod_call_fit_reserve_tsc], 0
-    ; Strict only if TSC-deadline delivery held for the whole call.
+    mov  byte [rel pmod_sensitive_active], 0
+    ; Strict only for deadline delivery or a verified calibrated one-shot.
+    ; The periodic/ADL071 fallback still cannot earn a sensitive-work result.
     xor  ecx, ecx
     cmp  rax, -5
     je   .strict                        ; full-fit refusal: never entered, never strict
-    cmp  byte [rel pmod_watchdog_deadline_mode], 1
-    jne  .strict
     cmp  byte [rel pmod_watchdog_periodic_fallback], 0
+    jne  .strict
+    cmp  byte [rel pmod_watchdog_oneshot], 1
+    je   .oneshot_strict
+    cmp  byte [rel pmod_watchdog_deadline_mode], 1
     sete cl
+    jmp  .strict
+.oneshot_strict:
+    mov  ecx, 1
 .strict:
     mov  [rel pmod_call_deadline_strict], cl
     fxrstor64 [rel pmod_sensitive_host_fx]
@@ -1880,14 +2045,15 @@ pmod_fence_obs_max_late_tsc:     dq 0
 pmod_fence_obs_max_cleanup_tsc:  dq 0
 pmod_fence_obs_last_tail_tsc:    dq 0    ; sensitive entries: return - cleanup end
 pmod_fence_obs_max_tail_tsc:     dq 0
-pmod_fence_obs_last_mode:        db 0    ; 1 TSC deadline, 0 periodic, 2 ADL071 fallback
+pmod_fence_obs_last_mode:        db 0    ; 1 TSC deadline, 0 periodic, 2 ADL071 fallback, 3 one-shot
 pmod_fence_obs_stamped:          db 0    ; 1 once the current sensitive call's cleanup stamped
 pmod_timer_restore_hook:  dq 0
 align 16
 pmod_sensitive_host_fx:   times 512 db 0 ; host FX image across one sensitive call
 pmod_call_deadline_cap:   dq 0           ; this sensitive_until call's D_tsc, else 0
 pmod_call_fit_reserve_tsc: dq 0          ; this fullfit call's reserve TSC, else 0
-pmod_call_deadline_strict: db 0          ; last sensitive call kept TSC-deadline delivery
+pmod_sensitive_active: db 0             ; borrow one-shot on CPUs without TSC-deadline
+pmod_call_deadline_strict: db 0          ; deadline or verified calibrated one-shot delivery
 %if !PAOS_PUBLIC_BUILD
 pmod_hello_verb_id:     dd -1
 pmod_nonce_verb_id:     dd -1
@@ -1911,6 +2077,7 @@ pmod_external_accepted: db 0
 pmod_watchdog_available: db 0
 pmod_watchdog_armed:    db 0
 pmod_watchdog_mode:     db 0             ; copied from the system LAPIC selector
+pmod_watchdog_oneshot: db 0              ; this sensitive call armed mode 00, never periodic
 pmod_watchdog_deadline_mode: db 0       ; CPUID capability, never a QEMU override
 pmod_watchdog_rearms:   db 0             ; this call's early-fire re-arms (<= PMOD_WDOG_REARM_MAX)
 pmod_watchdog_periodic_fallback: db 0   ; this call's fence moved to the periodic LVT

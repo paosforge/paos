@@ -1,7 +1,7 @@
 ;; MODULE net/netdev
 ;; LAYER 4
 ;; EXPORTS netdev_late_pci_closed, netdev_pci_member_present, netdev_census_snapshot_v2, netdev_census_snapshot, netdev_register, netdev_egress_select, netdev_has_healthy_native, netdev_has_native_member, netdev_tx, netdev_selftest, netdev_lock_audit, netdev_frame_stats, netdev_selected_owner, netdev_selected_link_ready, netdev_select_peek, netdev_member_info, netdev_usbnic_io, netdev_usbnic_poll, netdev_usbnic_recover, netdev_usbnic_rx, netdev_member_brief, netdev_link_reprobe, netdev_has_native_present, netdev_observation_member, netdev_power_member, netdev_link_wait_member, netdev_tx_identity
-;; IMPORTS boot/native_driver_gate, boot/native_driver_preload, boot/serial, core/lib/fmt, core/lock, dev/net/loopnet, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/rtl8125, dev/net/ax88179, dev/net/ax88179b, dev/net/cdc_ecm, dev/net/cdc_ncm, dev/net/virtio_domain
+;; IMPORTS hv/driver_domain_fallback, boot/native_driver_gate, boot/native_driver_preload, boot/serial, core/lib/fmt, core/lock, dev/net/loopnet, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/rtl8125, dev/net/ax88179, dev/net/ax88179b, dev/net/cdc_ecm, dev/net/cdc_ncm, dev/net/virtio_domain
 ;; CAPS
 ;; OWNER saga:net
 %include "boot/native_driver_gate.inc"
@@ -198,6 +198,14 @@ netdev_policy_admit:
     mov rax, [rdi + dev.ops]
     call netdev_ops_no_requester
     je .native
+%ifdef PAOS_A1_SERVICE_LINKED
+%ifdef PAOS_DRIVER_DOMAIN_EVERYBOOT
+    ; Exact cold reservation restored to native DID2; never reopen the fence.
+    call nd_cold_native_member_admit
+    test eax,eax
+    jnz .native
+%endif
+%endif
     pop rsi
     pop rdi
     pop rax

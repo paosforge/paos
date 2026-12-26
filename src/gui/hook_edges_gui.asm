@@ -1,6 +1,6 @@
 ;; MODULE gui/hook_edges_gui
 ;; LAYER 6
-;; EXPORTS hook_gui_edges_declare, hook_term_plan, hook_term_post, hook_wgt_plan, hook_wgt_post, hook_dpms_plan, hook_input_plan, hook_pointer_plan, hook_input_post, hook_pointer_post
+;; EXPORTS hook_wgt_legacy_plan, hook_gui_edges_declare, hook_term_plan, hook_term_post, hook_wgt_plan, hook_wgt_post, hook_dpms_plan, hook_input_plan, hook_pointer_plan, hook_input_post, hook_pointer_post
 ;; IMPORTS svc/command, svc/command_hook, svc/command_cons, gui/terminal_app, gui/widget, gui/chat_app, gui/command_gui, gui/form_loader, sec/session
 ;; CAPS
 ;; OWNER saga:command
@@ -8,7 +8,8 @@
 ; gui/hook_edges_gui.asm -- RCQ-15 slice 1: the first three HOOK edges.
 ;
 ;   term     (app)      the Terminal window       native TERMFEED (destructive: owner)
-;   widget   (widget)   any kit widget            native WIDGETLIST/GET/SET
+;   widget   (widget)   legacy numeric widgets    native WIDGETLIST/GET/SET
+;   widget_form (widget) live named/native widgets; same gates and redaction
 ;   dpms     (service)  the scanout power state   native DPMS (BLANK owner-only)
 ;   input    (service)  input counter snapshot   native INPUTSTAT (read-only)
 ;   pointer  (service)  cursor/button snapshot   native MOUSESTAT (read-only)
@@ -27,7 +28,8 @@
 ;   * widget SET open delegates to the existing native setter and admission.
 ;   * widget SET refuses the action fields (action, input, spawn, close,
 ;     feed, minimize, restore) as not applicable: SET changes typed state, and
-;     those fields run actions that slice 1 does not type.
+;     those fields run actions. widget_form INPUT types these actions and
+;     delegates to WIDGETSET with the unchanged caller and native admission.
 ; Identities: term:<WM slot> (live while the slot holds that Terminal),
 ; widget:<widget id>, dpms (one instance).
 ; ============================================================================
@@ -67,6 +69,25 @@ hook_gui_edges_declare:
     lea  rax, [rel str_hge_kind_widget]
     mov  [rbx + HE_KIND], rax
     lea  rax, [rel str_hge_wgt_schema]
+    mov  [rbx + HE_SCHEMA], rax
+    lea  rax, [rel hook_wgt_legacy_plan]
+    mov  [rbx + HE_PLAN], rax
+    lea  rax, [rel hook_wgt_post]
+    mov  [rbx + HE_POST], rax
+    lea  rax, [rel wgt_out_buf]
+    mov  [rbx + HE_OBUF], rax
+    lea  rax, [rel wgt_out_ready]
+    mov  [rbx + HE_OREADY], rax
+    mov  qword [rbx + HE_WITNESS], 0      ; the whole reply
+    mov  rdi, rbx
+    call command_hook_edge_register
+
+    lea  rbx, [rel hook_edge_wgt_form]
+    lea  rax, [rel str_hge_wgt_form]
+    mov  [rbx + HE_NAME], rax
+    lea  rax, [rel str_hge_kind_widget]
+    mov  [rbx + HE_KIND], rax
+    lea  rax, [rel str_hge_wgt_form_schema]
     mov  [rbx + HE_SCHEMA], rax
     lea  rax, [rel hook_wgt_plan]
     mov  [rbx + HE_PLAN], rax
@@ -413,6 +434,49 @@ hook_term_post:
 ; ---------------------------------------------------------------------------
 ; EDGE widget
 ; ---------------------------------------------------------------------------
+; The legacy widget edge keeps its original numeric namespace and refuses
+; every action field, including open. The separately declared widget_form
+; edge shares the current native planner and its canonical widget post.
+hook_wgt_legacy_plan:
+    cmp edi,HOP_INPUT
+    je .na
+    cmp edi,HOP_GET
+    je .identity
+    cmp edi,HOP_SET
+    jne hook_wgt_plan
+.identity:
+    push rdi
+    push rsi
+    push rdx
+    mov rdi,rsi
+    call hge_dec_full
+    test edx,edx
+    pop rdx
+    pop rsi
+    pop rdi
+    jz .bad
+    cmp edi,HOP_SET
+    jne hook_wgt_plan
+    push rdi
+    push rsi
+    push rdx
+    mov rdi,rdx
+    lea rsi,[rel str_hge_wgt_legacy_open]
+    call hge_tok_in
+    test eax,eax
+    pop rdx
+    pop rsi
+    pop rdi
+    jz hook_wgt_plan
+.na:
+    mov edx,HOOK_PLAN_NA
+    xor eax,eax
+    ret
+.bad:
+    mov edx,HOOK_PLAN_BADARG
+    xor eax,eax
+    ret
+
 hook_wgt_plan:
     push rbx
     push r12
@@ -426,6 +490,8 @@ hook_wgt_plan:
     je   .get
     cmp  ebx, HOP_SET
     je   .set
+    cmp  ebx, HOP_INPUT
+    je   .input
     mov  edx, HOOK_PLAN_NA
     jmp  .none
 .list:
@@ -461,6 +527,18 @@ hook_wgt_plan:
     call hge_tok_in
     test eax, eax
     jnz  .na
+    lea  rax, [rel str_hge_verb_wset]
+    jmp  .target
+.input:
+    ; An action is never a hand gesture or an approval. Resolve the same
+    ; live widget identity and let WIDGETSET and its native type decide.
+    cmp  byte [r13], 0
+    je   .bad
+    mov  rdi, r13
+    lea  rsi, [rel str_hge_wgt_actions]
+    call hge_tok_in
+    test eax, eax
+    jz   .na
     lea  rax, [rel str_hge_verb_wset]
 .target:
     mov  rbx, rax
@@ -570,6 +648,8 @@ hook_wgt_post:
     je   .get
     cmp  edi, HOP_SET
     je   .set
+    cmp  edi, HOP_INPUT
+    je   .set
 .none:
     xor  eax, eax
     ret
@@ -636,7 +716,9 @@ hook_wgt_post:
     pop  rbx
     ret
 .get:
-    ; redact every field of the secret type but its static identity fields
+    ; Native content emits only the rectangle and fixed value=withheld for a
+    ; registered secret. Preserve that reply like the static identity fields;
+    ; redact every other field and keep SET replies on their separate path.
     push rbx
     push r12
     push r13
@@ -803,17 +885,20 @@ hook_dpms_plan:
 ; ---------------------------------------------------------------------------
 str_hge_term:          db "term", 0
 str_hge_wgt:           db "widget", 0
+str_hge_wgt_form:      db "widget_form", 0
+str_hge_wgt_legacy_open: db "open",0,0
 str_hge_dpms:          db "dpms", 0
 str_hge_kind_app:      db "app", 0
 str_hge_kind_widget:   db "widget", 0
 str_hge_kind_service:  db "service", 0
 str_hge_term_schema:   db "inst=<wm_slot> list=WINDOWS(term:<slot>) get=TERMFEED@VTSTAT{COLS,TROWS,CUR,SSH,CAP,FOCUS,MODES,CRC} input=<hex set-1 scancodes>:TERMFEED@KEY(focused,unlocked) observe=COLS,TROWS,CUR,CAP,FOCUS,MODES,CRC set=na cancel=na", 0
-str_hge_wgt_schema:    db "inst=<widget_id>|<current-built-in-window-form>/<live-declared-widget-id> named=descriptor-lookup-only;FORMLOAD-and-FORMINFO-remain-native;no-auto-open list=WIDGETLIST([<from>] page=24,no values) get=<field>:WIDGETGET(census=lifetime,public role/label,state;content withheld;mutation unchecked;content=button text_hex,disabled/open bool or public label text_hex/read value,text or public textfield text_hex; textfield/read value,text,disabled,submits; textfield/builtin_set value,text,disabled (submits=u32 readonly; disabled=0|1) or registered toggle scalar/read value or registered slider/numeric scalar/read value,min,max,step, status/read value,text, progress/read value,max,text_mode,indeterminate,cadence,phase,ticks,job_id; progress/builtin_set value,max,text_mode,indeterminate,cadence,job_id (phase,ticks readonly; text_mode=none|percentage|value,indeterminate=0|1,cadence=1..10,value<=max,max>0,job_id=u64); supported fields only/authority unchecked;secret type redacted) set=<field> <value>:WIDGETSET(open=native;other action fields na) observe=<field> input=na cancel=na", 0
+str_hge_wgt_schema:    db "inst=<widget_id> list=WIDGETLIST([<from>] page=24,no values) get=<field>:WIDGETGET(census=lifetime,public role/label,state;content withheld;mutation unchecked;content=button text_hex,disabled/open bool or public label text_hex/read value,text or public textfield text_hex; textfield/read value,text,disabled,submits; textfield/builtin_set value,text,disabled (submits=u32 readonly; disabled=0|1) or registered toggle scalar/read value or registered slider/numeric scalar/read value,min,max,step, status/read value,text, progress/read value,max,text_mode,indeterminate,cadence,phase,ticks,job_id; progress/builtin_set value,max,text_mode,indeterminate,cadence,job_id (phase,ticks readonly; text_mode=none|percentage|value,indeterminate=0|1,cadence=1..10,value<=max,max>0,job_id=u64); base_set rect,sel;builtin_set stock; supported fields only/authority unchecked;secret type redacted) set=<field> <value>:WIDGETSET(action fields na) observe=<field> input=na cancel=na", 0
+str_hge_wgt_form_schema:    db "inst=<widget_id>|<current-built-in-window-form>/<live-declared-widget-id> named=descriptor-lookup-only;FORMLOAD-and-FORMINFO-remain-native;no-auto-open list=WIDGETLIST([<from>] page=24,no values) get=<field>:WIDGETGET(census=lifetime,public role/label,state;content withheld;mutation unchecked;content=button text_hex,disabled/open bool or public label text_hex/read value,text or public textfield text_hex; textfield/read value,text,disabled,submits; textfield/builtin_set value,text,disabled (submits=u32 readonly; disabled=0|1) or registered toggle scalar/read value or registered slider/numeric scalar/read value,min,max,step, status/read value,text, progress/read value,max,text_mode,indeterminate,cadence,phase,ticks,job_id; progress/builtin_set value,max,text_mode,indeterminate,cadence,job_id (phase,ticks readonly; text_mode=none|percentage|value,indeterminate=0|1,cadence=1..10,value<=max,max>0,job_id=u64); base_set rect,sel;builtin_set stock; supported fields only/authority unchecked;secret type redacted) set=<field> <value>:WIDGETSET(open=native;other action fields na) observe=<field> input=<action|input|spawn|close|feed|minimize|restore> <native-argument>:WIDGETSET(native-owner/lock/type/approval checks;no-human-origin;secret-redacted) cancel=na", 0
 str_hge_dpms_schema:   db "inst=none get=DPMS{blanked,idle_ms,timeout_ms,presents} set=1:DPMS BLANK(owner only)|0:DPMS WAKE observe=blanked list=na input=na cancel=na", 0
 str_hge_term_witness:  db " COLS=",0," TROWS=",0," CUR=",0," CAP=",0," FOCUS=",0," MODES=",0," CRC=",0,0
 str_hge_dpms_witness:  db " blanked=",0,0
 str_hge_wgt_actions:   db "action",0,"input",0,"spawn",0,"close",0,"feed",0,"minimize",0,"restore",0,0
-str_hge_wgt_public_fields: db "role",0,"label",0,"intent",0,"intent_seq",0,"census",0,0
+str_hge_wgt_public_fields: db "role",0,"label",0,"intent",0,"intent_seq",0,"census",0,"content",0,0
 str_hge_verb_termfeed: db "TERMFEED", 0
 str_hge_verb_windows:  db "WINDOWS", 0
 str_hge_verb_wlist:    db "WIDGETLIST", 0
@@ -845,6 +930,7 @@ str_hge_hint_locked:   db "the desktop is locked: sign in first", 0
 align 8
 hook_edge_term:        times (HE_SZ / 8) dq 0
 hook_edge_wgt:         times (HE_SZ / 8) dq 0
+hook_edge_wgt_form:    times (HE_SZ / 8) dq 0
 hook_edge_dpms:        times (HE_SZ / 8) dq 0
 hge_form_name: times 32 db 0
 hge_wgt_identity: times 21 db 0

@@ -25,9 +25,9 @@
 ;   with 1 GiB leaves, VT-d DID 1's reach). PaOS's NVMe, SATA and Intel
 ;   Ethernet requesters join the native domain (DomainID 2: 4 KiB leaves over
 ;   core/dma's recorded valid set, VT-d DID 2).
-; - IVMD exclusion ranges become unity maps. The exclusion registers are never
-;   written; a firmware-armed one is refused as iommu_fw, like a
-;   firmware-left IommuEn. ATS is never enabled (DTE.I stays 0).
+; - IVMD exclusion ranges become unity maps. Firmware ownership is quiesced
+;   before replacing any table or clearing the exclusion range. A bounded
+;   failure retains iommu_fw. ATS is never enabled (DTE.I stays 0).
 ; - Selective invalidation only. One submitter at a time (amdvi_cmd_lock, held
 ;   through the bounded COMPLETION_WAIT; no interrupt handler flushes).
 ;
@@ -62,7 +62,8 @@ AMDVI_R_DEVTAB      equ 0x0000
 AMDVI_R_CMD         equ 0x0008
 AMDVI_R_EVT         equ 0x0010
 AMDVI_R_CTRL        equ 0x0018
-AMDVI_R_EXCL        equ 0x0020                   ; read only: never programmed
+AMDVI_R_EXCL        equ 0x0020
+AMDVI_R_EXCL_LIMIT  equ 0x0028
 AMDVI_R_EFR         equ 0x0030
 AMDVI_R_CMD_HEAD    equ 0x2000
 AMDVI_R_CMD_TAIL    equ 0x2008
@@ -72,9 +73,19 @@ AMDVI_R_STATUS      equ 0x2020
 AMDVI_CTRL_EN       equ 1 << 0
 AMDVI_CTRL_EVTLOG   equ 1 << 2
 AMDVI_CTRL_CMDBUF   equ 1 << 12
+AMDVI_CTRL_EVTINT   equ 1 << 3
+AMDVI_CTRL_GALOG    equ 1 << 28
+AMDVI_CTRL_GAINT    equ 1 << 29
+AMDVI_CTRL_PPRLOG   equ 1 << 13
+AMDVI_CTRL_PPRINT   equ 1 << 14
+AMDVI_FW_LOG_MASK  equ AMDVI_CTRL_EVTLOG | AMDVI_CTRL_EVTINT | AMDVI_CTRL_GALOG | AMDVI_CTRL_GAINT | AMDVI_CTRL_PPRLOG | AMDVI_CTRL_PPRINT
+AMDVI_FW_OFF_MASK  equ AMDVI_CTRL_EN | AMDVI_CTRL_CMDBUF | AMDVI_FW_LOG_MASK
 AMDVI_STS_EVT_OVF   equ 1 << 0
 AMDVI_STS_EVT_RUN   equ 1 << 3
 AMDVI_STS_CMD_RUN   equ 1 << 4
+AMDVI_STS_PPR_RUN   equ 1 << 7
+AMDVI_STS_GA_RUN    equ 1 << 8
+AMDVI_FW_RUN_MASK  equ AMDVI_STS_CMD_RUN | AMDVI_STS_EVT_RUN | AMDVI_STS_PPR_RUN | AMDVI_STS_GA_RUN
 
 AMDVI_CMD_CW        equ 1 << 60                  ; COMPLETION_WAIT
 AMDVI_CW_STORE      equ 1                        ; S: store the 64-bit token
@@ -211,15 +222,7 @@ amdvi_ownership_init:
     lea  rdi, [rel str_amdvi_crlf]
     call serial_string
 
-    ; Never take over a unit firmware left translating, or an exclusion
-    ; range firmware armed: both are firmware's live protection state.
-    ; MMIO is read as aligned dwords: the IOMMU expects 32/64-bit accesses.
-    mov  eax, [rbx + AMDVI_R_CTRL]
-    test eax, AMDVI_CTRL_EN
-    jnz  .skip_iommu_fw
-    mov  eax, [rbx + AMDVI_R_EXCL]
-    test eax, 1
-    jnz  .skip_iommu_fw
+    ; Prepare all memory before touching the firmware-owned unit.
     call amdvi_cmd_kat
     test eax, eax
     jz   .skip_kat
@@ -332,6 +335,32 @@ amdvi_ownership_init:
     mov  esi, AMDVI_POOL_PAGES * 64
     call amdvi_clflush_lines
     mfence
+
+    ; The tables are prepared, but no MMIO table/ring register has changed.
+    ; Hand off firmware ownership only now; failure preserves iommu_fw.
+%if PAOS_LAB_AMDVI_FW_PRESET
+    ; Emulator-only adversarial handoff: actual MMIO IommuEn set, not a fake
+    ; outcome. No command/event engines or firmware table pointers are added.
+    or   qword [rbx + AMDVI_R_CTRL], AMDVI_CTRL_EN
+    mfence
+    lea  rdi, [rel str_amdvi_lab_preset]
+    mov  rsi, [rbx + AMDVI_R_CTRL]
+    call amdvi_kv
+    lea  rdi, [rel str_amdvi_crlf]
+    call serial_string
+%endif
+    call amdvi_firmware_quiesce
+%if PAOS_LAB_AMDVI_FW_PRESET
+    push rax
+    lea  rdi, [rel str_amdvi_lab_quiesced]
+    mov  esi, eax
+    call amdvi_kv
+    lea  rdi, [rel str_amdvi_crlf]
+    call serial_string
+    pop  rax
+%endif
+    test eax, eax
+    jz   .skip_iommu_fw
 
     ; Program the unit with translation still off, then start the command
     ; buffer and the event log.
@@ -509,6 +538,54 @@ amdvi_ownership_init:
     pop  r12
     pop  rbx
     ret
+
+; Firmware handoff. RBX = UC MMIO, EAX = 1 only after idle + exclusions clear.
+; Linux v6.12 drivers/iommu/amd/init.c iommu_disable(): command buffer,
+; event log/interrupts, GA/PPR logs, then translation. early_enable_iommu()
+; subsequently installs tables and starts the new command/event buffers.
+; We additionally bound all four Run bits before replacing any firmware pointer.
+; Original control/exclusions are restored on failure; no new DMA hooks publish.
+; IVMD unity mappings remain the parsed, validated PaOS maps above.
+amdvi_firmware_quiesce:
+    mov  r8, [rbx + AMDVI_R_CTRL]
+    mov  r9, [rbx + AMDVI_R_EXCL]
+    mov  r10, [rbx + AMDVI_R_EXCL_LIMIT]
+    and  qword [rbx + AMDVI_R_CTRL], ~AMDVI_CTRL_CMDBUF
+    and  qword [rbx + AMDVI_R_CTRL], ~AMDVI_FW_LOG_MASK
+    and  qword [rbx + AMDVI_R_CTRL], ~AMDVI_CTRL_EN
+    mfence
+    mov  rax, [rbx + AMDVI_R_CTRL]       ; posted-write completion/readback
+    test eax, AMDVI_FW_OFF_MASK
+    jnz  .restore_control
+    mov  ecx, AMDVI_WAIT_SPINS
+.wait_idle:
+    mov  eax, [rbx + AMDVI_R_STATUS]
+    test eax, AMDVI_FW_RUN_MASK
+    jz   .idle
+    pause
+    dec  ecx
+    jnz  .wait_idle
+.restore_control:
+    mov  [rbx + AMDVI_R_CTRL], r8
+    mfence
+    mov  rax, [rbx + AMDVI_R_CTRL]
+    xor  eax, eax
+    ret
+.idle:
+    ; Clear enable/base before limit. No firmware engine is still running.
+    mov  qword [rbx + AMDVI_R_EXCL], 0
+    mov  qword [rbx + AMDVI_R_EXCL_LIMIT], 0
+    mfence
+    mov  rax, [rbx + AMDVI_R_EXCL]
+    or   rax, [rbx + AMDVI_R_EXCL_LIMIT]
+    jnz  .restore_exclusion
+    mov  eax, 1
+    ret
+.restore_exclusion:
+    mov  [rbx + AMDVI_R_EXCL_LIMIT], r10
+    mov  [rbx + AMDVI_R_EXCL], r9
+    mfence
+    jmp  .restore_control
 
 ; Clear IommuEn, the command buffer and the event log. The control register is
 ; read/write (no GCMD-style persistent-bit hazard).
@@ -2570,3 +2647,8 @@ amdvi_obs_consuming: resb 1
 amdvi_obs_overflow: resb 1
 %endmacro
 WDATA_BSS_DEFER WDATA_hv_amdvi_observation
+
+%if PAOS_LAB_AMDVI_FW_PRESET
+str_amdvi_lab_preset: db "[PAOS64] amdvi.lab.firmware_preset ctrl=", 0
+str_amdvi_lab_quiesced: db "[PAOS64] amdvi.lab.firmware_quiesced result=", 0
+%endif

@@ -1279,8 +1279,8 @@ cmd_verb_wallpaper:
     jmp  .ok
 .lock_choice:
     ; Same nonempty-command MUTATE gate above, plus the existing lock floor.
-    ; Stage only the sizing choice. Do not inspect the private node, bind,
-    ; decode or paint while the owner's desktop is visible.
+    ; Stage only the sizing or the built-in picture. Do not inspect the private
+    ; node, bind, decode or paint while the owner's desktop is visible.
     cmp  byte [rel session_locked], SESSION_LOCKED
     je   .source_refused
     cmp  byte [rel lock_composition_ok], 1
@@ -1304,7 +1304,7 @@ cmd_verb_wallpaper:
     lea  rsi, [rel str_wallpaper_lock_tile]
     call strcmp
     test eax, eax
-    jnz  .source_refused
+    jnz  .lock_source
     mov  ecx, WIMG_FIT_TILE
     lea  r14, [rel str_wallpaper_lock_tile_ok]
     jmp  .lock_publish
@@ -1323,6 +1323,28 @@ cmd_verb_wallpaper:
     mov  [rel lock_wallpaper_fit_choice], ecx
     call img_out_reset
     mov  rdi, r14
+    call img_out_str
+    jmp  .ok
+.lock_source:
+    ; Embedded catalog only: no path, mount or owned row can reach the lock.
+    ; An unknown name or a refused header leaves the earlier choice in place.
+    lea  rdi, [r14 + 5]
+    call img_asset_find
+    test rax, rax
+    jz   .source_refused
+    mov  r14, rax
+    mov  rdi, [r14 + IMG_ASSET_PTR]
+    mov  rsi, [r14 + IMG_ASSET_LEN]
+    call img_probe
+    test eax, eax
+    jnz  .decode_refused
+    mov  [rel lock_wallpaper_source_choice], r14
+    call img_out_reset
+    lea  rdi, [rel str_wallpaper_lock_source_ok]
+    call img_out_str
+    mov  rdi, [r14 + IMG_ASSET_NAME]
+    call img_out_str
+    lea  rdi, [rel str_wallpaper_lock_next]
     call img_out_str
     jmp  .ok
 .read:
@@ -1553,6 +1575,8 @@ str_wallpaper_lock_tile_ok: db " wallpaper=ok lock_fit=tile effect=next_lock per
 str_wallpaper_lock_cover_ok: db " wallpaper=ok lock_fit=cover effect=next_lock persistence=runtime",0
 str_wallpaper_lock_fit_ok: db " wallpaper=ok lock_fit=contain effect=next_lock persistence=runtime",0
 str_wallpaper_lock_stretch_ok: db " wallpaper=ok lock_fit=scale effect=next_lock persistence=runtime",0
+str_wallpaper_lock_source_ok: db " wallpaper=ok lock_source=",0
+str_wallpaper_lock_next: db " effect=next_lock persistence=runtime",0
 str_wimg_load_missing: db "missing",0
 str_wimg_load_ok: db "ok",0
 str_wimg_alpha_opaque: db "opaque",0

@@ -1,6 +1,6 @@
 ;; MODULE gui/console_app
 ;; LAYER 6
-;; EXPORTS console_observe_unlock, console_app_init, console_app_tick, console_app_textfield_event, console_service_ready
+;; EXPORTS console_observe_unlock, console_app_init, console_app_tick, console_app_textfield_event, console_service_ready, console_close_hook
 ;; IMPORTS gui/window_mgmt, gui/session_restore, sec/session, sec/principal, core/log, gui/input_route, gui/form_loader, gui/widget_console_grid, gui/widget_tabstrip, gui/widget, gui/cadence_mark, svc/command, svc/command_cons, svc/command_udp, svc/hw_report, boot/serial, boot/boot_v2_handoff, sec/keyprov
 ;; CAPS CAP_GUI
 ;; OWNER saga:verb_console
@@ -172,9 +172,18 @@ console_app_tick:
     call console_bind_window
     ret
 .not_live:
-    cmp  dword [rel console_bound_slot], -1
-    je   .ret
     mov  edi, [rel console_bound_slot]
+    jmp  console_close_hook
+
+; Retire the recovery view synchronously with its real window. Registry calls
+; can close and inspect it before the next GUI idle tick. Keep the transcript
+; session itself: only its view/widget binding ends here.
+; EDI=closing slot
+console_close_hook:
+    cmp  edi, WM_MAX
+    jae  .out
+    cmp  edi, [rel console_bound_slot]
+    jne  .out
     call cons_window_unbind
     mov  dword [rel console_bound_slot], -1
     mov  dword [rel console_input_id], -1
@@ -182,6 +191,7 @@ console_app_tick:
     movzx esi, byte [rel console_saved_grid_dock_owner]
     movzx edx, byte [rel console_saved_grid_mode]
     call console_grid_restore_owner
+.out:
     ret
 
 ; Boot-timeline mark boot.terminal.usable (measurement only; no input, no

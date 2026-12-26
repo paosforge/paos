@@ -1,7 +1,7 @@
 ;; MODULE net/tcp
 %include "core/abi/build_profile.inc"
 ;; LAYER 4
-;; EXPORTS tcp_ssh_trace_event, tcp_ssh_trace_control, tcp_ingress_observation_snapshot, tcp_options_validate, tcp_options_validate_kat, tcp_handshake_selftest, tcp_build_synack_kat, tcp_build_synack_fault_battery, tcp_live_init, tcp_client_bind, tcp_client_unbind, tcp_public_ssh_bind, tcp_client_alias_bind, tcp_client_alias_unbind, tcp_client_ready, tcp_client_open, tcp_client_open_tracked, tcp_client_open_tracked_try, tcp_client_epoch_io, tcp_client_epoch_snapshot, tcp_client_cookie_alloc, tcp_client_open_routed, tcp_client_io_owned, tcp_client_send, tcp_client_abort, tcp_listener_register, tcp_send, tcp_close, tcp_poll, tcp_diag_snapshot, tcp4_ingress, TCP_SERVER_DATA_REV, TCPD_LISTENERS, TCPD_USED, TCPD_MAX, TCPD_SYN, TCPD_EST, TCPD_CLOSING, TCPD_TIMEWAIT, TCPD_ACCEPTS, TCPD_RX_BYTES, TCPD_TX_BYTES, TCPD_RETRANSMITS, TCPD_REAPED, TCPD_FULL_RSTS, TCPD_RSTS, TCPD_CLOSES, TCPD_LOCK_BUSY, TCPD_LAST_STAGE, TCPD_SIZE, tcp_m_listen, tcp_m_syn_rx, tcp_m_synack_tx, tcp_m_established, tcp_client_epoch_retirement, tcp_client_epoch_reap
+;; EXPORTS tcp_ssh_trace_event, tcp_ssh_trace_control, tcp_ingress_observation_snapshot, tcp_options_validate, tcp_options_validate_kat, tcp_handshake_selftest, tcp_build_synack_kat, tcp_build_synack_fault_battery, tcp_live_init, tcp_client_bind, tcp_client_unbind, tcp_public_ssh_bind, tcp_client_alias_bind, tcp_client_alias_unbind, tcp_client_ready, tcp_client_open, tcp_client_open_tracked, tcp_client_open_tracked_try, tcp_client_epoch_io, tcp_client_epoch_snapshot, tcp_client_cookie_alloc, tcp_client_open_routed, tcp_client_io_owned, tcp_client_send, tcp_client_abort, tcp_listener_register, tcp_send, tcp_close, tcp_poll, tcp_client_syn_deadline_tick, tcp_diag_snapshot, tcp4_ingress, TCP_SERVER_DATA_REV, TCPD_LISTENERS, TCPD_USED, TCPD_MAX, TCPD_SYN, TCPD_EST, TCPD_CLOSING, TCPD_TIMEWAIT, TCPD_ACCEPTS, TCPD_RX_BYTES, TCPD_TX_BYTES, TCPD_RETRANSMITS, TCPD_REAPED, TCPD_FULL_RSTS, TCPD_RSTS, TCPD_CLOSES, TCPD_LOCK_BUSY, TCPD_LAST_STAGE, TCPD_SIZE, tcp_m_listen, tcp_m_syn_rx, tcp_m_synack_tx, tcp_m_established, tcp_client_epoch_retirement, tcp_client_epoch_reap
 ;; IMPORTS boot/serial, core/time, core/lib/fmt, core/lib/cksum, core/lib/mem, lib/safe_buffer, core/lock, net/netdev, net/arp_cache, core/heap, net/dns, net/udp, core/csprng, core/lib/hmac_sha256
 ;; LOCK: tcp_ingress_observation_lock PROTECTS tcp_ingress_observation_generation, tcp_ingress_observation_state
 ;; CAPS
@@ -2140,13 +2140,17 @@ tcp_client_open_common:
     push r13
     push r14
     push r15
-    sub  rsp, 48
+    sub  rsp, 64
     mov  [rsp + 40], r10
     mov  r12d, edi
     mov  r13d, esi
     mov  r14d, edx
     mov  r15, rcx
     mov  [rsp], r8
+    ; Setup, ISN generation and initial TX consume the open's retry lifetime.
+    ; Do not add their elapsed time to the first retransmission deadline.
+    call boot_ms_now
+    mov  [rsp + 48], rax
     mov  qword [rsp + 8], 0
     mov  qword [rsp + 16], 0
     mov  qword [rsp + 24], 0
@@ -2287,7 +2291,7 @@ tcp_client_open_common:
 .opened:
     ; Share the passive/data retry budget. The Terminal still owns its 10 s
     ; handshake / 20 s channel deadlines; an exhausted tuple can yield sooner.
-    call boot_ms_now
+    mov  rax, [rsp + 48]
     add  rax, TCP_RTO_MS
     mov  [rbx + TCB_DEADLINE], rax
     cmp  qword [rsp + 24], 0
@@ -2310,7 +2314,7 @@ tcp_client_open_common:
 .lock_busy:
     mov  rax, -1                       ; routed caller retries within its deadline
 .out:
-    add  rsp, 48
+    add  rsp, 64
     pop  r15
     pop  r14
     pop  r13
@@ -3771,6 +3775,59 @@ tcp_close:
 .tx_fail:
     mov  rax, -1
 .out:
+    pop  rbx
+    ret
+
+; Autonomous SYN expiry: the timer owns the same original finite lifetime
+; even while foreground GUI/command work is slow. One table try-lock, fixed
+; sixteen-slot scan, no wire action, allocation, callback or waiting. A running
+; callback keeps its slot; a busy owner is retried by the next ordinary tick.
+; The existing full-free observer records actual completion after the clear.
+tcp_client_syn_deadline_tick:
+    cmp  byte [rel tcp_client_ready], 1
+    je   .ready
+    ret
+.ready:
+    push rbx
+    push r12
+    push r13
+    call tcp_live_try_acquire
+    test rax, rax
+    jnz  .out
+    cmp  byte [rel tcp_client_ready], 1
+    jne  .unlock
+    call boot_ms_now
+    mov  r12, rax
+    lea  rbx, [rel tcp_tcbs]
+    mov  r13d, TCP_TCB_N
+.slot:
+    cmp  byte [rbx + TCB_STATE], TCP_SYN_SENT
+    jne  .next
+    cmp  byte [rbx + TCB_SERVICE_ACTIVE], 1
+    je   .next
+    movzx ecx, byte [rbx + TCB_RETRIES]
+    cmp  ecx, TCP_MAX_RETRIES
+    ja   .expire
+    mov  eax, TCP_MAX_RETRIES
+    sub  eax, ecx
+    imul eax, TCP_RTO_MS
+    add  rax, [rbx + TCB_DEADLINE]
+    jc   .expire
+    cmp  r12, rax
+    jb   .next
+.expire:
+    mov  rdi, rbx
+    call tcp_client_syn_timeout_free_locked
+    inc  qword [rel tcp_stat_reaped]
+.next:
+    add  rbx, TCP_TCB_SIZE
+    dec  r13d
+    jnz  .slot
+.unlock:
+    call tcp_live_lock_release
+.out:
+    pop  r13
+    pop  r12
     pop  rbx
     ret
 

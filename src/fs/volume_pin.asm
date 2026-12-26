@@ -1,6 +1,6 @@
 ;; MODULE fs/volume_pin
 ;; LAYER 4
-;; EXPORTS volume_pin_admits, volume_pin_machine, volume_pin_reserved_attrs
+;; EXPORTS volume_pin_admits, volume_pin_machine, volume_pin_reserved_attrs, volume_pin_ntfs_board
 ;; IMPORTS boot/smbios, fs/blockdev
 ;; CAPS
 ;; OWNER saga:rcq20_filesystems
@@ -152,9 +152,9 @@ volume_pin_admits:
     ret
 
 volume_pin_board: db 'MS-7E19',0
-; fresh296/msi-issued.json scratch, in on-disk GUID byte order.
-volume_pin_disk: db 0xe0,0xf9,0x69,0xf6,0x37,0x5d,0x16,0x48,0xa6,0x46,0x4d,0x7c,0x17,0xcb,0x63,0x8f
-volume_pin_part: db 0x84,0x9d,0xc2,0x16,0xcf,0x64,0x43,0x47,0x8f,0x1d,0x74,0x83,0x3a,0x83,0x30,0x7c
+; Lab builds pin the reserved partition's disk and partition GUIDs here, in on-disk GUID byte order. The public source carries zeros.
+volume_pin_disk: db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+volume_pin_part: db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 %else
     xor  eax, eax
     ret
@@ -202,5 +202,58 @@ volume_pin_reserved_attrs:
     ret
 %else
     xor  eax, eax                      ; public: no machine pin, nonzero attributes refuse
+    ret
+%endif
+
+; NTFS write gate, rc-root 2026-12-17 19:43 (b): PROTECTED boards. On these boards
+; PaOS writes NO NTFS volume, PaOS-marked or not, until an exact per-board pin
+; exists; their NTFS pin list is empty. Identity = the exact 16-byte SMBIOS Type 1
+; UUID (smbios_sys_uuid), stored in both byte orders (SMBIOS >= 2.6 little-endian
+; first fields, and the order Windows prints), so a byte-order reading cannot miss.
+; Their SMBIOS strings in saved evidence are vendor placeholders that other boards
+; share ("System Product Name", "Default string"), so no string is matched.
+;   Lab builds list each protected board's exact UUID here; the public source lists none.
+; SMBIOS absent or unreadable: 0 here; volume_pin_admits keeps removable-only.
+; RDI=dev (unused) -> RAX 0 / -1. Preserves every register but RAX. Lab builds only.
+volume_pin_ntfs_board:
+%if VOLUME_PIN_ENFORCED
+    push rcx
+    push rsi
+    cmp  byte [rel smbios_identity_resolved], 0
+    je   .yes
+    cmp  dword [rel smbios_identity_state], SMB_ST_OK
+    jne  .yes
+    cmp  byte [rel smbios_sys_uuid_present], 1
+    jne  .yes
+    lea  rsi, [rel volume_pin_ntfs_uuids]
+    xor  ecx, ecx
+.entry:
+    cmp  ecx, VOLUME_PIN_NTFS_UUIDS
+    jae  .yes
+    mov  rax, [rsi]
+    cmp  rax, [rel smbios_sys_uuid]
+    jne  .next
+    mov  rax, [rsi + 8]
+    cmp  rax, [rel smbios_sys_uuid + 8]
+    jne  .next
+    mov  rax, -1                       ; a PROTECTED board: no NTFS extent is pinned
+    jmp  .out
+.next:
+    add  rsi, 16
+    inc  ecx
+    jmp  .entry
+.yes:
+    xor  eax, eax
+.out:
+    pop  rsi
+    pop  rcx
+    ret
+
+align 8
+volume_pin_ntfs_uuids:
+; (lab builds list the protected boards' 16-byte UUIDs here; the public source lists none)
+VOLUME_PIN_NTFS_UUIDS equ ($ - volume_pin_ntfs_uuids) / 16
+%else
+    xor  eax, eax                      ; public: NTFS is read-only there already
     ret
 %endif

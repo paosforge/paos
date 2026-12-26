@@ -1,8 +1,8 @@
 ;; MODULE gui/app_launch_flow
 ;; LAYER 6
 ;; PURPOSE Native owner policy and bounded isolated-app launch composition.
-;; EXPORTS app_launch_flow_click_observe, app_launch_flow_init, app_launch_flow_tick, app_launch_flow_begin, app_launch_flow_available, app_launch_flow_observe, app_launch_flow_quiesce
-;; IMPORTS gui/form_loader, gui/calendar, gui/chat_send, gui/form_events, gui/app_launcher, sec/app_binding, sec/session, svc/app_script, hv/app_vm, hv/app_vm_cpu, gui/widget, gui/window_mgmt, gui/wm_pointer, svc/command, core/time, core/smp, hv/vmx, hv/app_vm_memory, boot/gop
+;; EXPORTS app_launch_flow_declare, app_launch_flow_reply_retire, app_launch_flow_click_observe, app_launch_flow_init, app_launch_flow_tick, app_launch_flow_begin, app_launch_flow_available, app_launch_flow_observe, app_launch_flow_quiesce
+;; IMPORTS gui/command_gui, gui/form_loader, gui/calendar, gui/chat_send, gui/form_events, gui/app_launcher, sec/app_binding, sec/session, svc/app_script, hv/app_vm, hv/app_vm_cpu, gui/widget, gui/window_mgmt, gui/wm_pointer, svc/command, core/time, core/smp, hv/vmx, hv/app_vm_memory, boot/gop
 ;; OWNER saga:app_launch_flow
 ;; CONTEXT: bsp_only
 ; Native-only. One original VM lifecycle, no guest command/setter/executor.
@@ -1568,6 +1568,199 @@ af_format_identity:
 
 ; Keep constants in the native image's single section; writable state is
 ; deferred below to the original page-isolated WDATA regions.
+; APPLAUNCH_COMMAND_BEGIN
+; Read cached native phase and window presentation only. No policy, VM,
+; local input, binding refresh, lifecycle transition or private identity output.
+app_launch_flow_declare:
+    lea  rdi, [rel str_verb_applaunch]
+    lea  rsi, [rel cmd_verb_applaunch]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_applaunch:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call app_launch_flow_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call app_launch_flow_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+app_launch_flow_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 policy shown,2 policy focused,3 notice shown,
+; 4 notice focused. EDX bounded cached phase; ECX known visible notice kind.
+; Original af_panel_scan is pure; no af_current/observe/tick/binding/VM call.
+app_launch_flow_read_state:
+    push rbx
+    push r12
+    push r13
+    xor ebx,ebx
+    mov r12d,0xffffffff
+    xor r13d,r13d
+    cmp byte [rel af_initialized],1
+    jne .out
+    or ebx,1
+    mov eax,[rel af_state]
+    cmp eax,AF_RETIRING
+    ja .policy
+    mov r12d,eax
+.policy:
+    cmp dword [rel af_gen],0
+    je .notice
+    call af_panel_scan
+    cmp eax,-1
+    je .notice
+    lea rcx,[rel wm_state]
+    cmp dword [rcx+rax*4],WM_VISIBLE
+    jne .notice
+    or ebx,2
+    cmp eax,[rel wm_focus]
+    jne .notice
+    or ebx,4
+.notice:
+    call app_launch_flow_notice_scan
+    cmp eax,-1
+    je .out
+    mov r13d,edx
+    or ebx,8
+    cmp eax,[rel wm_focus]
+    jne .out
+    or ebx,16
+.out:
+    mov eax,ebx
+    mov edx,r12d
+    mov ecx,r13d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Exact captured chrome notice identity, read only. Compare known pointers;
+; never dereference a caller-controlled title or close/revalidate a binding.
+app_launch_flow_notice_scan:
+    mov eax,[rel af_notice_slot]
+    cmp eax,WM_MAX
+    jae .bad
+    mov r8,[rel af_notice_title]
+    mov edx,1
+    lea rcx,[rel af_starting_title]
+    cmp r8,rcx
+    je .known
+    inc edx
+    lea rcx,[rel af_error_title]
+    cmp r8,rcx
+    je .known
+    inc edx
+    lea rcx,[rel af_stopped_title]
+    cmp r8,rcx
+    jne .bad
+.known:
+    lea rcx,[rel wm_title]
+    cmp [rcx+rax*8],r8
+    jne .bad
+    lea rcx,[rel wm_owner]
+    cmp qword [rcx+rax*8],WM_OWNER_CHROME
+    jne .bad
+    mov r9d,[rel af_notice_gen]
+    test r9d,r9d
+    jz .bad
+    lea rcx,[rel wm_gen]
+    cmp [rcx+rax*4],r9d
+    jne .bad
+    lea rcx,[rel wm_state]
+    cmp dword [rcx+rax*4],WM_VISIBLE
+    jne .bad
+    ret
+.bad:
+    mov eax,-1
+    xor edx,edx
+    ret
+
+app_launch_flow_reply:
+    push rbx
+    push r12
+    push r13
+    call app_launch_flow_read_state
+    mov ebx,eax
+    mov r12d,edx
+    mov r13d,ecx
+    lea rdi,[rel str_alpr_initialized]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_alpr_phase]
+    call gui_out_str
+    mov edi,r12d
+    call gui_out_dec
+    lea rdi,[rel str_alpr_policy_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_alpr_policy_focused]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,2
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_alpr_notice_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,3
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_alpr_notice_focused]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,4
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_alpr_notice_kind]
+    call gui_out_str
+    mov edi,r13d
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+str_verb_applaunch: db "APPLAUNCH",0
+str_alpr_initialized: db " APPLAUNCH initialized=",0
+str_alpr_phase: db " phase=",0
+str_alpr_policy_shown: db " policy_shown=",0
+str_alpr_policy_focused: db " policy_focused=",0
+str_alpr_notice_shown: db " notice_shown=",0
+str_alpr_notice_focused: db " notice_focused=",0
+str_alpr_notice_kind: db " notice_kind=",0
+; APPLAUNCH_COMMAND_END
+
 af_title: db 'App permissions (five minutes)',0
 af_starting_title: db 'Starting app',0
 af_error_title: db 'App launch failed',0

@@ -1,6 +1,6 @@
 ;; MODULE core/heap
 ;; LAYER 1
-;; EXPORTS heap_init, kmalloc, kmalloc_model, kfree, heap_selftest
+;; EXPORTS heap_init, kmalloc, kmalloc_model, kfree_model_tip, kfree, heap_selftest
 ;; IMPORTS boot/serial, boot/paging
 ;; CAPS
 ;; OWNER saga:core
@@ -128,8 +128,9 @@ kmalloc:
 
 ; kmalloc_model(RDI=size) -> RAX = ptr (16-aligned) or 0.
 ; Dedicated bump allocator for immutable, very large model blobs.  It mirrors
-; kmalloc's wrap/bounds/atomicity rules but deliberately has no free operation:
+; kmalloc's wrap/bounds/atomicity rules but deliberately has no general free:
 ; MODEL.PXG is loaded once and remains resident for the life of the boot.
+; Only the newest block can be handed back (kfree_model_tip).
 kmalloc_model:
     add  rdi, 15
     jc   .refuse
@@ -155,6 +156,22 @@ kmalloc_model:
     jne  .retry
     ret
 .refuse:
+    xor  eax, eax
+    ret
+
+; kfree_model_tip(RDI=ptr, RDX=its requested size) -> EAX = 1 handed back, 0 kept.
+; Succeeds only while that block is still the newest one; otherwise the arena
+; stays as it is and the caller goes on owning the block. Clobbers RAX, flags.
+kfree_model_tip:
+    test rdi, rdi
+    jz   .kept
+    lea  rax, [rdi + rdx + 15]
+    and  rax, -16                       ; the tip kmalloc_model left behind it
+    lock cmpxchg [rel model_heap_next], rdi
+    jne  .kept
+    mov  eax, 1
+    ret
+.kept:
     xor  eax, eax
     ret
 

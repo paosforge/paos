@@ -95,6 +95,8 @@ RTL_MAC_VER_46_VALUE equ 0x54100000
 ; One software producer at a time; terminal state2 is irreversible. The
 ; wrapper retains all argument and return registers except volatile R11/RAX.
 %macro RTL8168_PRODUCER 2
+    cmp byte [rel rtl8168_gone],0
+    jne %%refuse
     xor eax,eax
     mov r11d,1
     lock cmpxchg [rel rtl8168_terminal_gate],r11d
@@ -110,6 +112,7 @@ RTL_MAC_VER_46_VALUE equ 0x54100000
 rtl8168_create:
     RTL8168_PRODUCER rtl8168_create,-1
 .producer_body:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     PCIA_NATIVE_COLD_REFUSE                        ; before first probe or upstream effect
     lea  rdi, [rel rtl8168_ops]
@@ -155,6 +158,7 @@ rtl8168_create:
 rtl8168_boot_bringup:
     RTL8168_PRODUCER rtl8168_boot_bringup,-1
 .producer_body:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     call rtl8168_rx_wipe_kat.producer_body               ; w046: in-image ring only, before register/bind
     call rtl8168_create.producer_body                    ; register fail-closed/degraded
@@ -217,6 +221,8 @@ rtl8168_rx_wipe_kat:
     jnz  .skip
 
     ; snapshot driver state, then point the driver at the private ring
+    mov al,[rel rtl8168_gone_streak]
+    mov [rel rtl_kat_gone_streak_save],al
     lea  rdi, [rel rtl_kat_save]
     lea  rsi, [rel rtl8168_bar2]
     mov  edx, RTL_STATE_BYTES
@@ -463,6 +469,8 @@ rtl_kat_check_slot:
 ; Restore every driver global from the snapshot and remove the KAT's frames.
 ; The KAT's two delivered frames also bumped the shared wire RX= counter.
 rtl_kat_restore:
+    mov al,[rel rtl_kat_gone_streak_save]
+    mov [rel rtl8168_gone_streak],al
     mov  rcx, [rel rtl8168_rx_frames]
     sub  rcx, [rel rtl_kat_save + (rtl8168_rx_frames - rtl8168_bar2)]
     lock sub qword [rel e1000e_rx_frames], rcx  ; rx_poll bumps both in lockstep
@@ -512,6 +520,7 @@ rtl8168_pci_claim:
 rtl8168_hw_bringup:
     RTL8168_PRODUCER rtl8168_hw_bringup,-1
 .producer_body:
+    A1_NATIVE_SOLE_REFUSE
     NATIVE_DRIVER_REFUSE 6
     PCIA_NATIVE_COLD_REFUSE                        ; before probe and upstream bridge effects
     push rbx
@@ -713,13 +722,17 @@ rtl8168_hw_bringup:
     mov  [rel rtl8168_mac], eax
     movzx eax, word [r12 + RTL_IDR4]
     mov  [rel rtl8168_mac + 4], ax
-    mov  eax, [rel rtl8168_mac]
-    or   eax, [rel rtl8168_mac + 4]
-    jz   .mac_bad
-    mov  eax, [rel rtl8168_mac]
-    and  eax, [rel rtl8168_mac + 4]
+    ; Test the six MAC bytes only. A dword at mac+4 also reads the two bytes
+    ; after the MAC (the KAT verdict, 1-3 once the KAT ran, and the next byte),
+    ; which made both refusals unreachable.
+    movzx eax, word [rel rtl8168_mac + 4]
+    or   eax, [rel rtl8168_mac]
+    jz   .mac_bad                           ; 00:00:00:00:00:00
+    movzx eax, word [rel rtl8168_mac + 4]
+    or   eax, 0xFFFF0000                    ; neutral for the AND
+    and  eax, [rel rtl8168_mac]
     cmp  eax, 0xFFFFFFFF
-    je   .mac_bad
+    je   .mac_bad                           ; ff:ff:ff:ff:ff:ff
     mov  byte [rel rtl8168_mac_ok], 1
     jmp  .mac_done
 .mac_bad:
@@ -890,7 +903,7 @@ rtl8168_hw_bringup:
     pause
     dec  ecx
     jnz  .enable_wait
-    jmp  .out                              ; TE|RE never reported: degrade, no marker
+    jmp  .enable_timeout                   ; TE|RE never reported: contain, then degrade with no marker
 .enable_ok:
     ; ===================================================================================================
 
@@ -953,6 +966,30 @@ rtl8168_hw_bringup:
     mfence
     jmp  .out
 
+; TE|RE never read back after the hole-B enable write: the chip was told to run with the RX ring live,
+; but rtl8168_bound stays 0, so nothing polls, re-arms or quiesces it. Stop TX/RX as the re-init does
+; (CMD = 0) and drop Bus Master as the terminal quiesce does (low Command word only, so no W1C Status
+; bit is written; no write when config reads all-ones), then take the shared exit (claim FAILED).
+; r12 = BAR2 here.
+.enable_timeout:
+    mov  byte [r12 + RTL_CMD], 0x00
+    mfence
+    mov  edi, [rel rtl8168_pci_bus]
+    mov  esi, [rel rtl8168_pci_dev]
+    mov  edx, [rel rtl8168_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_read32
+    cmp  eax, -1
+    je   .out
+    movzx r8d, ax
+    and  r8d, ~4                           ; Bus Master off
+    mov  edi, [rel rtl8168_pci_bus]
+    mov  esi, [rel rtl8168_pci_dev]
+    mov  edx, [rel rtl8168_pci_fn]
+    mov  ecx, 0x04
+    call pci_cfg_write32
+    jmp  .out
+
 ; BEGIN RTL8168 TERMINAL QUIESCE
 ; Terminal BSP/IF0-only leaf, RDI=trusted64B report; preserves callee-saved.
 ; Separate from recoverable stop. EAX0 proven never-owned,1 completed,
@@ -974,6 +1011,8 @@ rtl8168_terminal_quiesce:
     xor eax,eax
     mov ecx,8
     rep stosq
+    cmp byte [rel rtl8168_gone],0
+    jne .busy                       ; retain custody, no terminal stop proof
     cmp dword [rel rtl8168_terminal_latched],0
     jne .replay
     xor eax,eax
@@ -2047,6 +2086,11 @@ rtl8168_rx_poll:
 ; before re-enabling RX. This is the v0.3.10 metal-proven first-poll sequence
 ; and the existing RDU recovery sequence, not a new runtime reset policy.
 rtl8168_rx_ring_reset:
+    cmp byte [rel rtl8168_gone],0
+    je .gone_admit
+    mov rax,-1
+    ret
+.gone_admit:
     mov  r12, [rel rtl8168_bar2]
     mov  byte [r12 + RTL_CMD], RTL_CMD_TE  ; disable RE, keep TE
     mfence
@@ -2060,6 +2104,14 @@ rtl8168_rx_ring_reset:
 .rx_rearm_arm:
     cmp  ecx, RTL_NUM_RX_DESC
     jge  .rx_rearm_done
+    ; Reset must restore each retained allocation slot before publishing OWN,
+    ; just as rejected-completion recycling does. Never retain a descriptor's
+    ; supplied address across a reset. ECX is bounded by RTL_NUM_RX_DESC above.
+    mov  rax, [rel rtl8168_rx_buffers]
+    mov  edx, ecx
+    shl  rdx, 11                           ; 2048-byte owned slot stride
+    add  rax, rdx
+    mov  [rbx + 8], rax
     mov  dword [rbx + 4], 0                ; clear opts2
     mov  eax, (1 << 31) | RTL_RX_BUF_SIZE  ; OWN | size
     cmp  ecx, RTL_NUM_RX_DESC - 1
@@ -2417,6 +2469,8 @@ rtl8168_witness_active:
 ; through the existing GPHY OCP path; separate checked transactions so legacy
 ; callers keep their contracts. 10000 polls + mandatory 5000 PAUSE quiet gap.
 rtl8168_carrier_ready:
+    cmp byte [rel rtl8168_gone],0
+    jne .bad
     cmp dword [rel rtl8168_terminal_latched],0
     jne .bad
     NATIVE_DRIVER_REFUSE 6
@@ -2459,6 +2513,8 @@ rtl8168_carrier_write:
     or edx, (0xa400 << 15) | 0x80000000
     mov r8d, 1
 rtl8168_carrier_ocp:
+    cmp byte [rel rtl8168_gone],0
+    jne rtl8168_carrier_bad
     mov r9, [rel rtl8168_bar2]
     mov [r9 + 0xb8], edx
     mov ecx, 10000
@@ -2754,6 +2810,8 @@ rtl8168_rx_diag_emit:
     mov  r9d, [rel rtl8168_rx_rearms]
     mov  dl, 'U'
     call .rd_field
+    cmp  byte [rel rtl8168_gone], 0
+    jne  .rd_isr_zero
     mov  rax, [rel rtl8168_bar2]
     test rax, rax
     jz   .rd_isr_zero
@@ -2810,6 +2868,9 @@ rtl8168_rx_diag_emit:
 ; ============================================================================
 rtl8168_dev:        times dev_size db 0
 rtl8168_ops:        times netdev_ops_size db 0
+rtl8168_gone: db 0                 ; sticky software withdrawal, custody retained
+rtl8168_gone_streak: db 0          ; consecutive unavailable samples + absent identity
+str_rtl8168_gone: db "[PAOS64] rtl8168 unavailable: software quarantine, DMA custody retained",13,10,0
 align 8
 rtl8168_terminal_gate: dd 0       ; 0 idle,1 producer/preflight,2 terminal
 rtl8168_terminal_latched: dd 0
@@ -2905,6 +2966,7 @@ rtl_kat_bar:        resb 256                ; BAR2 stand-in: TPPOLL/ISR land her
 rtl_kat_slot:       resb RTL_RX_BUF_SIZE       ; 64-aligned (block start + 384)
 rtl_kat_rx:         resb RTL_RX_BUF_SIZE       ; caller buffer
 rtl_kat_rearm_save: resb REALTEK_LR_SIZE       ; restored before the whole scratch scrub
+rtl_kat_gone_streak_save: resb 1          ; restored before scratch scrub
 rtl_kat_scratch_end:
 rtl_kat_save:       resb RTL_STATE_BYTES
 %endmacro
@@ -2914,26 +2976,66 @@ RTL_KAT_SCRATCH_BYTES equ rtl_kat_scratch_end - rtl_kat_ring
 ; Ordinary producer paths hold RTL8168_PRODUCER, including RX (the common
 ; UDP poll does not call link_status for this backend).
 r68_lr_tick:
+    cmp byte [rel rtl8168_gone],0
+    je .gone_admit
+    mov rax,-1
+    ret
+.gone_admit:
     NATIVE_DRIVER_REFUSE 6
     lea rax, [rel rtl8168_link_rearm_state]
     REALTEK_LINK_REARM_BODY r68
 r68_lr_sample:
-    mov edx, REALTEK_LR_UNREAD
-    cmp byte [rel rtl8168_bound], 1
+    cmp byte [rel rtl8168_gone],0
+    jne .unknown
+    cmp byte [rel rtl8168_bound],1
     jne .bad
-    cmp qword [rel rtl8168_tx_ring], 0
+    cmp qword [rel rtl8168_tx_ring],0
     je .bad
-    mov r9, [rel rtl8168_bar2]
-    movzx eax, byte [r9+RTL_PHYSTS]
-    mov edx, eax                    ; raw PHYSTS for the diagnostic record
-    cmp eax, 0xff
-    je .bad
-    shr eax, 1
-    and eax, 1
+    mov r9,[rel rtl8168_bar2]
+    test r9,r9
+    jz .bad
+    movzx eax,byte [r9+RTL_PHYSTS]
+    mov edx,eax
+    cmp eax,0xff
+    je .unavailable
+    mov byte [rel rtl8168_gone_streak],0
+    shr eax,1
+    and eax,1
     ret
 .bad:
-    mov rax, -1
+    mov byte [rel rtl8168_gone_streak],0
+.unknown:
+    mov edx,REALTEK_LR_UNREAD
+    mov rax,-1
     ret
+.unavailable:
+    call r68_gone_observe
+    mov edx,0xff                    ; preserve the existing raw unavailable observation
+    mov rax,-1
+    ret
+
+; Software quarantine is not _lr_close: retain binding, DMA and native claims.
+r68_gone_observe:
+    cmp byte [rel rtl8168_claim_found],1
+    jne .reset
+    xor ecx,ecx
+    call rtl8168_terminal_pci
+    cmp eax,-1
+    jne .reset
+    inc byte [rel rtl8168_gone_streak]
+    cmp byte [rel rtl8168_gone_streak],3
+    jb .out
+    mov byte [rel rtl8168_gone],1
+    mov dword [rel rtl8168_dev+dev.health],HEALTH_DEAD
+    mov byte [rel rtl8168_link_up],0
+    lea rdi,[rel str_rtl8168_gone]
+    call serial_string
+.out:
+    ret
+.reset:
+    mov byte [rel rtl8168_gone_streak],0
+    ret
+
 r68_lr_cmd:
     mov r9, [rel rtl8168_bar2]
     movzx eax, byte [r9+RTL_CMD]
@@ -2978,6 +3080,34 @@ r68_lr_ready:
 r68_lr_close:
     mov byte [rel rtl8168_bound], 0
     mov byte [rel rtl8168_link_up], 0
+    ; The re-arm machine failed closed (phase 4, no retry): a failed PHY wake, a failed
+    ; reset, or a TE|RE read-back that never armed. Nothing will poll or stop the chip
+    ; again, so contain it as rtl8125 does (r5_lr_close): CMD = 0, then Bus Master off
+    ; (low Command word only, so no W1C Status bit is written; no write when config reads
+    ; all-ones). Only for a claimed chip: the boot KAT runs before the scan. The caller
+    ; (REALTEK_LINK_REARM_BODY) saves every register it uses.
+    cmp byte [rel rtl8168_claim_found], 1
+    jne .out
+    mov r9, [rel rtl8168_bar2]
+    test r9, r9
+    jz .out
+    mov byte [r9+RTL_CMD], 0x00
+    mfence
+    mov edi, [rel rtl8168_pci_bus]
+    mov esi, [rel rtl8168_pci_dev]
+    mov edx, [rel rtl8168_pci_fn]
+    mov ecx, 0x04
+    call pci_cfg_read32
+    cmp eax, -1
+    je .out
+    movzx r8d, ax
+    and r8d, ~4                     ; Bus Master off
+    mov edi, [rel rtl8168_pci_bus]
+    mov esi, [rel rtl8168_pci_dev]
+    mov edx, [rel rtl8168_pci_fn]
+    mov ecx, 0x04
+    call pci_cfg_write32
+.out:
     ret
 ; Memory copy only. Five counts down/up/rearmed/stuck/failures; once the tick
 ; has run, ten more: phase, saved OWN, live OWN, PHYSTS, BMCR, BMSR, CMD,
@@ -3009,6 +3139,8 @@ rtl8168_link_rearm_counts:
 ; raw PHYSTS sample has LinkSts. A down, settling, failed or closed NIC is 0.
 rtl8168_link_live:
     xor eax, eax
+    cmp byte [rel rtl8168_gone],0
+    jne .out
     cmp byte [rel rtl8168_bound], 1
     jne .out
     cmp qword [rel rtl8168_link_rearm_state], 1
@@ -3029,6 +3161,11 @@ rtl8168_tx_timeouts: dq 0
 ; Called with the existing producer gate held, never by a private dispatcher.
 ; MAC reset completion (including TE/RE clear) precedes EVERY ring rewrite.
 r68_lr_reset:
+    cmp byte [rel rtl8168_gone],0
+    je .gone_admit
+    mov rax,-1
+    ret
+.gone_admit:
     push rbx
     push r12
     push r13

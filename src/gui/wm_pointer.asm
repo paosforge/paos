@@ -1,8 +1,8 @@
 ;; MODULE gui/wm_pointer
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
-;; EXPORTS wm_pointer_origin, wm_pointer_event, wm_pointer_act_ok, wm_pointer_last_btn_inj, wm_pointer_gesture_origin, wm_pointer_init, wm_pointer_wheel, wm_pointer_wheels, wm_pointer_last_intent, wm_pointer_resize_edges
-;; IMPORTS gui/calendar, gui/guest_desktop, gui/window, gui/chat_app, gui/window_mgmt, gui/taskbar, gui/widget, gui/widget_scalar_inputs, gui/widget_listview, gui/input_route, gui/widget_tabstrip, gui/widget_console_grid, dev/input/ps2, gui/guardian_indicator
+;; EXPORTS wm_pointer_origin, wm_pointer_event, wm_pointer_act_ok, wm_pointer_last_btn_inj, wm_pointer_gesture_origin, wm_pointer_init, wm_pointer_wheel, wm_pointer_wheel_input, wm_pointer_wheels, wm_pointer_last_intent, wm_pointer_resize_edges
+;; IMPORTS gui/calendar, gui/guest_desktop, gui/window, gui/chat_app, gui/window_mgmt, gui/taskbar, gui/widget, gui/widget_scalar_inputs, gui/widget_listview, gui/input_route, gui/widget_tabstrip, gui/widget_console_grid, dev/input/ps2, gui/guardian_indicator, sec/session
 ;; CAPS
 ;; OWNER saga:gui_foundation_ladder
 
@@ -1369,6 +1369,92 @@ wm_pointer_event:
     pop  rbx
     ret
 
+%ifdef PAOS_LAB_CHANNEL
+; Lab-only MOUSEINJ wheel adapter. RDI is the original request; RSI points to
+; slot, full generation, x, y, signed notches (five u32). EAX=1 means shared
+; synchronous dispatch, -1 locked, 0 refused. It does not assert scroll change.
+; The request itself is checked even if the last physical origin was HUMAN.
+wm_pointer_wheel_input:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub  rsp, 8
+    mov  r14, rdi
+    mov  r15, rsi
+    call session_shell_require_unlocked
+    test eax, eax
+    jnz  .locked
+    mov  ebx, [r15]
+    cmp  ebx, WM_MAX
+    jae  .no
+    lea  rax, [rel wm_state]
+    cmp  dword [rax + rbx*4], WM_VISIBLE
+    jne  .no
+    mov  ecx, [r15 + 4]
+    test ecx, ecx
+    jz   .no
+    lea  rax, [rel wm_gen]
+    cmp  ecx, [rax + rbx*4]
+    jne  .no
+    mov  r12d, [r15 + 8]
+    mov  r13d, [r15 + 12]
+    cmp  r12d, [rel fb_width]
+    jae  .no
+    cmp  r13d, [rel fb_height]
+    jae  .no
+    mov  ebp, [r15 + 16]
+    test ebp, ebp
+    jz   .no
+    cmp  ebp, -127
+    jl   .no
+    cmp  ebp, 127
+    jg   .no
+    cmp  byte [rel wm_pointer_mode], 0
+    jne  .no                           ; never steer or end a held gesture
+    cmp  byte [rel gd_capture], 0
+    jne  .no                           ; never borrow existing human custody
+    cmp  ebx, [rel gd_slot]
+    je   .no                           ; guest wheel remains HUMAN-only
+    mov  rdi, r14
+    mov  esi, ebx
+    call wmx_req_may_act                ; original frame principal, no ambient origin bypass
+    test eax, eax
+    jnz  .no
+    mov  edi, r12d
+    mov  esi, r13d
+    call wm_pointer_top_slot
+    cmp  eax, ebx
+    jne  .no                           ; the named generation must own this exact point
+    movzx eax, byte [rel wm_pointer_origin]
+    mov  [rsp], al
+    mov  byte [rel wm_pointer_origin], WM_PTR_ORIGIN_INJECTED
+    mov  edi, ebp
+    mov  esi, r12d
+    mov  edx, r13d
+    call wm_pointer_wheel              ; same calendar/IME interception and console route
+    mov  al, [rsp]
+    mov  [rel wm_pointer_origin], al
+    mov  eax, 1
+    jmp  .out
+.locked:
+    mov  eax, -1
+    jmp  .out
+.no:
+    xor  eax, eax
+.out:
+    add  rsp, 8
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbp
+    pop  rbx
+    ret
+
+%endif
 ; wm_pointer_wheel(EDI notches, + = away from the user; ESI x; EDX y): the
 ; window under the pointer takes the wheel (Windows 10+), not the focused one.
 ; Registered as the pointer seam's wheel hook (the MSI tree's name and rule).

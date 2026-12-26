@@ -11,10 +11,10 @@ import sys
 
 ROOT = Path(__file__).absolute().parents[2]
 INPUT = 'third_party/localization/'
-MANIFEST_SHA = '47f41ea5f932d24578632659a1335d4e19defe28d833c874273b0ee94c1e326e'
-RECIPE_SHA = '82d2d888564c5f91eda1310897ea72f6ccc35975ff22df85715ba29b532e0e84'
+MANIFEST_SHA = '3559627d335ad53ff334949ecc0056bb2efb0b53b6cf334252d7f1db4884bd72'
+RECIPE_SHA = '41720b10bd84f6f9e801565f0d9c7b29e7389422e0f581fc7b9e8e2bc1725413'
 EXPECTED = {
-    'l10n_catalog.inc': '62d4a96ef7d13d5907498cab4c5de3030a9152aabde975b1bff450aa139d051a',
+    'l10n_catalog.inc': '924493b8b2ca0f968512b1daac53087f7456f773f20e4efa73f7538e5ec284ed',
     'l10n_glyphs.inc': 'fa810fbb41c33c4094e5d86cb38a39d27133f96befe0d14270e5c987a4148376',
 }
 

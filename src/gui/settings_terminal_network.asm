@@ -1,7 +1,7 @@
 ;; MODULE gui/settings_terminal_network
 ;; LAYER 6
-;; EXPORTS settings_terminal_network_loaded, settings_terminal_network_tick, settings_terminal_network_click, settings_terminal_network_key, settings_terminal_network_text_event, settings_terminal_network_rows, settings_terminal_network_pointer_note
-;; IMPORTS gui/settings_terminal_network_consent, gui/widget, gui/summon_palette, gui/form_loader, gui/start_programs, gui/window, gui/wm_pointer, gui/input_route, sec/keyprov, sec/session, sec/terminal_network_store, sec/terminal_network_gate
+;; EXPORTS settings_terminal_network_declare, settings_terminal_network_reply_retire, settings_terminal_network_loaded, settings_terminal_network_tick, settings_terminal_network_click, settings_terminal_network_key, settings_terminal_network_text_event, settings_terminal_network_rows, settings_terminal_network_pointer_note
+;; IMPORTS gui/command_gui, svc/command, gui/settings_terminal_network_consent, gui/widget, gui/summon_palette, gui/form_loader, gui/start_programs, gui/window, gui/wm_pointer, gui/input_route, sec/keyprov, sec/session, sec/terminal_network_store, sec/terminal_network_gate
 ;; OWNER rc-codex-av
 ;; CONTEXT: bsp_only
 ; Native RAM editor. Only Save captures original consent, then the BSP idle
@@ -704,6 +704,162 @@ settings_terminal_network_pointer_note:
 .out:
     pop rbx
     ret
+
+; TERMINALNETPANE_COMMAND_BEGIN
+; Read cached presentation only. No grant polling, approval, cancellation,
+; local key/pointer synthesis, arming state, request identity or token.
+settings_terminal_network_declare:
+    lea  rdi, [rel str_verb_terminalnetpane]
+    lea  rsi, [rel cmd_verb_terminalnetpane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_terminalnetpane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call settings_terminal_network_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call settings_terminal_network_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+settings_terminal_network_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; Cached presentation only. No local authority, consent or store callback.
+settings_terminal_network_read_state:
+    push rbx
+    xor  r8d,r8d
+    cmp  byte [rel stn_loaded],1
+    jne  .ready
+    or   r8d,1
+.ready:
+    cmp  byte [rel stn_ready],1
+    jne  .out
+    or   r8d,2
+    cmp  byte [rel stn_pending],1
+    jne  .window
+    or   r8d,4
+.window:
+    mov  rax,[rel stnc_build]
+    test rax,rax
+    jz   .out
+    cmp  rax,-1
+    je   .out
+    cmp  rax,[rel stnc_bound_build]
+    jne  .out
+    mov  ebx,[rel stnc_window]
+    cmp  ebx,WM_MAX
+    jae  .out
+    lea  rax,[rel wm_state]
+    cmp  dword [rax+rbx*4],WM_VISIBLE
+    jne  .out
+    lea  rax,[rel wm_gen]
+    mov  eax,[rax+rbx*4]
+    cmp  eax,[rel stnc_window_gen]
+    jne  .out
+    lea  rax,[rel wm_owner]
+    mov  rax,[rax+rbx*8]
+    test rax,rax
+    jz   .out
+    cmp  rax,WM_OWNER_CHROME
+    je   .out
+    mov  edi,[rel stnc_save]
+    call wgt_birth_lifetime
+    test rax,rax
+    jz   .out
+    cmp  rax,[rel stnc_birth]
+    jne  .out
+    mov  edi,[rel stnc_save]
+    call wgt_slot_ptr
+    cmp  dword [rax+WGI_TYPE],WGT_TYPE_BUTTON
+    jne  .out
+    cmp  [rax+WGI_WIN],ebx
+    jne  .out
+    test dword [rax+WGI_FLAGS],1
+    jz   .out
+    test dword [rax+WGI_EDIT],WGT_EDIT_DISABLED
+    jnz  .out
+    mov  rax,[rax+WGI_ID]
+    test rax,rax
+    jz   .out
+    cmp  rax,[rel stnc_widget_id]
+    jne  .out
+    or   r8d,8
+    cmp  ebx,[rel wm_focus]
+    jne  .out
+    or   r8d,16
+.out:
+    mov  eax,r8d
+    pop  rbx
+    ret
+
+settings_terminal_network_reply:
+    push rbx
+    call settings_terminal_network_read_state
+    mov ebx,eax
+    lea rdi,[rel str_stnpr_bind_pending]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_stnpr_ready]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_stnpr_save_pending]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,2
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_stnpr_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,3
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_stnpr_focused]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,4
+    and edi,1
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    pop rbx
+    ret
+
+str_verb_terminalnetpane: db "TERMINALNETPANE",0
+str_stnpr_bind_pending: db " TERMINALNETPANE bind_pending=",0
+str_stnpr_ready: db " ready=",0
+str_stnpr_save_pending: db " save_pending=",0
+str_stnpr_shown: db " shown=",0
+str_stnpr_focused: db " focused=",0
+; TERMINALNETPANE_COMMAND_END
 
 stn_saved: db 'Saved',0
 stn_session: db 'Session only; Save unconfirmed',0

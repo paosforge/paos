@@ -1,7 +1,7 @@
 ;; MODULE gui/window
 ;; LAYER 6
-;; EXPORTS dpms_fill_black, fb_present_damage, fb_present_damage_active, fb_present_defer_op, fb_present_pending, calendar_paint, lock_notice_paint, bat_crit_left_s, taskbar_battery_paint, taskbar_ime_paint, taskbar_ime_cell, ime_glyph, ime_popup_rect, ime_popup_overlaps, ime_popup_hit, ime_popup_paint, taskbar_battery_stale, taskbar_battery_text, gui_compositor_selftest, fb_fill_rect, fb_fill_rect_ref, fb_perf_med, fb_fill_rect_declare, taskbar_clock_tick, taskbar_clock_cadence_arm, fb_blit_rgba, fb_blit_rgba_ref, fb_blit_perf_med, fb_blit_rgba_declare, fb_shadow_attach, fb_damage_rect, fb_present_flush, fb_present_rect, fb_present_all, fb_scanout_base, fb_shadow_base, fb_present_count, fb_present_px, fb_present_tsc_last, fb_cursor_presents, taskbar_read_wall, clock_tz_min, clock_hh, clock_mm, clock_last_hhmm, clock_wall_valid, fb_present_tsc_max, fb_shadow_src, gui_cursor_shape, tray_clock_rearm_if_covered, dpms_force, dpms_blanked, dpms_last_activity_ms, display_probe, fb_present_lock_suppressed, fb_present_input_held, fb_present_boot_hold, fb_surface_epoch, fb_shadow_cap, fb_present_valid, clock_local_offset, fb_boot_surface_prepare, fb_boot_surface_restore
-;; IMPORTS gui/present_idle, gui/compose_job, gui/compose_idle, gui/clock_paint, boot/boot_menu, gui/calendar, gui/lock_ssh_notice, gui/lock_fade, boot/serial, boot/gop, core/heap, core/time, gui/cadence_mark, gui/widget_image, dev/input/ps2, boot/paging, gui/lock_screen, sec/session, dev/power/ec_power, core/lib/fmt, svc/command_udp, gui/input_route, gui/l10n_paint, gui/widget, gui/summon_palette
+;; EXPORTS clock_zone_offset, dpms_fill_black, fb_present_damage, fb_present_damage_active, fb_present_defer_op, fb_present_pending, calendar_paint, lock_notice_paint, bat_crit_left_s, taskbar_battery_paint, taskbar_ime_paint, taskbar_ime_cell, ime_glyph, ime_popup_rect, ime_popup_overlaps, ime_popup_hit, ime_popup_paint, taskbar_battery_stale, taskbar_battery_text, gui_compositor_selftest, fb_fill_rect, fb_fill_rect_ref, fb_perf_med, fb_fill_rect_declare, taskbar_clock_tick, taskbar_clock_cadence_arm, fb_blit_rgba, fb_blit_rgba_ref, fb_blit_perf_med, fb_blit_rgba_declare, fb_shadow_attach, fb_damage_rect, fb_present_flush, fb_present_rect, fb_present_all, fb_scanout_base, fb_shadow_base, fb_present_count, fb_present_px, fb_present_tsc_last, fb_cursor_presents, taskbar_read_wall, clock_tz_min, clock_hh, clock_mm, clock_last_hhmm, clock_wall_valid, fb_present_tsc_max, fb_shadow_src, gui_cursor_shape, tray_clock_rearm_if_covered, dpms_force, dpms_blanked, dpms_last_activity_ms, display_probe, fb_present_lock_suppressed, fb_present_input_held, fb_present_boot_hold, fb_surface_epoch, fb_shadow_cap, fb_present_valid, clock_local_offset, fb_boot_surface_prepare, fb_boot_surface_restore
+;; IMPORTS gui/liveness_panel, gui/present_idle, gui/compose_job, gui/compose_idle, gui/clock_paint, boot/boot_menu, gui/calendar, gui/lock_ssh_notice, gui/lock_fade, boot/serial, boot/gop, core/heap, core/time, gui/cadence_mark, gui/widget_image, dev/input/ps2, boot/paging, gui/lock_screen, sec/session, dev/power/ec_power, core/lib/fmt, svc/command_udp, gui/input_route, gui/l10n_paint, gui/widget, gui/summon_palette
 ;; CAPS
 ;; OWNER saga:gui
 ; ============================================================================
@@ -1180,6 +1180,7 @@ CUR_FILL        equ 0x00FFFFFF
 ; logical surface of half the mode (fb_scale=2, fb_out_* keep the scanout mode) that
 ; fb_present_rect and fb_cursor_overlay replicate 2x2; without a shadow it stays 1x.
 fb_shadow_attach:
+    call lock_peek_end                 ; retire private overlay before reattaching any surface
     call fb_surface_changed            ; surface recheck/attach invalidates staged plans
     push rax
     push rbx
@@ -1729,6 +1730,7 @@ fb_present_rect:
     pop  r15
     pop  r14
 .copied:
+    call lock_peek_overlay             ; scanout-only; the capture shadow remains masked
     call fb_cursor_overlay
     sfence                              ; the scanout is write-combined
     inc  qword [rel fb_present_count]
@@ -1772,6 +1774,11 @@ fb_present_rect:
 ; presented (presented, not read back).
 ; Preserves callee-saved registers.
 DISP_RB_GRID equ 8
+%ifdef PAOS_LAB_CHANNEL
+%if DISP_RB_GRID != 8
+%error the lab read-back mask (DRECL_MASK, 64 bits, k = j*8+i) needs DISP_RB_GRID 8
+%endif
+%endif
 display_probe:
     push rbx
     push r12
@@ -1779,6 +1786,28 @@ display_probe:
     push r14
     push r15
     mov  rbx, rdi
+%ifdef PAOS_LAB_CHANNEL
+    ; Lab read-back detail (svc/command_udp DRECL_*): cleared on every probe, then the
+    ; present state this probe observes: pending damage, batch depth, cursor.
+    lea  rdi, [rel udp_display_lab]
+    xor  eax, eax
+    mov  ecx, DRECL_QWORDS
+    cld
+    rep  stosq
+    movzx eax, byte [rel fb_present_valid]
+    movzx ecx, byte [rel cadence_batch_depth]
+    shl  ecx, 8
+    or   eax, ecx
+    movzx ecx, byte [rel fb_cursor_visible]
+    shl  ecx, 16
+    or   eax, ecx
+    mov  [rel udp_display_lab + DRECL_PEND], rax
+    mov  eax, [rel fb_cursor_last_x]
+    mov  ecx, [rel fb_cursor_last_y]
+    shl  rcx, 32
+    or   rax, rcx
+    mov  [rel udp_display_lab + DRECL_CUR], rax
+%endif
     mov  rax, [rel fb_scanout_base]
     mov  [rbx + DREC_SCANOUT], rax
     movzx eax, byte [rel fb_shadow_src]
@@ -1798,6 +1827,33 @@ display_probe:
     xor  eax, eax
     mov  [rbx + DREC_RB_MATCH], rax
     mov  [rbx + DREC_RB_N], rax
+    ; Idle composition progress (rc-root 183395, T5-21.C3/T1-6.X2): plain copies,
+    ; never a wait, a tile or a completion. Completion ms is since boot_tsc_start,
+    ; as boot_ms_now (0: none yet, or no TSC rate).
+    mov  rax, [rel fb_compose_completed]
+    mov  [rbx + DREC_CMP_DONE], rax
+    mov  rax, [rel fb_compose_requested]
+    mov  [rbx + DREC_CMP_REQ], rax
+    xor  eax, eax
+    mov  rcx, [rel fb_compose_completed_tsc]
+    test rcx, rcx
+    jz   .cmp_ms
+    sub  rcx, [rel boot_tsc_start]
+    jb   .cmp_ms
+    mov  r8, [rel tsc_khz]
+    test r8, r8
+    jz   .cmp_ms
+    mov  rax, rcx
+    xor  edx, edx
+    div  r8
+.cmp_ms:
+    mov  [rbx + DREC_CMP_MS], rax
+    mov  eax, [rel fb_compose_job_tile_width]
+    mov  [rbx + DREC_CMP_TILE], rax
+    mov  eax, [rel fb_compose_y0]
+    mov  [rbx + DREC_CMP_ROW], rax
+    movzx eax, byte [rel fb_compose_job_active]
+    mov  [rbx + DREC_CMP_ACTIVE], rax
     cmp  qword [rel fb_scanout_base], 0
     je   .direct
     mov  rax, [rel fb_shadow_base]
@@ -1806,6 +1862,19 @@ display_probe:
     xor  r12d, r12d                     ; row index j; stays 0 when not read back
     test esi, esi
     jz   .counters
+%ifdef PAOS_LAB_CHANNEL
+    ; Read-only same-probe completion; never wait, compose, copy or advance work.
+    ; The SCREEN2 probe rejects pending/stale/withheld frames. Retain its identity
+    ; only if the identical completed frame also brackets the end of readback.
+    call fb_compose_capture_probe
+    jc   .rb_ready_before_done
+    test rdx, rdx
+    jz   .rb_ready_before_done
+    mov  qword [rel udp_display_lab + DRECL_READY], 1
+    mov  [rel udp_display_lab + DRECL_SERIAL], rax
+    mov  [rel udp_display_lab + DRECL_SURFACE], rdx
+.rb_ready_before_done:
+%endif
 .rb_row:
     cmp  r12d, DISP_RB_GRID
     jae  .rb_done
@@ -1839,8 +1908,22 @@ display_probe:
     imul rax, rcx
     lea  rax, [rax + r15*2]
 .rb_cmp:
+%ifdef PAOS_LAB_CHANNEL
+    mov  ecx, [rdi + rax*4]             ; read the scanout point once
+    cmp  edx, ecx
+    je   .rb_match
+    lea  eax, [r12*8 + r13]             ; k = j*8 + i
+    bts  qword [rel udp_display_lab + DRECL_MASK], rax
+    shl  rcx, 32
+    or   rcx, rdx                       ; back | scanout<<32 (both zero-extended dwords)
+    lea  rdi, [rel udp_display_lab + DRECL_PIX]
+    mov  [rdi + rax*8], rcx
+    jmp  .rb_counted
+.rb_match:
+%else
     cmp  edx, [rdi + rax*4]
     jne  .rb_counted
+%endif
     inc  qword [rbx + DREC_RB_MATCH]
 .rb_counted:
     inc  qword [rbx + DREC_RB_N]
@@ -1850,6 +1933,21 @@ display_probe:
     inc  r12d
     jmp  .rb_row
 .rb_done:
+%ifdef PAOS_LAB_CHANNEL
+    cmp  qword [rel udp_display_lab + DRECL_READY], 1
+    jne  .rb_ready_after_done
+    call fb_compose_capture_probe
+    jc   .rb_ready_changed
+    cmp  rax, [rel udp_display_lab + DRECL_SERIAL]
+    jne  .rb_ready_changed
+    cmp  rdx, [rel udp_display_lab + DRECL_SURFACE]
+    je   .rb_ready_after_done
+.rb_ready_changed:
+    mov  qword [rel udp_display_lab + DRECL_READY], 0
+    mov  qword [rel udp_display_lab + DRECL_SERIAL], 0
+    mov  qword [rel udp_display_lab + DRECL_SURFACE], 0
+.rb_ready_after_done:
+%endif
     mov  r12d, 1                        ; read back
 .counters:
     test r12d, r12d                     ; DPMS presence is owner-only, like read-back
@@ -1941,6 +2039,20 @@ fb_cursor_overlay:
 .xloop:
     cmp  esi, r15d
     jge  .ynext
+    ; The accepted nonce panel owns its quiet rectangle in the composed
+    ; scene. The final scanout cursor must not overwrite its modules/frame.
+    ; Keep the ordinary cursor everywhere else, including before a nonce.
+    cmp  byte [rel liveness_overlay_active], 0
+    je   .cursor_pixel
+    cmp  esi, PLV1_QUIET_X
+    jb   .cursor_pixel
+    cmp  esi, PLV1_QUIET_X + PLV1_QUIET_W
+    jae  .cursor_pixel
+    cmp  ecx, PLV1_QUIET_Y
+    jb   .cursor_pixel
+    cmp  ecx, PLV1_QUIET_Y + PLV1_QUIET_H
+    jb   .xnext
+.cursor_pixel:
     mov  eax, ecx                       ; mask[(iy - cy) * CUR_W + (ix - cx)]
     sub  eax, r13d
     imul eax, CUR_W
@@ -3427,7 +3539,10 @@ taskbar_read_wall:
 ;   restart (MACed PaOSClockPrefs record; default -420 when absent or refused).
 CLOCK_ZONE_UTC_LO   equ 1167609600      ; 2007-01-01T00:00:00Z inclusive
 CLOCK_ZONE_UTC_HI   equ 4102444800      ; 2100-01-01T00:00:00Z exclusive (fits dd rows)
-CLOCK_ZONE_COUNT    equ 3               ; ids 1..3; 0 is the legacy fixed-offset mode
+%ifndef PAOS_PUBLICITY_LAB_PROFILE
+%define PAOS_PUBLICITY_LAB_PROFILE 0
+%endif
+CLOCK_ZONE_COUNT    equ 3               ; ordinary Settings catalogue stays unchanged
 CLOCK_ZONE_NAME_MAX equ 32              ; longest accepted name token, bytes
 CLOCK_ZONE_NAME_SLOT equ CLOCK_ZONE_NAME_MAX + 1
 CLOCK_ZONE_ROWS     equ 186             ; total transition rows in clock_zone_rows
@@ -3438,6 +3553,10 @@ CLOCK_ZONE_ROWS     equ 186             ; total transition rows in clock_zone_ro
 ;   id 0/unknown, unrepresentable UTC, or a regional zone outside its interval.
 ;   Preserves RAX; clobbers RCX,RSI,R9,R10. Scan bounded by the zone's row count.
 clock_zone_offset:
+%if PAOS_PUBLICITY_LAB_PROFILE
+    cmp edx, 4
+    je .fixture
+%endif
     dec  edx
     cmp  edx, CLOCK_ZONE_COUNT
     jae  .refuse                        ; 0 wraps to 0xFFFFFFFF
@@ -3457,6 +3576,21 @@ clock_zone_offset:
     mov  ecx, [rsi + 8]                 ; row count
     lea  rsi, [rel clock_zone_rows]
     lea  rsi, [rsi + r10 * 8]
+    jmp .row
+%if PAOS_PUBLICITY_LAB_PROFILE
+.fixture:
+    cmp byte [rel clock_lab_tzif_valid], 1
+    jne .refuse
+    mov rcx, CLOCK_ZONE_UTC_LO
+    cmp rax, rcx
+    jb .refuse
+    mov rcx, 0x7fffffff
+    cmp rax, rcx
+    ja .refuse
+    lea rsi, [rel clock_lab_tzif_rows]
+    xor r9d, r9d
+    mov ecx, 2
+%endif
 .row:
     test ecx, ecx
     jz   .found
@@ -3481,6 +3615,10 @@ clock_zone_offset:
 .refuse:
     stc
     ret
+
+%if PAOS_PUBLICITY_LAB_PROFILE
+%include "gui/clock_lab_tzif.inc"
+%endif
 
 ; clock_local_offset(RAX=UTC seconds) -> RDX = minutes east of UTC in force then, CF=1 none.
 ;   RCQ-20 E2t: taskbar_read_wall's own zone choice (a pinned named zone, else TZSET's fixed
@@ -3555,7 +3693,7 @@ clock_zone_lookup:
 .next:
     add  rsi, CLOCK_ZONE_NAME_SLOT
     inc  eax
-    cmp  eax, CLOCK_ZONE_COUNT
+    cmp  eax, CLOCK_ZONE_COUNT + PAOS_PUBLICITY_LAB_PROFILE
     jbe  .zone
     xor  eax, eax
 .ret:
@@ -3572,6 +3710,9 @@ clock_zone_names:                       ; id order; NUL-padded fixed slots
     CLOCK_ZONE_NAME "UTC"
     CLOCK_ZONE_NAME "America/Phoenix"
     CLOCK_ZONE_NAME "America/New_York"
+%if PAOS_PUBLICITY_LAB_PROFILE
+    CLOCK_ZONE_NAME "PaOS-Lab/DST"
+%endif
 align 4
 clock_zone_desc:                        ; per id: offset at LO, first row, row count
     dd 0,    0, 0                       ; UTC
@@ -3964,6 +4105,7 @@ dpms_fill_black:
     ret
 
 dpms_blank:
+    call lock_peek_end                 ; wake must never resurrect a previous reveal
     call bm_face_retire                 ; T6-1 R6: a blanked scanout stays black
     mov  byte [rel dpms_blanked], 1
     lea  rdi, [rel str_dpms_blank_idle]

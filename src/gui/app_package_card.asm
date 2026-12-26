@@ -1,8 +1,8 @@
 ;; MODULE gui/app_package_card
 ;; LAYER 6
 ;; PURPOSE Native read-only package disclosure with bounded whole-document pagination.
-;; EXPORTS app_package_card_init, app_package_card_open, app_package_card_tick, app_package_card_close
-;; IMPORTS gui/app_package_disclosure, gui/widget, gui/window, gui/window_mgmt, svc/command, core/smp, dev/input/ps2, boot/gop
+;; EXPORTS app_package_card_init, app_package_card_open, app_package_card_tick, app_package_card_close, app_package_card_view, app_package_card_page
+;; IMPORTS gui/app_package_disclosure, gui/widget, gui/window, gui/window_mgmt, svc/command, core/smp, dev/input/ps2, boot/gop, sec/session
 ;; OWNER saga:app_package
 ;; CONTEXT: bsp_only
 ; Native composition API, not guest ingress. This component grants nothing;
@@ -203,6 +203,69 @@ app_package_card_close:
     jmp pkgcard_close_native
 .out:
     ret
+
+; Bounded metadata of the displayed card, not an analysis/approval verdict.
+; No handle, private report or document pointer crosses the command boundary.
+; EAX1 / EDX offset / ECX lines / R8D queued navigation; EAX0 if not live.
+app_package_card_view:
+    call smp_current_logical
+    test eax,eax
+    jnz .no
+    call session_shell_require_unlocked
+    test eax,eax
+    jnz .no
+    call pkgcard_scan
+    cmp eax,-1
+    je .no
+    lea rcx,[rel wm_state]
+    cmp dword [rcx+rax*4],WM_VISIBLE
+    jne .no
+    lea rcx,[rel wm_w]
+    cmp dword [rcx+rax*4],PC_WIDTH
+    jne .no
+    lea rcx,[rel wm_h]
+    cmp dword [rcx+rax*4],PC_HEIGHT
+    jne .no
+    call pkgcard_widgets_current
+    cmp eax,1
+    jne .no
+    mov edx,[rel pkgcard_offset]
+    mov ecx,[rel pkgcard_lines]
+    test ecx,ecx
+    jz .no
+    cmp edx,ecx
+    jae .no
+    movzx r8d,byte [rel pkgcard_action]
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; A typed request can queue Previous/Next only. The existing depth-zero tick
+; revalidates the real analysis/session before any page replacement. Never
+; overwrite another pending request, close the card, or manufacture a click.
+; EDI1 Previous / 2 Next; EAX1 queued,0 refused. No synchronous paint claim.
+app_package_card_page:
+    push rbx
+    mov ebx,edi
+    sub edi,1
+    cmp edi,1
+    ja .no
+    call app_package_card_view
+    cmp eax,1
+    jne .no
+    test r8d,r8d
+    jnz .no
+    mov [rel pkgcard_action],bl
+    mov eax,1
+    pop rbx
+    ret
+.no:
+    xor eax,eax
+    pop rbx
+    ret
+
 pkgcard_close_native:
     call pkgcard_scan
     mov dword [rel pkgcard_slot],-1

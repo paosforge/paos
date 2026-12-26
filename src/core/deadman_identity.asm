@@ -1,11 +1,13 @@
 %include "core/abi/runtime_progress.inc"
 ;; MODULE core/deadman_identity
 ;; LAYER 1
-;; EXPORTS deadman_identity_capture, deadman_identity_project, deadman_identity_valid, deadman_identity_status
+;; EXPORTS deadman_identity_capture, deadman_identity_project, deadman_identity_fatal, deadman_identity_valid, deadman_identity_status
 ;; IMPORTS core/crash_identity, core/normal_deadman, core/build_id, boot/paging, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, boot/serial
 ;; CAPS
 ;; OWNER rc-vm-claude
-; Actual first-fatal D4 expiry only. Fixed retained memory, no alloc/locks/EFI.
+; Actual first-fatal D4 expiry only. Capture never allocates or calls EFI.
+; Keep a boot-local copy as well as optional retained RAM; fatal publication
+; runs only after the exact same first-fatal PBCI was durably verified.
 ; This is local diagnostic integrity, never signature/health/reset authority.
 %include "core/abi/deadman_identity.inc"
 
@@ -17,12 +19,15 @@ deadman_identity_capture:
     mov rbp,rsp
     push rbx
     push r12
-    mov rbx,[rel crash_identity_base]
-    test rbx,rbx
-    jz .out
-    add rbx,DMI_OFFSET
+    lea rbx,[rel deadman_identity_current]
     mov dword [rbx+DMI_CRC],0
     clflush [rbx+DMI_CRC]
+    mov rax,[rel crash_identity_base]
+    test rax,rax
+    jz .invalidated
+    mov dword [rax+DMI_OFFSET+DMI_CRC],0
+    clflush [rax+DMI_OFFSET+DMI_CRC]
+.invalidated:
     mfence
     mov r12,rdi
     cmp byte [rel normal_deadman_state],2
@@ -84,6 +89,19 @@ deadman_identity_capture:
     mov esi,DMI_CRC
     call pbm_crc32
     mov [rbx+DMI_CRC],eax
+    mov rdi,[rel crash_identity_base]
+    test rdi,rdi
+    jz .sealed
+    add rdi,DMI_OFFSET
+    mov rsi,rbx
+    mov ecx,DMI_BYTES/8
+    rep movsq
+    mov rax,[rel crash_identity_base]
+    clflush [rax+DMI_OFFSET]
+    clflush [rax+DMI_OFFSET+64]
+    clflush [rax+DMI_OFFSET+128]
+    clflush [rax+DMI_OFFSET+192]
+.sealed:
     clflush [rbx]
     clflush [rbx+64]
     clflush [rbx+128]
@@ -160,25 +178,48 @@ deadman_identity_valid:
     pop rbx
     ret
 
+; RDI=the exact current PBCI128 after its successful fatal EFI readback.
+; One fatal offer, independent of this boot's prior-record projection. Capture
+; supplied every scalar; never read later-boot globals to reconstruct a tuple.
+deadman_identity_fatal:
+    mov al,1
+    xchg al,[rel deadman_identity_fatal_attempted]
+    test al,al
+    jnz .done
+    cmp byte [rel crash_identity_status],1
+    je .verified
+    cmp byte [rel crash_identity_status],4
+    jne .done
+.verified:
+    lea rsi,[rel deadman_identity_current]
+    jmp deadman_identity_project.begin
+.done:
+    ret
+
 ; RDI=actual separately validated prior PBCI128. BSP task context after its
-; original projection; exact embedded equality required. At most one offer
-; per boot, unknown store preserved, no erase or uncertain write/readback retry.
+; original projection; exact embedded equality required. One prior offer plus
+; one fatal offer, unknown store preserved, no uncertain write/readback retry.
 deadman_identity_project:
+    cmp byte [rel deadman_identity_attempted],0
+    jne .done
+    mov byte [rel deadman_identity_attempted],1
+    mov rsi,[rel crash_identity_base]
+    test rsi,rsi
+    jz .done
+    add rsi,DMI_OFFSET
+.begin:
     push rbp
     mov rbp,rsp
     and rsp,-16
     push rbx
     push r12
-    cmp byte [rel deadman_identity_attempted],0
-    jne .out
-    mov byte [rel deadman_identity_attempted],1
+    mov al,1
+    xchg al,[rel deadman_identity_busy]
+    test al,al
+    jnz .busy_out
     mov rbx,rdi
     cmp byte [rel crash_identity_status],0 ; prior ring/PBCI binding succeeded
     je .out
-    mov rsi,[rel crash_identity_base]
-    test rsi,rsi
-    jz .out
-    add rsi,DMI_OFFSET
     lea rdi,[rel deadman_identity_record]
     mov ecx,DMI_BYTES/8
     rep movsq
@@ -239,7 +280,8 @@ deadman_identity_project:
     lea rax,[rel deadman_identity_record]
     mov [rsp+32],rax
     RUNTIME_PROGRESS 24, 1 ; EFI before; scalar site only
-    call [r12+0x58]
+    mov r12,[rel runtime_services]
+    call [r12+0x58] ; CONTEXT-UEFI: SetVariable
     RUNTIME_PROGRESS 24, 2 ; EFI after; original status preserved
     add rsp,48
     test rax,rax
@@ -258,10 +300,13 @@ deadman_identity_project:
     jne .out
     mov byte [rel deadman_identity_status],1
 .out:
+    mov byte [rel deadman_identity_busy],0
+.busy_out:
     pop r12
     pop rbx
     mov rsp,rbp
     pop rbp
+.done:
     ret
 
 deadman_identity_read:
@@ -275,7 +320,8 @@ deadman_identity_read:
     lea rax,[rel deadman_identity_verify]
     mov [rsp+32],rax
     RUNTIME_PROGRESS 25, 3 ; EFI before; scalar site only
-    call [r12+0x48]
+    mov r12,[rel runtime_services]
+    call [r12+0x48] ; CONTEXT-UEFI: GetVariable
     RUNTIME_PROGRESS 25, 4 ; EFI after; original status preserved
     add rsp,40
     ret
@@ -292,10 +338,13 @@ deadman_identity_tag: db 'diag-deadman-identity',0
 %macro WDATA_deadman_identity 0
 deadman_identity_status: db 0
 deadman_identity_attempted: db 0
+deadman_identity_fatal_attempted: db 0
+deadman_identity_busy: db 0
 align 8
 deadman_identity_size: dq 0
 deadman_identity_attrs: dd 0
 align 8
+deadman_identity_current: times DMI_BYTES db 0
 deadman_identity_record: times DMI_BYTES db 0
 deadman_identity_verify: times DMI_BYTES db 0
 %endmacro

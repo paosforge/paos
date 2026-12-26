@@ -2,17 +2,17 @@
 ;; MODULE sec/node_identity_store
 ;; LAYER 6
 ;; EXPORTS node_identity_store_preebs, node_identity_store_activate, node_identity_store_retire, node_identity_store_screen_sign, node_identity_store_state, node_identity_store_generation
-;; IMPORTS boot/header, boot/smbios, sec/principal, sec/system_secret, sec/node_identity, svc/command_auth, core/lib/mem, core/lib/hmac_sha256, core/reset_wipe, boot/serial
+;; IMPORTS boot/header, boot/smbios, sec/principal, sec/system_secret, sec/node_identity, sec/node_identity_reserved, svc/command_auth, core/lib/mem, core/lib/hmac_sha256, core/reset_wipe, boot/serial
 ;; CAPS
 ;; OWNER saga:sec
 ;; CONTEXT: bsp_only
-; Read-only production consumer. No enrollment, firmware write, key export or
-; trust-pin construction. The absent authenticated durable producer stays absent.
+; Read-only legacy consumer. Reserved DATA orchestration is in
+; node_identity_reserved.asm; no firmware write, key export or trust-pin creation.
 ; PaOSNodeIdentityV1, exact192/NV|BS: magic8/version4/size4/node16/epoch8/
 ; state4/reserved4/NID112/MAC32. MAC covers bytes0..159. Independent scoped
 ; SYSTEM HKDF labels bind MAC to node and wrapping key to node+epoch.
 ; A retired record has state2 and zero NID112. No rollback-proof floor exists
-; here: a trusted pre-EBS provisioning/lifecycle owner must retain that policy.
+; here; this first-create feature supplies no durable lifecycle writer.
 
 NIS_SIZE equ 192
 NIS_READY equ 5
@@ -31,9 +31,9 @@ node_identity_store_preebs:
     push rbx
     push r12
     push r13
-    cmp byte [rel node_identity_store_state],0
-    jne .out
-    mov byte [rel node_identity_store_state],1
+    cmp byte [rel nis_legacy_state],0
+    jne .return
+    mov byte [rel nis_legacy_state],1
     cmp byte [rel reset_wipe_done],0
     jne .out
     mov r12,[rel runtime_services]
@@ -116,22 +116,30 @@ node_identity_store_preebs:
     call system_secret_hkdf
     cmp eax,1
     jne .wipe
-    mov byte [rel node_identity_store_state],NIS_READY ; publish last
+    mov byte [rel nis_legacy_state],NIS_READY ; publish last
     jmp .out
 .absent:
-    mov byte [rel node_identity_store_state],2
+    lea rdi,[rel nis_readback]
+    call nis_read
+    mov rdx,NIS_NOT_FOUND
+    cmp rax,rdx
+    jne .io                           ; one missing view is never absence
+    mov byte [rel nis_legacy_state],2
     jmp .wipe
 .corrupt:
-    mov byte [rel node_identity_store_state],3
+    mov byte [rel nis_legacy_state],3
     jmp .wipe
 .io:
-    mov byte [rel node_identity_store_state],4
+    mov byte [rel nis_legacy_state],4
     jmp .wipe
 .retired:
-    mov byte [rel node_identity_store_state],NIS_RETIRED
+    mov byte [rel nis_legacy_state],NIS_RETIRED
 .wipe:
     call nis_pending_wipe
 .out:
+    mov al,[rel nis_legacy_state]
+    mov [rel node_identity_store_state],al
+.return:
     pop r13
     pop r12
     pop rbx
@@ -236,6 +244,8 @@ node_identity_store_activate:
 %endif
     push rbx
     mov ebx,-1
+    cmp byte [rel nis_activation_allowed],1
+    jne .out
     cmp byte [rel node_identity_store_state],NIS_READY
     jne .out
     cmp byte [rel reset_wipe_done],0
@@ -290,6 +300,9 @@ node_identity_store_activate:
 node_identity_store_retire:
     sub rsp,8
     mov byte [rel node_identity_store_state],NIS_RETIRED
+%ifdef PAOS_NODE_IDENTITY_DURABLE_COMPOSITION
+    call nis_reserved_retire
+%endif
     call node_identity_clear_runtime
     lea rdi,[rel nis_private]
     xor esi,esi
@@ -387,6 +400,8 @@ nis_fixture_public2: db 0x3d,0x40,0x17,0xc3,0xe8,0x43,0x89,0x5a,0x92,0xb7,0x0a,0
 align 8
 node_identity_store_state: db 0
 nis_busy: db 0
+nis_legacy_state: db 0
+nis_activation_allowed: db 0
 align 8
 nis_private:
 nis_pending:

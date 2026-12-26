@@ -136,4 +136,11 @@ int prc_clear_hw_suspect_audited(const char *esp_root, const uint8_t current_man
                                  const uint8_t selected_state[512], unsigned selected_copy,
                                  const uint8_t record[256], unsigned *completed_stage);
 
+/* OP8: obsolete digest release only, no file removal or slot eligibility change. */
+int prc_quarantine_retire_binding(const uint8_t manifest[1024],
+    const uint8_t journals[1024], uint8_t out[32]);
+int prc_commit_quarantine_retire(const char *esp_root,
+    const uint8_t current_manifest[1024], const uint8_t journals[1024],
+    unsigned fault_after, unsigned *completed_stage);
+
 #endif

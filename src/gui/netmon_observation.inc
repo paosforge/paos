@@ -22,9 +22,13 @@ NM_OBS_OUT_CAP equ 2304
     push r14
     push r15
     xor eax,eax
-    cmp byte [rel nm_obs_busy],0
-    jne .none
-    mov byte [rel nm_obs_busy],1
+    mov al,1
+    xchg al,[rel nm_obs_busy]
+    test al,al
+    jz .acquired
+    xor eax,eax
+    jmp .none
+.acquired:
     mov byte [rel nm_obs_members_only],sil
     mov r15d,edi
     call nm_observe_current
@@ -225,6 +229,9 @@ NM_OBS_OUT_CAP equ 2304
 .bad:
     xor eax,eax
 .done:
+    push rax
+    call netmon_outage_capture
+    pop rax
     mov byte [rel nm_obs_busy],0
 .none:
     ; A recursive getter must not clear its caller's busy ownership.

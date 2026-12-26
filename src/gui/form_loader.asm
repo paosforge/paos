@@ -1,8 +1,8 @@
 ;; MODULE gui/form_loader
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
-;; EXPORTS form_widget_id, form_load_app_member_blob, form_app_member_current, form_app_members_busy, form_app_members_close, form_lab_provider_matches, form_lab_guard_matches, form_lab_toggle_matches, form_guest_policy_observe, form_sysprops_policy_page, form_loader_declare, form_loader_selftest, form_verb_unlocked, form_load_internal, form_load_index, form_load_blob, form_load_app_blob, form_load_app_staged_blob, form_lint_blob, form_ephemeral_close, form_ephemeral_reap, form_ephemeral_busy, form_error_string, form_table_ptr, form_launcher_flags, form_out_reset, form_out_put_str, form_out_put_dec, form_out_buf, form_out_ready, form_out_cur, form_active_slot, form_card_loading, form_summon_gate, form_widget_tree_text_ptr, form_sysprops_diagnostics, form_wintree_append_state, form_netmon_tick, form_cadence_live_init, form_netmon_bind, form_netmon_unbind, form_netmon_members_fn, form_netmon_address_fn, form_netmon_refresh_tick, form_netmon_refresh_done, form_netmon_refresh_ms, form_netmon_refresh_window, form_netmon_refresh_generation, form_wifi_guard_matches
-;; IMPORTS gui/recovery_notice, gui/settings_terminal_network, fs/format_job, fs/fs_format, gui/format_confirm, fs/vol_owner, gui/adopt_confirm, gui/app_launcher, gui/settings_updates, gui/wm_pointer, hv/guest_request, hv/vmx, gui/input_route, svc/cpu_policy_report, boot/smbios, core/smp, core/memmap, svc/clipboard, gui/widget_tabstrip, sec/platform_key_health, gui/form_events, fs/fat32_disk, fs/exfat_disk, fs/ext4_disk, fs/ext4_copy, core/unicode_edit, gui/widget, gui/widget_containers, gui/widget_progress, gui/widget_chart, gui/window, gui/window_mgmt, gui/wintree, gui/taskbar, gui/liveness_panel, svc/command, gui/netmon_form, svc/command_udp, svc/boot_ab, dev/net/e1000e, boot/header, boot/gop, core/cadence, core/time, core/lib/fmt, core/lib/str, gui/widget_image, gui/img/img_core, gui/img/img_cache, fs/vfs, fs/ntfs_disk, svc/command_fs, gui/lock_screen, sec/session, sec/principal, sec/cpu_security_report
+;; EXPORTS form_netmon_refresh_draw, form_netmon_refresh_scene_begin, form_netmon_refresh_scene_replay, form_netmon_refresh_scene_complete, form_widget_id, form_load_app_member_blob, form_app_member_current, form_app_members_busy, form_app_members_close, form_lab_provider_matches, form_lab_guard_matches, form_lab_toggle_matches, form_guest_policy_observe, form_sysprops_policy_page, form_loader_declare, form_loader_selftest, form_verb_unlocked, form_load_internal, form_load_index, form_load_blob, form_load_app_blob, form_load_app_staged_blob, form_lint_blob, form_ephemeral_close, form_ephemeral_reap, form_ephemeral_busy, form_error_string, form_table_ptr, form_launcher_flags, form_out_reset, form_out_put_str, form_out_put_dec, form_out_buf, form_out_ready, form_out_cur, form_active_slot, form_card_loading, form_summon_gate, form_widget_tree_text_ptr, form_sysprops_diagnostics, form_wintree_append_state, form_netmon_tick, form_cadence_live_init, form_netmon_bind, form_netmon_unbind, form_netmon_members_fn, form_netmon_address_fn, form_netmon_refresh_tick, form_netmon_refresh_done, form_netmon_refresh_ms, form_netmon_refresh_window, form_netmon_refresh_generation, form_wifi_guard_matches
+;; IMPORTS gui/compose_job, gui/compose_idle, gui/recovery_notice, gui/settings_terminal_network, fs/format_job, fs/fs_format, gui/format_confirm, fs/vol_owner, gui/adopt_confirm, gui/app_launcher, gui/settings_updates, gui/wm_pointer, hv/guest_request, hv/vmx, gui/input_route, svc/cpu_policy_report, boot/smbios, core/smp, core/memmap, svc/clipboard, gui/widget_tabstrip, sec/platform_key_health, gui/form_events, fs/fat32_disk, fs/exfat_disk, fs/ext4_disk, fs/ext4_copy, core/unicode_edit, gui/widget, gui/widget_containers, gui/widget_progress, gui/widget_chart, gui/window, gui/window_mgmt, gui/wintree, gui/taskbar, gui/liveness_panel, svc/command, gui/netmon_form, svc/command_udp, svc/boot_ab, dev/net/e1000e, boot/header, boot/gop, core/cadence, core/time, core/lib/fmt, core/lib/str, gui/widget_image, gui/img/img_core, gui/img/img_cache, fs/vfs, fs/ntfs_disk, svc/command_fs, gui/lock_screen, sec/session, sec/principal, sec/cpu_security_report
 ;; CAPS
 ;; OWNER saga:gui_foundation_ladder
 
@@ -13,9 +13,12 @@
 %include "gui/form_explorer_observe.inc"
 
 FORM_PARSE_MAX equ 1536
-; Only the exact compiled Apps blob uses these backing capacities.
-FORM_PARSE_STORAGE equ 4096
-FORM_NODE_STORAGE equ 48
+; Backing capacity for exact compiled built-ins; public v1 stays 1535 bytes/32 nodes.
+; Settings has 51 compiled widgets: 45, five C6 policy labels and the keyboard entry.
+FORM_PARSE_BUILTIN equ 8192
+FORM_NODE_BUILTIN equ 51
+FORM_PARSE_STORAGE equ 8192
+FORM_NODE_STORAGE equ 70
 FORM_OUT_MAX   equ 1472
 FORM_INFO_CHUNK equ 1280
 FORM_TITLE_MAX equ 40
@@ -706,10 +709,15 @@ form_widget_id:
 ; native address AND compiled length select that fixed bound; a copied blob,
 ; matching name, or guest member retains the public byte/node limits.
 ; T5-14.C4a: the Settings built-in (sidebar and pages) gets the same bound by
-; the same exact address-and-length rule.
+; the same exact address-and-length rule. The lock card and its on-screen
+; keyboard have a separate fixed 69-node bound, selected only by their exact
+; compiled address and length. Neither allowance follows copied declarations.
 form_copy_blob_ptr:
     mov  dword [rel form_node_limit], FORM_NODE_MAX
     mov  edx, FORM_PARSE_MAX - 1
+    lea  rax, [rel form_blob_lock_screen]
+    cmp  rdi, rax
+    je   .lock
     lea  rax, [rel form_blob_settings]
     cmp  rdi, rax
     je   .settings
@@ -719,8 +727,8 @@ form_copy_blob_ptr:
     cmp  rsi, form_blob_apps_end - form_blob_apps
     jne  .bounded
 .storage:
-    mov  edx, FORM_PARSE_STORAGE - 1
-    mov  dword [rel form_node_limit], FORM_NODE_STORAGE
+    mov  edx, FORM_PARSE_BUILTIN - 1
+    mov  dword [rel form_node_limit], FORM_NODE_BUILTIN
 .bounded:
     mov  rcx, rsi
     cmp  rcx, rdx
@@ -746,6 +754,12 @@ form_copy_blob_ptr:
     mov  eax, 1
 .out:
     ret
+.lock:
+    cmp  rsi, form_blob_lock_screen_end - form_blob_lock_screen
+    jne  .bounded
+    mov  edx, FORM_PARSE_STORAGE - 1
+    mov  dword [rel form_node_limit], FORM_NODE_STORAGE
+    jmp  .bounded
 .settings:
     cmp  rsi, form_blob_settings_end - form_blob_settings
     je   .storage                       ; the exact compiled Settings blob
@@ -4459,6 +4473,31 @@ form_build_sysprops:
     jz   .cpu_rows_done
     cmp  byte [r8], ' '
     jne  .cpu_row_char
+    ; The duration changes on refresh. Give its cost_valid/sample_tsc pair
+    ; a stable row so its decimal width cannot repaginate security fields.
+    ; Match complete bounded token names; preserve every value and byte cap.
+    cmp  r10, 12
+    jb   .cpu_row_pack
+    cmp  dword [r8 + 1], 'cost'
+    jne  .cpu_row_after_timing
+    cmp  dword [r8 + 5], '_val'
+    jne  .cpu_row_pack
+    cmp  word [r8 + 9], 'id'
+    jne  .cpu_row_pack
+    cmp  byte [r8 + 11], '='
+    je   .cpu_row_break
+.cpu_row_after_timing:
+    cmp  r10, 15
+    jb   .cpu_row_pack
+    cmp  dword [r8 + 1], 'perc'
+    jne  .cpu_row_pack
+    cmp  dword [r8 + 5], 'pu_r'
+    jne  .cpu_row_pack
+    cmp  dword [r8 + 9], 'epor'
+    jne  .cpu_row_pack
+    cmp  word [r8 + 13], 't='
+    je   .cpu_row_break
+.cpu_row_pack:
     test ecx, ecx
     jz   .cpu_row_break               ; leading space starts a separate row
     mov  r9d, 1
@@ -4681,10 +4720,6 @@ form_widget_tree_text_ptr:
 .netmon_rendered:
     test rax,rax
     jz .out
-    push rax                         ; retain the actual renderer's text pointer
-    mov edi,r12d
-    call form_netmon_refresh_draw     ; only records while the cadence is painting
-    pop rax
     jmp .out
 .fsdrives:
     mov  edi, r12d
@@ -8758,6 +8793,7 @@ form_netmon_tick:
     jmp  .loop
 .done:
     call form_netmon_refresh_end
+    call netmon_outage_sample           ; retain actual completed redraw while Ethernet is silent
     pop  r13
     pop  r12
     pop  rbx
@@ -8772,12 +8808,44 @@ form_netmon_refresh_begin:
     cmp qword [rel form_netmon_refresh_tick],-1
     je .out
     inc qword [rel form_netmon_refresh_tick]
+    ; Ordinary redraws retain the finite compositor cursor. A different
+    ; Monitor lifetime needs a full scene of its own: otherwise a job bound
+    ; before FORMLOAD can paint later tiles but never count this window.
+    cmp byte [rel dpms_blanked],0
+    jne .out
+    mov ecx,[rel form_active_slot+4*FORM_NETMON_INDEX]
+    cmp ecx,WM_MAX
+    jae .out
+    cmp ecx,[rel wm_focus]
+    jne .out
+    lea rax,[rel wm_state]
+    cmp dword [rax+rcx*4],WM_VISIBLE
+    jne .out
+    lea rax,[rel wm_gen]
+    mov eax,[rax+rcx*4]
+    test eax,eax
+    jz .out
+    cmp ecx,[rel form_netmon_scene_window]
+    jne .restart
+    cmp eax,[rel form_netmon_scene_generation]
+    je .out
+.restart:
+    call fb_compose_restart_scene
 .out:
     ret
 
+; Only the listview painter calls this after its real bound text resolves.
+; Getters and WINTREE share that formatter but never enter this paint seam.
 form_netmon_refresh_draw:
+    xor esi,esi
     cmp dword [rel form_netmon_refresh_active],1
+    je .painting
+    cmp byte [rel fb_compose_clip_active],1
     jne .out
+    cmp qword [rel form_netmon_scene_tick],0
+    je .out
+    mov esi,1
+.painting:
     call wgt_slot_ptr
     mov ecx,[rax+WGI_BIND]
     mov edx,1
@@ -8802,6 +8870,8 @@ form_netmon_refresh_draw:
     mov eax,[rax+rcx*4]
     test eax,eax
     jz .out
+    test esi,esi
+    jnz .scene
     cmp dword [rel form_netmon_refresh_mask],0
     je .first
     cmp ecx,[rel form_netmon_refresh_pending_window]
@@ -8814,8 +8884,99 @@ form_netmon_refresh_draw:
     or [rel form_netmon_refresh_mask],edx
 .out:
     ret
+.scene:
+    cmp ecx,[rel form_netmon_scene_window]
+    jne .out
+    cmp eax,[rel form_netmon_scene_generation]
+    jne .out
+    or [rel form_netmon_scene_mask],edx
+    ret
 .refuse:
     mov dword [rel form_netmon_refresh_mask],-1
+    ret
+
+; Bind a passive cadence witness to the idle owner's actual new scene job.
+; Ordinary cadence edges may advance while this finite scene is in flight.
+form_netmon_refresh_scene_begin:
+    mov qword [rel form_netmon_scene_tick],0
+    mov dword [rel form_netmon_scene_window],-1
+    mov dword [rel form_netmon_scene_generation],0
+    mov dword [rel form_netmon_scene_mask],0
+    cmp byte [rel dpms_blanked],0
+    jne .out
+    mov ecx,[rel form_active_slot+4*FORM_NETMON_INDEX]
+    cmp ecx,WM_MAX
+    jae .out
+    cmp ecx,[rel wm_focus]
+    jne .out
+    lea rax,[rel wm_state]
+    cmp dword [rax+rcx*4],WM_VISIBLE
+    jne .out
+    lea rax,[rel wm_gen]
+    mov eax,[rax+rcx*4]
+    test eax,eax
+    jz .out
+    mov [rel form_netmon_scene_window],ecx
+    mov [rel form_netmon_scene_generation],eax
+    mov rax,[rel form_netmon_refresh_tick]
+    test rax,rax
+    jz .out
+    cmp rax,-1
+    je .out
+    mov [rel form_netmon_scene_tick],rax
+.out:
+    ret
+
+; Every tile traverses the whole native scene, including clipped painters.
+; Require both current painters on the final traversal; a removed widget must
+; not inherit a mark from an earlier tile of a progressively updated scene.
+form_netmon_refresh_scene_replay:
+    mov dword [rel form_netmon_scene_mask],0
+    ret
+
+; Called only after every tile finishes and the compositor's original context
+; check succeeds. A queued or blocked frame cannot publish a redraw witness.
+form_netmon_refresh_scene_complete:
+    mov rdx,[rel form_netmon_scene_tick]
+    mov qword [rel form_netmon_scene_tick],0
+    test rdx,rdx
+    jz .out
+    ; The start tick binds this scene, not its completion. Cadence can advance
+    ; many times while the finite raster job runs. Publish the tick observed
+    ; at actual completion, with its time, even when another completed scene
+    ; has already published this cadence edge. The consumed binding above
+    ; prevents a duplicate callback from manufacturing another completion.
+    mov rdx,[rel form_netmon_refresh_tick]
+    test rdx,rdx
+    jz .out
+    cmp rdx,-1
+    je .out
+    cmp dword [rel form_netmon_scene_mask],3
+    jne .out
+    cmp byte [rel dpms_blanked],0
+    jne .out
+    cmp rdx,[rel form_netmon_refresh_done]
+    jb .out
+    mov ecx,[rel form_netmon_scene_window]
+    cmp ecx,WM_MAX
+    jae .out
+    cmp ecx,[rel wm_focus]
+    jne .out
+    cmp ecx,[rel form_active_slot+4*FORM_NETMON_INDEX]
+    jne .out
+    lea rax,[rel wm_state]
+    cmp dword [rax+rcx*4],WM_VISIBLE
+    jne .out
+    lea rax,[rel wm_gen]
+    mov eax,[rax+rcx*4]
+    cmp eax,[rel form_netmon_scene_generation]
+    jne .out
+    mov [rel form_netmon_refresh_window],ecx
+    mov [rel form_netmon_refresh_generation],eax
+    mov [rel form_netmon_refresh_done],rdx
+    call boot_ms_now
+    mov [rel form_netmon_refresh_ms],rax
+.out:
     ret
 
 form_netmon_refresh_end:
@@ -9537,6 +9698,11 @@ form_netmon_refresh_pending_window: dd -1
 form_netmon_refresh_pending_generation: dd 0
 form_netmon_refresh_mask: dd 0
 form_netmon_refresh_active: dd 0
+align 8
+form_netmon_scene_tick: dq 0
+form_netmon_scene_window: dd -1
+form_netmon_scene_generation: dd 0
+form_netmon_scene_mask: dd 0
 form_w_scroll: dd 0
 form_w_fit: dd -1
 form_win_restore: db WM_RESTORE_FRESH

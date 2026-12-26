@@ -18,7 +18,7 @@
 ;                   reset below follow; a refusal resets nothing.
 ;   POWER_RESTART   the hub's warm reset, the same sequence command_udp's REBOOT
 ;                   runs: guest guard, diag/AHCI/USB/NVMe quiesce, firmware ResetSystem(warm)
-;                   when it is proven usable, else CF9.
+;                   when proven usable, then native ACPI/CF9/KBC/triple-fault fallbacks.
 ;   POWER_SHUTDOWN  ACPI S5 (soft off) through the FADT PM1 control blocks and
 ;                   the DSDT's \_S5 sleep type, else firmware
 ;                   ResetSystem(shutdown) when usable. If neither takes, PaOS
@@ -132,7 +132,7 @@ power_execute:
 .windows_refused:
     lea  rdi, [rel power_windows_refused_text]
     call serial_string
-    lea  rax, [rel power_r_windows]
+    call power_windows_refusal_reason
     jmp  .out
 .shutdown:
     ; Owner-key destruction follows successful terminal storage, like reset.
@@ -274,21 +274,7 @@ power_execute_desktop:
     call serial_drain_poll
     call reset_wipe_all
     ; Keep TES/DID17/poison installed. No firmware or TE-off in this route.
-    mov dx,0x0cf9
-    in al,dx
-    test al,4
-    jz .cf9
-    mov al,0x02
-    out dx,al
-.cf9:
-    mov al,0x06
-    out dx,al
-    mov ecx,65536
-.wait:
-    pause
-    dec ecx
-    jnz .wait
-    jmp reset_wipe_halt
+    jmp power_native_reset
 .s5:
     lea rdi,[rsp+16]
     call acpi_sleep_s5_contained        ; synchronous only; no cached async5
@@ -328,7 +314,7 @@ power_execute_desktop:
     lea rax,[rel power_r_guest_active]
     jmp .refused
 .windows_refused:
-    lea rax,[rel power_r_windows]
+    call power_windows_refusal_reason
     jmp .out
 .authority_refused:
     lea rax,[rel power_r_guest_active]
@@ -457,6 +443,12 @@ power_failure_label:
     lea rax,[rel power_label_offline]
     ret
 .next16:
+    lea rcx,[rel power_r_windows_try]
+    cmp rax,rcx
+    jne .next17
+    lea rax,[rel power_label_windows_try]
+    ret
+.next17:
     lea rax,[rel power_label_unknown]
     ret
 
@@ -487,6 +479,14 @@ power_s5_failure_label:
     cmp edx,DP_UNRESOLVED
     je .out
     lea rax,[rel power_label_unknown]    ; unknown/cancel/clock: claim no driver cause
+.out:
+    ret
+
+power_windows_refusal_reason:
+    lea rax,[rel power_r_windows]
+    cmp byte [rel pbm_try_media],1
+    jne .out
+    lea rax,[rel power_r_windows_try]
 .out:
     ret
 
@@ -548,7 +548,7 @@ power_lab_return:
     cli
     mov edi, 1                          ; no timely owner contact; not a NIC diagnosis
     call lab_return_report
-    call power_storage_quiesce
+    call power_storage_quiesce_restart
     test eax, eax
     jnz .refused
     mov edi, 3                          ; intent only; reset/return remain unobserved
@@ -578,7 +578,9 @@ power_warm_reset:
     jae .domain_refused
     pushfq
     cli
-    call power_storage_quiesce          ; AHCI + USB + NVMe, guest guard; no reset on refusal
+    call power_storage_quiesce_restart  ; guard terminal readiness before NVMe shutdown
+    cmp eax,-1                         ; preflight refused before NVMe shutdown
+    je .nic_refused
     test eax,eax
     jnz .storage_refused
     jmp .ready
@@ -601,14 +603,11 @@ power_warm_reset:
     call reset_wipe_all                 ; no key material survives into the next boot's DRAM
     call vtd_reset_te_off               ; DMA remapping off before firmware/next OS (root 74762, SEC F1)
     cmp  byte [rel pbm_runtime_reset_usable], 1
-    jne  .cf9
-    mov  ecx, 1                         ; EfiResetWarm
+    jne  .native_reset
+    mov  ecx, 1                         ; existing usable EfiResetWarm first
     call power_reset_system
-.cf9:
-    mov  al, 0x06
-    mov  dx, 0x0cf9
-    out  dx, al
-    jmp  reset_wipe_halt                ; the keys are gone: never resume
+.native_reset:
+    jmp power_native_reset              ; returned firmware reset must not halt early
 .nic_refused:
     call power_usb_release             ; release only this call's held terminal fence
     popfq
@@ -646,30 +645,122 @@ power_warm_reset:
     popfq                              ; restore original flags after choosing actual reason
     jmp power_restart_refusal_reason
 
-; Terminal restart after an irreversible controller stop. Halting the CPU
-; neither resets the machine nor stops an uncertain bus master. Keep the USB
-; fence and DMA isolation installed, wipe keys, then request PLTRST# through
-; the same edge-sensitive CF9 sequence as the contained restart above. Never
-; enter firmware or resume PaOS with uncertain devices. If reset is ignored,
-; wait a bounded interval and retain the original terminal halt. Shutdown and
-; pre-effect refusals do not enter here.
+; Terminal restart after an irreversible controller stop. Keep the USB fence
+; and DMA isolation installed, wipe keys, then use only native reset devices.
+; Shutdown and pre-effect refusals do not enter here.
 power_restart_uncertain:
     call reset_wipe_all
+    jmp power_native_reset
+
+; Terminal leaf ONLY after the caller's original retirement/guest/storage/NIC
+; decisions and key wipe. Never returns, calls firmware, or removes DMA/USB
+; containment. A returned/ignored mechanism advances instead of halting early:
+; FADT RESET_REG -> CF9 full reset -> 8042 reset pulse -> triple fault.
+; Each returned reset gets 100ms (monotonic clock), plus a finite poll ceiling
+; if the clock is absent/stalled. These are hardware settling delays, not boot
+; readiness waits, so they do not enter the boot wait ledger.
+power_native_reset:
+    call reset_wipe_all                  ; canonical idempotent wipe at every reset site
+    lea rdi,[rel power_reset_acpi_text]
+    call serial_string
+    call serial_drain_poll
+    call acpi_reset_register
+    jc .cf9
+    test edx,edx
+    jz .mmio
+    mov dx,ax
+    mov al,cl
+    out dx,al
+    jmp .acpi_wait
+.mmio:
+    mov byte [rax],cl
+    mfence
+.acpi_wait:
+    mov edi,100000
+    call power_reset_wait
+.cf9:
+    lea rdi,[rel power_reset_cf9_text]
+    call serial_string
+    call serial_drain_poll
     mov dx,0x0cf9
-    in al,dx
-    test al,4
-    jz .fire
-    mov al,0x02
+    mov al,0x02                        ; deassert SYS_RST before its rising edge
     out dx,al
-.fire:
-    mov al,0x06
+    mov al,0x0e                        ; FULL_RST | SYS_RST | RST_CPU
     out dx,al
-    mov ecx,65536
-.wait:
+    mov edi,100000
+    call power_reset_wait
+    lea rdi,[rel power_reset_kbc_text]
+    call serial_string
+    call serial_drain_poll
+    call power_reset_kbc_ready
+    jc .triple
+    mov dx,0x64
+    mov al,0xfe
+    out dx,al
+    mov edi,100000
+    call power_reset_wait
+.triple:
+    lea rdi,[rel power_reset_triple_text]
+    call serial_string
+    call serial_drain_poll
+    lidt [rel power_reset_null_idt]
+    int3                                ; #GP -> #DF -> architectural triple fault
+    jmp reset_wipe_halt                  ; ignored reset never resumes PaOS
+
+; EDI=duration(us). Independent iteration cap also bounds unavailable/stuck TSC.
+power_reset_wait:
+    push rbx
+    push r12
+    push r13
+    mov r12d,edi
+    call time_monotonic_now_us
+    mov rbx,rax
+    mov r13d,1000000
+.poll:
     pause
-    dec ecx
-    jnz .wait
-    jmp reset_wipe_halt
+    call time_monotonic_now_us
+    sub rax,rbx
+    cmp rax,r12
+    jae .out
+    dec r13d
+    jnz .poll
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; CF=8042 absent or its input buffer never emptied. Max10ms/65536 reads.
+power_reset_kbc_ready:
+    push rbx
+    push r12
+    call time_monotonic_now_us
+    mov rbx,rax
+    mov r12d,65536
+.poll:
+    mov dx,0x64
+    in al,dx
+    cmp al,0xff
+    je .bad
+    test al,2
+    jz .ok
+    pause
+    call time_monotonic_now_us
+    sub rax,rbx
+    cmp rax,10000
+    jae .bad
+    dec r12d
+    jnz .poll
+.bad:
+    pop r12
+    pop rbx
+    stc
+    ret
+.ok:
+    pop r12
+    pop rbx
+    clc
+    ret
 
 ; Owner-grant R5 only, called at BSP depth zero after an irreversible one-time
 ; policy claim. Existing quiesce/key wipe and ResetSystem paths are retained.
@@ -935,10 +1026,20 @@ power_guest_inactive:
     pop rbp
     ret
 
+; Restart checks the existing read-only terminal readiness predicate under
+; the USB fence, after AHCI flush but BEFORE irreversible NVMe shutdown.
+; This is same-call stack state, never a reusable admission for poisoned media.
+; The terminal leaf still revalidates after shutdown; its refusal is authoritative.
+power_storage_quiesce_restart:
+    mov r10d,1
+    xor r11d,r11d
+    jmp power_storage_quiesce.body
 power_storage_quiesce_contained:
+    xor r10d,r10d
     mov r11,rdi
     jmp power_storage_quiesce.body
 power_storage_quiesce:
+    xor r10d,r10d
     xor r11d,r11d
 .body:
     mov byte [rel power_q_ahci_stopped],0 ; same-call actual terminal effect only
@@ -949,6 +1050,7 @@ power_storage_quiesce:
     push r13
     push r14
     sub rsp,8
+    mov [rsp],r10d                      ; this invocation only
     mov r14,r11
     mov rdi,r14
     call power_guest_inactive_contained
@@ -1092,6 +1194,20 @@ power_storage_quiesce:
     call power_usb_prepare
     test eax,eax
     jnz .report
+    cmp dword [rsp],1
+    jne .nvme
+    call power_nvme_offline              ; unrelated prior poison still refuses, before terminal handling
+    test eax,eax
+    jnz .report                         ; EBX remains refusal; this call never shut NVMe down
+    call ahci_terminal_preflight         ; reads only, original predicate unchanged
+%ifdef PAOS_LAB_CHANNEL
+    call command_power_observe_restart_preflight ; actual EAX only; preserves all registers/flags
+%endif
+    cmp eax,-1
+    je .restart_preflight_refused
+    cmp eax,1
+    ja .restart_preflight_uncertain      ; retained/unknown terminal state cannot resume
+.nvme:
     call nvme_quiesce_for_reset         ; terminal ABI: 0 complete, 1 verified inactive, 2..5 refusal
     mov  [rel power_q_nvme], eax
     lea rdi,[rel nvme_quiesce_observation]
@@ -1141,12 +1257,27 @@ power_storage_quiesce:
     mov ecx,[rel power_q_nvme]
     mov r8d,ebx
     call command_power_return_trace      ; actual completed/refused driver outcomes
+    cmp dword [rsp],-1
+    jne .return
+    mov eax,-1                          ; preserve the actual preflight refusal reason
+.return:
     add rsp,8
     pop r14
     pop r13
     pop r12
     pop rbx
     ret
+.restart_preflight_refused:
+    mov dword [rsp],-1
+    mov ebx,1                           ; NVMe not attempted; release this USB fence
+    jmp .report
+.restart_preflight_uncertain:
+    add rsp,8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    jmp power_restart_uncertain          ; original terminal policy, no firmware or UI return
 .iso_refused:
     lea rdi,[rel power_q_iso_refused_text]
     jmp .device_refused
@@ -1190,7 +1321,7 @@ power_storage_quiesce:
     pop  rbx
     ret
 
-; Existing terminal power boundary only. EAX0 complete/absent; EAX1 refuse.
+; Existing terminal power boundary. EAX0 quiesced/removed-retired; EAX1 refuse.
 ; Keep the actual driver return separate from the optional snapshot: a busy
 ; caller must not read another terminal owner's previous/current sample.
 power_usb_prepare:
@@ -1201,8 +1332,11 @@ power_usb_prepare:
     lea rdi,[rel usb_msd_power_snapshot]
     call command_power_return_usb
     mov eax,1
+    cmp ebx,6                         ; physically removed + exact completed retirement
+    je .held                          ; distinct from flushed; failure warning/snapshot retained
     cmp ebx,1
     ja .out
+.held:
     mov byte [rel power_q_usb_held],1
     xor eax,eax
 .out:
@@ -2134,8 +2268,11 @@ power_s5_nic_stop:
     ; the UI resumes). -2 (a latched replay, BOH prepare uncertainty, or an empty-port
     ; row with earlier acquisition effects) takes each caller's existing terminal
     ; edge, which fails closed; preflight itself has made no effect. No reporter runs
-    ; on either (VM 121467 N1).
+    ; on either (VM 121467 N1). The LAB scalar observer reads only actual EAX.
     call ahci_terminal_preflight
+%ifdef PAOS_LAB_CHANNEL
+    call command_power_observe_terminal_preflight ; no snapshot exists on refusal
+%endif
     test eax,eax
     js .preflight_out
     sub rsp,1328
@@ -2689,6 +2826,7 @@ power_q_windows:         db "Return to Windows now? [y/N] ",0
 power_q_restart:         db "Restart PaOS now? [y/N] ",0
 power_q_shutdown:        db "Shut down (power off) now? [y/N] ",0
 power_r_windows:         db "Return to Windows refused: no Windows boot entry could be armed (nothing was reset)",13,10,0
+power_r_windows_try: db "Try return refused: the Windows firmware default could not be verified, or a live guest/session refused the request (nothing was reset; no NVRAM write was requested)",13,10,0
 power_r_unquiesced:      db "Shut down refused: a disk could not be flushed, so power was left on (try again)",13,10,0
 power_r_unquiesced_offline: db "Shut down refused: the NVMe disk did not finish shutting down; power was left on and that disk is offline until restart (Shut down again to power off)",13,10,0
 power_r_shutdown_offline: db "Shut down failed: neither ACPI S5 nor the firmware powered off; the disks were flushed and the NVMe disk is offline until restart",13,10,0
@@ -3160,6 +3298,7 @@ power_r_restart_offline: db "Restart refused: the NVMe disk is offline until res
 
 ; Public cause labels fit WGI_VAL_MAX without truncating material state.
 power_label_windows: db "No Windows entry could be armed",0
+power_label_windows_try: db "Try Windows return not verified",0
 power_label_shutdown: db "Power-off failed; still on",0
 power_label_reset: db "Restart failed; still running",0
 power_label_flush: db "Disk flush incomplete",0
@@ -3174,3 +3313,12 @@ power_label_work: db "Storage work active; try later",0
 power_label_pending: db "Shut down in progress",0
 power_label_ownership: db "Driver ownership not ready",0
 power_label_unknown: db "Power action did not finish",0
+
+; Reset fallback breadcrumbs identify the mechanism attempted, never a verdict.
+power_reset_acpi_text: db "[PAOS64] power reset: ACPI RESET_REG",13,10,0
+power_reset_cf9_text: db "[PAOS64] power reset: CF9 full 0x0E",13,10,0
+power_reset_kbc_text: db "[PAOS64] power reset: KBC 0xFE",13,10,0
+power_reset_triple_text: db "[PAOS64] power reset: triple fault",13,10,0
+align 8
+power_reset_null_idt: dw 0
+    dq 0

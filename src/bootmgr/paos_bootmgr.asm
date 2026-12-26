@@ -4067,6 +4067,7 @@ record_manager_start:
     jnz  .fatal
 %ifdef PBM_FEATURE_FULL_POLICY
 %ifdef PBM_OWNER_KEY
+    call journal_admission_return      ; same actual copies on non-UART returns
     call r7_serial_journal_admission    ; actual durable admission; observation only
 %endif
 %endif
@@ -4872,12 +4873,21 @@ legacy_cmos_index_read:
     xor  eax, eax                   ; no legacy request; signed policy continues
     ret
 %else
+    push rax
+    call smbios_msi_cmos_volatile
+    test eax,eax
+    pop rax
+    jnz .msi_volatile
     or   al, 0x80
     mov  dx, 0x70
     out  dx, al
     inc  dx
     in   al, dx
     ret
+
+.msi_volatile:
+    xor eax,eax                    ; fresh volatile legacy state
+    ret                            ; no index or data port access
 
 %endif
 
@@ -4886,6 +4896,11 @@ legacy_cmos_index_write:
 %ifdef PBM_PLATFORM_HP_Q8
     ret                            ; no index or data port writes, for any index
 %else
+    push rax
+    call smbios_msi_cmos_volatile
+    test eax,eax
+    pop rax
+    jnz .msi_volatile
     or   al, 0x80
     mov  dx, 0x70
     out  dx, al
@@ -4893,6 +4908,9 @@ legacy_cmos_index_write:
     inc  dx
     out  dx, al
     ret
+
+.msi_volatile:
+    ret                            ; no index or data port access
 
 %endif
 
@@ -8909,6 +8927,7 @@ manager_hp_platform_valid:
 %include "bootmgr/recovery_controller.inc"
 %include "bootmgr/dd_oracle.inc"
 %include "bootmgr/silent_recovery_witness.inc"
+%include "bootmgr/journal_admission_return.inc"
 %include "bootmgr/recovery_gesture_witness.inc"
 %endif
 %endif
@@ -8931,6 +8950,11 @@ times text_file_size - text_size db 0
 ; keeps related state declarations together without violating the PE oracle's
 ; ascending .text/.rdata/.data/.sbat section order.
 %macro PBM_MUTABLE_DATA 0
+%ifdef PBM_FEATURE_FULL_POLICY
+%ifdef PBM_OWNER_KEY
+PBM_JOURNAL_ADMISSION_DATA
+%endif
+%endif
 PBM_IMAGE_REFUSAL_DATA
 %ifdef PBM_FEATURE_MANIFEST
 %ifdef PBM_FEATURE_FULL_POLICY
@@ -9424,6 +9448,8 @@ b1_init_var_guid:
     db 0xB1,0xE2,0x90,0x6E,0xF7,0x24,0x43,0x8C
 b1_init_var_name:
     dw 'P','a','O','S','I','n','i','t','C','h','e','c','k','p','o','i','n','t',0
+journal_admission_name:
+    dw 'P','a','O','S','J','o','u','r','n','a','l','A','d','m','i','s','s','i','o','n','R','e','c','o','r','d',0
 
 ucs2_slot_a:
     dw '\','E','F','I','\','P','a','O','S','\','s','l','o','t','s','\','p','a','o','s','-','a','.','e','f','i',0

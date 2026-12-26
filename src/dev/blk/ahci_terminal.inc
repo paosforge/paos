@@ -4,7 +4,7 @@
 ; BSP IF0 after original storage and held USB fence; preserve all flags and
 ; RBX/RBP/R12..R15. Family12: header +32 physical ports, fixed40u32 each.
 AT_BYTES equ 33*160
-AT_POLLS equ 200
+AT_POLLS equ 500                       ; AHCI stop bound: 500 ms per engine, 1 ms polls
 ; T4-4 328 (ROOT 121217(2), SEC 121222 A4): the same admission and all-port
 ; .preflight, MMIO/config reads only, into its own buffer; no latch, no write.
 ; EAX 0/1 every port qualifies (or no owned AHCI), -1 refusal, -2 latched replay.
@@ -374,12 +374,35 @@ ahci_terminal_quiesce:
     jc .refused
     mov [r12+136],eax
     or dword [r12+16],2048
+    cmp dword [r12+4],2
+    je .offline_post                    ; no disk was registered on this stopped port
     cmp dword [r12+4],3
     jne .disk_tfd
     test eax,0x89                        ; original empty-port predicate, no disk Flush inference
     jmp .post_tfd
 .disk_tfd:
     test eax,0xa9                        ; original disk BSY/DRQ/DF/ERR
+    jmp .post_tfd
+.offline_post:
+    ; TFD has no attached-disk meaning on DET0/DET4 (Lenovo port3 reads 7f).
+    ; Require the link still offline after engine ACK, then read actual PxIS
+    ; before the existing final IE check. CI/SACT and CMD were just verified.
+    add esi,8                           ; PxTFD -> PxSSTS
+    call .read
+    jc .refused
+    and eax,15
+    jz .offline_irq
+    cmp eax,4
+    jne .refused
+.offline_irq:
+    sub esi,0x18                        ; PxSSTS -> PxIS, read-only (never W1C)
+    call .read
+    jc .refused
+    mov [r12+140],eax
+    test eax,eax
+    jnz .refused
+    add esi,0x10                        ; original final check expects PxTFD offset
+    xor eax,eax                         ; offline link and IRQ qualified, no disk TFD inference
 .post_tfd:
     jnz .refused
     sub esi,12
@@ -588,7 +611,7 @@ ahci_terminal_quiesce:
     add esi,0x118
     jmp .read
 .port_check:
-    ; All implemented ports must be owned or independently inactive; no MMIO
+    ; All implemented ports must be owned, inactive or safe to stop; no MMIO
     ; from cached presence alone. Selected current PCI+BAR admission precedes.
 %macro AT_PORT_READ 2
     mov esi,r14d
@@ -623,15 +646,30 @@ ahci_terminal_quiesce:
     mov eax,[r12+76]
     and eax,15
     jz .det_inactive
+    cmp eax,4                           ; PHY offline: firmware may leave FIS receive on
+    je .det_inactive
     call ahci_atapi_terminal_admit       ; T4-4 328 A3: DET3 only for this boot's stopped ATAPI row
     jc .bad
-.det_inactive:
-    test dword [r12+104],0xc011
+    test dword [r12+104],0xc011          ; keep that stopped ATAPI admission unchanged
     jnz .bad
+.det_inactive:
     cmp dword [r12+100],0
     jne .bad
     cmp dword [r12+140],0                ; no pending IRQ owned by an unregistered port
     jne .bad
+    test dword [r12+104],0xc011
+    jz .unregistered_inactive
+    ; An implemented DET0/DET4 port can retain firmware's FIS/command engine even
+    ; though enumeration claimed no disk. CI/SACT and IE/IS above are empty;
+    ; do not call it inactive or invent a disk owner. The existing terminal
+    ; stop clears ST, waits CR, clears FRE, waits FR and checks queues/IRQs
+    ; again. Preflight only selects this work; it performs no write.
+    bts r15d,r14d
+    mov dword [r12+148],2               ; engine potentially active until acknowledgement
+    mov dword [r12+152],0
+    clc
+    ret
+.unregistered_inactive:
     mov dword [r12+148],0
     mov dword [r12+152],0
     mov dword [r12+12],0                 ; independently qualified unregistered inactive

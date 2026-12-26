@@ -2,8 +2,8 @@
 ;; MODULE svc/command_udp
 %include "core/abi/build_profile.inc"
 ;; LAYER 5
-;; EXPORTS command_udp_hook_reply, command_udp_dhcp_accept, cmd_verb_bootlog, command_udp_progress_enter, command_udp_progress_complete, command_udp_progress_snapshot, udp_audit_redacted, udp_net_is_credential_verb, command_udp_init, command_udp_poll, command_udp_reset_request_state, command_udp_bind_domain, command_udp_unbind_domain, command_udp_domain_arp_probe, command_udp_capture_reply, command_udp_gres_reply_take, command_udp_gres_reply_retire, udp_boot_beacon_tick, udp_boot_beacon_observe, arp_frame_view, udp_parse_u64, hp_perf_declare, fault_verb_declare, hp_upload_arena_init, hp_upload_canaries_intact, hp_upload_bounds_selftest, ephform_bind_loader, ephform_transport_discard, ephform_selftest, udp_our_mac, udp_our_ip2, udp_our_ip3, udp_ingress_handle, command_udp_status_snapshot, command_acpi_public_observation, udp_primary_mac, netlist_buf, netlist_ready, netlist_cur, udp_display_probe_op, udp_display_serial, command_udp_arp_observation_current
-;; IMPORTS net/usb_command_member, svc/command_parser_census, hv/driver_domain, svc/command_hp_serial, svc/driver_domain_return, core/runtime_failure_record, svc/runtime_failure_sources, svc/device_reconnect_request, svc/device_reconnect, core/maintenance_record, svc/native_fault, svc/command_memory_consumer, svc/service_progress, svc/aer_poll, core/failure_record, core/idle_prof, svc/command_uac1_input_probe, svc/command_uac1_capture, svc/command_wav_playback, boot/serial, boot/gop, boot/header, boot/beacon, boot/pmod_loader, core/idt, core/diag, core/log, core/time, core/build_id, core/lib/fmt, core/lib/cksum, core/lib/crc32, core/csprng, lib/safe_buffer, net/netdev, net/dhcp, net/dns, net/ntp, net/icmp, net/tcp, net/tls13, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/rtl8125, boot/smbios, dev/blk/nvme, dev/blk/ahci, dev/net/virtio_domain, sec/job_receipt, svc/command, svc/command_pci_mmio, svc/command_cons, svc/command_auth, svc/clipboard, svc/command_ssh, svc/ssh, svc/command_web, svc/command_dns, svc/command_ntp, svc/command_netcheck, svc/command_tls13, svc/command_net_diag, svc/hotpatch, svc/command_blk, svc/command_scap, svc/command_filmstrip, svc/command_bootmenu, svc/command_guestfile, svc/command_datacrypto, svc/command_fs, svc/command_backup, svc/command_software_stop, fs/vfs, data/crypto_envelope, data/kvstore, hv/amdvi, hv/vtd, dev/blk/vmd, hv/guest_surface, hv/cdp_bridge, svc/command_privacy, svc/command_srvstat, svc/command_compat, bus/acpi, bus/superio, core/lib/sha256, net/arp_cache, svc/command_audit, svc/ssh_channel, dev/power/ec_power, svc/command_shutdown, sec/principal, svc/boot_gates, core/reset_wipe, boot/paging, sec/replay_floor, boot/boot_v2_handoff, boot/boot_v2_health, sec/ucode_preload, sec/cpu_microcode_boot, svc/runtime_progress
+;; EXPORTS command_udp_hook_reply, command_udp_dhcp_accept, cmd_verb_bootlog, command_udp_progress_enter, command_udp_progress_complete, command_udp_progress_snapshot, udp_audit_redacted, udp_net_is_credential_verb, command_udp_init, command_udp_poll, command_udp_reset_request_state, command_udp_bind_domain, command_udp_unbind_domain, command_udp_domain_arp_probe, command_udp_capture_reply, command_udp_gres_reply_take, command_udp_gres_reply_retire, udp_boot_beacon_tick, udp_boot_beacon_observe, arp_frame_view, udp_parse_u64, hp_perf_declare, fault_verb_declare, hp_upload_arena_init, hp_upload_canaries_intact, hp_upload_bounds_selftest, ephform_bind_loader, ephform_transport_discard, ephform_selftest, udp_our_mac, udp_our_ip2, udp_our_ip3, udp_ingress_handle, command_udp_status_snapshot, command_acpi_public_observation, udp_primary_mac, netlist_buf, netlist_ready, netlist_cur, udp_display_probe_op, udp_display_serial, command_udp_arp_observation_current, aro_argument, aro_epoch, aro_format, aro_nonce, aro_output, aro_phase, aro_ready, aro_retire, aro_status_value, aro_store_busy, aro_verb, aro_writer_busy
+;; IMPORTS hv/netmon_outage_owner, net/usb_command_member, dev/usb/xhci, dev/blk/usb_msd, svc/command_parser_census, hv/driver_domain, svc/command_hp_serial, svc/driver_domain_return, core/runtime_failure_record, svc/runtime_failure_sources, svc/device_reconnect_request, svc/device_reconnect, core/maintenance_record, svc/native_fault, svc/command_memory_consumer, svc/service_progress, svc/aer_poll, core/failure_record, core/idle_prof, svc/command_uac1_input_probe, svc/command_uac1_capture, svc/command_wav_playback, boot/serial, boot/gop, boot/header, boot/beacon, boot/pmod_loader, core/idt, core/diag, core/log, core/time, core/build_id, core/lib/fmt, core/lib/cksum, core/lib/crc32, core/csprng, lib/safe_buffer, net/netdev, net/dhcp, net/dns, net/ntp, net/icmp, net/tcp, net/tls13, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/net/rtl8125, boot/smbios, dev/blk/nvme, dev/blk/ahci, dev/net/virtio_domain, sec/job_receipt, svc/command, svc/command_pci_mmio, svc/command_cons, svc/command_auth, svc/clipboard, svc/command_ssh, svc/ssh, svc/command_web, svc/command_dns, svc/command_ntp, svc/command_netcheck, svc/command_tls13, svc/command_net_diag, svc/hotpatch, svc/command_blk, svc/command_scap, svc/command_filmstrip, svc/command_bootmenu, svc/command_guestfile, svc/command_datacrypto, svc/command_fs, svc/command_backup, svc/command_software_stop, fs/vfs, data/crypto_envelope, data/kvstore, hv/amdvi, hv/vtd, dev/blk/vmd, hv/guest_surface, hv/cdp_bridge, svc/command_privacy, svc/command_srvstat, svc/command_compat, bus/acpi, bus/superio, core/lib/sha256, net/arp_cache, svc/command_audit, svc/ssh_channel, dev/power/ec_power, svc/command_shutdown, sec/principal, svc/boot_gates, core/reset_wipe, boot/paging, sec/replay_floor, boot/boot_v2_handoff, boot/boot_v2_health, sec/ucode_preload, sec/cpu_microcode_boot, svc/runtime_progress
 ;; CAPS
 ;; OWNER saga:command
 
@@ -2551,6 +2551,7 @@ command_udp_poll:
     popfq
     call command_udp_linktest_tick             ; restore runs even while RX is silent
     call tcpprobe_link_tick                     ; finite TCP-owned PHY restoration
+    call nmo_timer_tick                     ; independent of TCP, RX and GUI progress
     call command_udp_public_tick
     pushfq
     push rax
@@ -4379,6 +4380,7 @@ command_udp_udp_cksum_ok:
 ;   before a new verb line (UDP here; the 2143 SSH exec projection calls the
 ;   same routine so both transports format from identical starting state).
 command_udp_reset_request_state:
+    call app_remove_reply_retire        ; retire abandoned owner read
     mov qword [rel hook_command_reply_name],0 ; generic HOOK reply belongs to this request
     mov  byte [rel memcon_out_ready], 0        ; MEMCON response belongs to one request
     call command_freq_reply_retire             ; RCQ-15 abandoned explicit measurement
@@ -5798,9 +5800,28 @@ udp_dispatch_line:
     pushfq
     cli
     call diag_persist_flush
+    ; P1 (rc-root 12-10 01:44, MSI webcam): a BOOT hand-off (route 3) gives the
+    ; machine to another OS, so stop every xHCI PaOS drives before the warm
+    ; reset, as the GUI power path does. First take the existing USBMSD terminal
+    ; fence (0/1 hold it); the NVMe quiesce keeps its place.
+    mov  r13d, 3                       ; route 1/2: no fence, no xHCI effect
+    cmp  ebx, 3
+    jne  .reset_storage
+    call usb_msd_power_quiesce
+    mov  r13d, eax                     ; preserved across NVMe quiesce
+.reset_storage:
     ; Commit and shut down the NVMe PaOS brought up before any reset: DRAM-less
     ; drives lose ACKed writes held in volatile cache at CF9 (Beelink Maxio).
     call nvme_quiesce_for_reset
+    ; Under the fence, IF0, BSP: mask IE, clear R/S and INTE, observe HCH/CRR,
+    ; clear bus mastering (XHCI_TERMINAL_STOP.md), before the key wipe and
+    ; before DMA remapping goes off. The result is not a gate: this edge never
+    ; resumes, and halting would strand the machine away from its OS, so a
+    ; refused (-1) or partial (-2) stop still reaches the same reset as before.
+    cmp  r13d, 1
+    ja   .reset_wipe
+    call xhci_terminal_quiesce
+.reset_wipe:
     ; root 14:10: no key material survives a warm reset (BOOT WIN/LINUX hands
     ; this DRAM to another OS next). The one pre-reset hook wipes it; from here
     ; PaOS never resumes (a reset that returns halts below).
@@ -8655,6 +8676,11 @@ udp_send_reply:
     ; status instead of publishing generic OK without an AISO value.
 .base_check_appisoobs:
     lea  rdi, [rel udp_line]
+    lea  rsi, [rel aro_verb]
+    call strcmp
+    test eax, eax
+    jz   .base_typed_status
+    lea  rdi, [rel udp_line]
     lea  rsi, [rel str_udp_appisoobs_typed]
     call strcmp
     test eax, eax
@@ -8680,7 +8706,7 @@ udp_send_reply:
     call udp_put_str
     mov  rdi, [rel udp_arg_ptr]                 ; the raw arg (echoed verbatim, bounded)
     call udp_put_arg_echo
-    ; Exact successful CLOCK PAINT gets its complete same-boot timing record
+    ; Exact successful CLOCK PAINT/RULES gets its complete same-boot record
     ; before unrelated diagnostics can consume its bounded datagram.
     call udp_clock_paint_take
     test eax, eax
@@ -8694,6 +8720,9 @@ udp_send_reply:
     test eax,eax
     jnz .reply_finish
     call udp_app_store_observe_take
+    test eax,eax
+    jnz .reply_finish
+    call udp_app_remove_state_take
     test eax,eax
     jnz .reply_finish
     call udp_parser_census_take
@@ -12560,7 +12589,7 @@ udp_put_dec:
     mov  byte [rel udp_truncated], 1
     ret
 
-; Projection only, after normal CLOCK dispatch. Read-only PAINT needs the
+; Projection only, after normal CLOCK dispatch. Read-only PAINT/RULES need the
 ; complete bounded record and boot identity, rather than the bulky status tail.
 ; A refusal, another selector, or unstaged GUI output never takes this path.
 udp_clock_paint_take:
@@ -12575,6 +12604,14 @@ udp_clock_paint_take:
     mov  rax, [rel udp_arg_ptr]
     test rax, rax
     jz   .no
+    cmp  dword [rax], 'RULE'
+    jne  .paint_selector
+    cmp  byte [rax + 4], 'S'
+    jne  .no
+    cmp  byte [rax + 5], 0
+    je   .record
+    jmp  .no
+.paint_selector:
     cmp  byte [rax], 'P'
     jne  .no
     cmp  byte [rax + 1], 'A'
@@ -12587,6 +12624,7 @@ udp_clock_paint_take:
     jne  .no
     cmp  byte [rax + 5], 0
     jne  .no
+.record:
     call udp_put_uptime
     lea  rdi, [rel str_udp_clock_now]
     call udp_put_str
@@ -12922,6 +12960,10 @@ udp_put_hex:
 ;   DISPLAY=<verdict> disp=<w>x<h>/<ppsl>/<fmt> disp_fb=<scan>+<size> disp_gop=<base>
 ;   disp_sh=<src> disp_um=<0|1> disp_lock=<ok>/<locked>/<wallpaper> disp_gui=<0|1>
 ;   disp_pr=<presents> disp_sup=<withheld> disp_rb=<match>/<n>
+;   disp_cmp=<completed>/<requested>@<ms> disp_tile=<width>/<row>/<active>
+; disp_cmp/disp_tile (rc-root 183395) are idle composition progress, read-only:
+; scene generations completed and requested, the boot ms of the last completion,
+; and the current tile. They say nothing about what the screen shows.
 ; Every other reply: " DISPLAY=<verdict>" alone, from the present counters, where a
 ; frame that landed reads "presented" (not read back) instead of painted/mismatch.
 ; Hex values carry no prefix. The verdict comes from boot facts first (paging
@@ -12938,7 +12980,33 @@ DREC_WALLPAPER  equ 56
 DREC_DESKTOP    equ 64
 DREC_RB_MATCH   equ 72
 DREC_RB_N       equ 80
-DREC_QWORDS     equ 11
+DREC_CMP_DONE   equ 88                          ; completed scene generation
+DREC_CMP_REQ    equ 96                          ; requested scene generation
+DREC_CMP_MS     equ 104                         ; boot ms of the last completion (0 none)
+DREC_CMP_TILE   equ 112                         ; idle tile width (one row tall)
+DREC_CMP_ROW    equ 120                         ; the tile's row
+DREC_CMP_ACTIVE equ 128                         ; 1 while a scene job runs
+DREC_QWORDS     equ 17
+%ifdef PAOS_LAB_CHANNEL
+; Lab-only read-back detail (rc-root 2026-12-10 00:54, T2-4.D9 open defect candidate):
+; display_probe fills udp_display_lab beside the record; the owner-signed STATUS adds
+;   disp_rbm=<mask> disp_rbq=<valid>/<batch>/<cursor>/<cx>/<cy>[ disp_rbd=<k>:<back>/<scan>,...]
+; mask bit k = j*8+i is set when grid point (i,j) differed; rbq is the pending-damage flag,
+; the cadence batch depth, cursor visibility and its last presented origin at probe time;
+; rbd lists every differing point's back-buffer and scanout pixels (hex).
+; disp_rbc=<ready>/<serial>/<surface> is a SAME-probe completion observation:
+; ready=1 only if fb_compose_capture_probe succeeds before and after the grid
+; with identical nonzero serial and surface. rbq alone does NOT prove this.
+; Shipped: all these lab fields are absent.
+DRECL_MASK      equ 0
+DRECL_PEND      equ 8                           ; valid | batch<<8 | cursor_visible<<16
+DRECL_CUR       equ 16                          ; cursor x | y<<32
+DRECL_PIX       equ 24                          ; 64 qwords: back | scanout<<32
+DRECL_READY     equ 536                         ; same-probe capture readiness
+DRECL_SERIAL    equ 544                         ; completed current scene serial
+DRECL_SURFACE   equ 552                         ; completed current surface epoch
+DRECL_QWORDS    equ 70
+%endif
 DISP_V_PAINTED     equ 0
 DISP_V_SUPPRESSED  equ 1
 DISP_V_UNPRESENTED equ 2
@@ -13294,6 +13362,110 @@ udp_put_display_fields:
     mov  edi, [rel fb_out_stride]
     call udp_put_dec
 .unscaled:
+    lea  rdi, [rel str_udp_disp_cmp]            ; " disp_cmp=" idle composition
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_DONE]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_REQ]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_at]
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_MS]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_tile]           ; " disp_tile=" width/row/active
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_TILE]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_ROW]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  rdi, [rbx + DREC_CMP_ACTIVE]
+    call udp_put_dec
+%ifdef PAOS_LAB_CHANNEL
+    cmp  qword [rbx + DREC_RB_N], 0
+    je   .lab_done                              ; nothing was read back
+    push r12
+    push r13
+    push r14
+    sub  rsp, 8
+    lea  rdi, [rel str_udp_disp_rbm]            ; " disp_rbm="
+    call udp_put_str
+    mov  rdi, [rel udp_display_lab + DRECL_MASK]
+    call udp_put_hex
+    lea  rdi, [rel str_udp_disp_rbq]            ; " disp_rbq="
+    call udp_put_str
+    movzx edi, byte [rel udp_display_lab + DRECL_PEND]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    movzx edi, byte [rel udp_display_lab + DRECL_PEND + 1]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    movzx edi, byte [rel udp_display_lab + DRECL_PEND + 2]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  edi, [rel udp_display_lab + DRECL_CUR]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  edi, [rel udp_display_lab + DRECL_CUR + 4]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_rbc]
+    call udp_put_str
+    mov  rdi, [rel udp_display_lab + DRECL_READY]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  rdi, [rel udp_display_lab + DRECL_SERIAL]
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    mov  rdi, [rel udp_display_lab + DRECL_SURFACE]
+    call udp_put_dec
+    mov  r12, [rel udp_display_lab + DRECL_MASK]
+    test r12, r12
+    jz   .lab_pop
+    lea  rdi, [rel str_udp_disp_rbd]            ; " disp_rbd="
+    call udp_put_str
+    xor  r14d, r14d                             ; 0 until the first point is written
+.lab_point:
+    test r12, r12
+    jz   .lab_pop
+    bsf  r13, r12                               ; lowest differing point k
+    btr  r12, r13
+    test r14d, r14d
+    jz   .lab_first
+    lea  rdi, [rel str_udp_disp_comma]
+    call udp_put_str
+.lab_first:
+    mov  r14d, 1
+    mov  rdi, r13
+    call udp_put_dec
+    lea  rdi, [rel str_udp_disp_colon]
+    call udp_put_str
+    lea  rax, [rel udp_display_lab + DRECL_PIX]
+    mov  edi, [rax + r13*8]                     ; back-buffer pixel
+    call udp_put_hex
+    lea  rdi, [rel str_udp_disp_slash]
+    call udp_put_str
+    lea  rax, [rel udp_display_lab + DRECL_PIX]
+    mov  edi, [rax + r13*8 + 4]                 ; scanout pixel
+    call udp_put_hex
+    jmp  .lab_point
+.lab_pop:
+    add  rsp, 8
+    pop  r14
+    pop  r13
+    pop  r12
+.lab_done:
+%endif
     pop  rbx
     ret
 
@@ -19014,9 +19186,23 @@ str_udp_disp_pr:            db " disp_pr=", 0
 str_udp_disp_sup:           db " disp_sup=", 0
 str_udp_disp_rb:            db " disp_rb=", 0
 str_udp_disp_out:           db " disp_out=", 0
+str_udp_disp_cmp:           db " disp_cmp=", 0
+str_udp_disp_at:            db "@", 0
+str_udp_disp_tile:          db " disp_tile=", 0
+%ifdef PAOS_LAB_CHANNEL
+str_udp_disp_rbm:           db " disp_rbm=", 0
+str_udp_disp_rbq:           db " disp_rbq=", 0
+str_udp_disp_rbd:           db " disp_rbd=", 0
+str_udp_disp_rbc:           db " disp_rbc=", 0
+str_udp_disp_comma:         db ",", 0
+str_udp_disp_colon:         db ":", 0
+%endif
 align 8
 udp_display_probe_op:       dq 0                        ; gui/window display_probe once a framebuffer exists
 udp_display_rec:            times DREC_QWORDS dq 0
+%ifdef PAOS_LAB_CHANNEL
+udp_display_lab:            times DRECL_QWORDS dq 0     ; display_probe read-back detail (lab only)
+%endif
 udp_swa_numbuf: times 9 db 0
 str_udp_swa_hex: db "0x", 0
 udp_display_numbuf: times 24 db 0         ; udp_display_serial decimal scratch
@@ -19458,3 +19644,157 @@ str_udp_pciscan_no_node: db "unavailable", 0
 str_verb_wav_info_reply: db "WAVPLAY",0
 
 str_udp_pciscan_bootnonce: db " boot_nonce=",0
+
+; APP_REMOVE_REPLY_TRANSPORT_BEGIN
+; Only exact status + a public 128-bit correlation nonce is accepted.
+aro_argument:
+    test rdi,rdi
+    jz .no
+    lea rsi,[rel aro_status]
+.prefix:
+    mov al,[rsi]
+    test al,al
+    jz .nonce
+    cmp al,[rdi]
+    jne .no
+    inc rsi
+    inc rdi
+    jmp .prefix
+.nonce:
+    xor ecx,ecx
+.hex:
+    movzx eax,byte [rdi+rcx]
+    sub eax,'0'
+    cmp eax,9
+    jbe .next
+    sub eax,('a'-'0')
+    cmp eax,5
+    ja .no
+.next:
+    inc ecx
+    cmp ecx,32
+    jb .hex
+    cmp byte [rdi+32],0
+    jne .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+
+; Fixed labels, one 32-byte nonce, five bounded unsigned integers. Maximum
+; length is below 384 even when every u64 is maximal. No producer text copied.
+aro_format:
+    push rbx
+    push r12
+    lea rbx,[rel aro_output]
+    lea rdi,[rel aro_prefix]
+    call aro_append
+    lea rdi,[rel aro_nonce]
+    call aro_append
+    xor r12d,r12d
+.field:
+    lea rdx,[rel aro_labels]
+    mov rdi,[rdx+r12*8]
+    add rdi,rdx
+    call aro_append
+    lea rdx,[rel aro_values]
+    mov rdi,[rdx+r12*8]
+    mov rsi,rbx
+    call fmt_dec
+    add rbx,rax
+    inc r12d
+    cmp r12d,5
+    jb .field
+    mov byte [rbx],0
+    pop r12
+    pop rbx
+    ret
+aro_append:
+    mov rsi,rbx
+    call fmt_str
+    add rbx,rax
+    ret
+app_remove_reply_retire:
+aro_retire:
+    lea rdi,[rel aro_stage]
+    xor eax,eax
+    mov ecx,aro_stage_end-aro_stage
+    cld
+    rep stosb
+    ret
+
+; The actual UDP projection consumes this one request's public state. An
+; abandoned, refused, differently bound or later request cannot replay it.
+udp_app_remove_state_take:
+    push rbx
+    cmp byte [rel aro_ready],1
+    jne .no
+    lea rdi,[rel udp_line]
+    lea rsi,[rel aro_verb]
+    call strcmp
+    test eax,eax
+    jnz .no
+    cmp qword [rel udp_rsp+RSP_CODE],CMDE_OK
+    jne .no
+    lea rax,[rel aro_output]
+    cmp rax,[rel udp_rsp+RSP_HINT]
+    jne .no
+    call session_shell_require_unlocked
+    test eax,eax
+    jnz .no
+    cmp qword [rel session_bound_pid],CMD_PRINCIPAL_OWNER
+    jne .no
+    mov rax,[rel aro_epoch]
+    cmp rax,[rel session_authority_epoch]
+    jne .no
+    cmp rax,[rel session_authority]
+    jne .no
+    mov rdi,[rel udp_arg_ptr]
+    call aro_argument
+    test eax,eax
+    jz .no
+    mov rsi,rdi
+    lea rdi,[rel aro_nonce]
+    mov ecx,32
+    cld
+    repe cmpsb
+    jne .no
+    lea rdi,[rel aro_output]
+    call udp_put_str
+    call aro_retire
+    mov eax,1
+    pop rbx
+    ret
+.no:
+    call aro_retire
+    xor eax,eax
+    pop rbx
+    ret
+
+aro_verb: db 'APPREMOVESTATE',0
+aro_status: db 'status ',0
+aro_prefix: db ' app_remove_state v=1 nonce=',0
+aro_labels: dq aro_epoch_label-aro_labels,aro_status_label-aro_labels,aro_phase_label-aro_labels,aro_writer_label-aro_labels,aro_store_label-aro_labels
+aro_epoch_label: db ' authority_epoch=',0
+aro_status_label: db ' status=',0
+aro_phase_label: db ' phase=',0
+aro_writer_label: db ' writer_busy=',0
+aro_store_label: db ' store_busy=',0
+
+%macro WDATA_command_app_remove 0
+align 8
+aro_stage:
+aro_values:
+aro_epoch: dq 0
+aro_status_value: dq 0
+aro_phase: dq 0
+aro_writer_busy: dq 0
+aro_store_busy: dq 0
+aro_nonce: times 33 db 0
+aro_output: times 384 db 0
+aro_ready: db 0
+aro_stage_end:
+%endmacro
+WDATA_DEFER WDATA_command_app_remove
+; APP_REMOVE_REPLY_TRANSPORT_END

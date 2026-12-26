@@ -62,6 +62,7 @@ fsc_wire_name:
 ; RDI=80B zero-padded portable label, ECX=length ->0/-1. Same
 ; [A-Z][A-Z0-9 _-]{0,10}, no trailing space, as guest_drive_rename.valid_label.
 ; This is syntax only; F1 retains the human decision and original custody.
+; "PAOS-LAB" is refused: the NTFS ownership mark is the runner's alone.
 fsc_wire_label:
     test ecx,ecx
     jz .bad
@@ -96,6 +97,11 @@ fsc_wire_label:
     cmp edx,ecx
     jb .scan
     cmp byte [rdi+rdx-1],' '
+    je .bad
+    cmp edx,8
+    jne .padding
+    mov rax,'PAOS-LAB'
+    cmp [rdi],rax
     je .bad
 .padding:
     cmp edx,80

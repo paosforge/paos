@@ -1,6 +1,6 @@
 ;; MODULE hv/driver_domain
 ;; LAYER 5
-;; EXPORTS nd_begin, nd_prepare, nd_current, nd_stop, nd_backend_stopped, nd_tick, nd_snapshot, nd_fault_snapshot, nd_cmdline, nd_reserve_allowed
+;; EXPORTS nd_native_fallback_seal, nd_custody_started, nd_native_fallback, nd_begin, nd_prepare, nd_current, nd_stop, nd_backend_stopped, nd_tick, nd_snapshot, nd_fault_snapshot, nd_cmdline, nd_reserve_allowed
 ;; IMPORTS hv/svm, core/sched, svc/command_udp, boot/serial, core/lib/fmt, hv/driver_domain_restart, core/memory_budget, hv/filesystem_domain, hv/vmx, hv/vm_profile, hv/nic_selection, hv/a1_nic_selection, hv/nic_assignment, boot/header, boot/native_driver_preload, boot/native_driver_gate, hv/wifi_channel, hv/guestpower, hv/nd_isolation, hv/a1_service_selection, hv/a1_transaction, hv/driver_domain_dell_start, hv/driver_domain_dell_current, hv/driver_domain_dell_stop
 ;; CAPS extension
 ;; OWNER saga:hv
@@ -99,6 +99,8 @@ nd_begin:
     mov rbx,rdi
     mov r12d,esi
     mov r13,rdx
+    cmp byte [rel nd_native_fallback],0
+    jne .bad                        ; this boot irreversibly chose cold native
     ; Private association RAM remains reserved through bounded terminal scrub.
     mov eax,[rel wfc_state]
     test eax,eax
@@ -341,6 +343,68 @@ nd_begin:
     pop rbx
     ret
 
+; Cold native fallback seals this boot before the reservation is released.
+; Retirement alone is insufficient: even a failed attach permanently forbids
+; this route. No queued loader or live backend may survive the seal.
+nd_native_fallback_seal:
+    cmp byte [rel nd_native_fallback],0
+    jne .bad
+    cmp byte [rel nd_custody_started],0
+    je .never_custody
+    sub rsp,8
+    call nd_cold_retired_ok          ; exact clean retirement only
+    add rsp,8
+    test eax,eax
+    jz .bad
+    jmp .idle
+.never_custody:
+    cmp dword [rel nd_attached],0
+    jne .bad
+    mov eax,[rel nd_state]
+    test eax,eax
+    jz .idle
+    cmp eax,4
+    je .idle
+    cmp eax,5
+    jne .bad
+.idle:
+%macro ND_COLD_IDLE 1
+    cmp byte [rel %1],0
+    jne .bad
+%endmacro
+    ND_COLD_IDLE hv_linux_running
+    ND_COLD_IDLE hv_linux_start_active
+    ND_COLD_IDLE hv_linux_run_req
+    ND_COLD_IDLE hv_linux_vmx_live
+    ND_COLD_IDLE nd_start_authority
+    ND_COLD_IDLE hvp_bound
+    ND_COLD_IDLE hvw_bound
+    ND_COLD_IDLE cdp_bound
+    ND_COLD_IDLE gws_bound
+    ND_COLD_IDLE padc_bound
+%ifdef RCQ37_MEDIA_PROFILE
+%if RCQ37_MEDIA_PROFILE
+    ND_COLD_IDLE hv_vcon_pmr_bound
+%endif
+%endif
+%unmacro ND_COLD_IDLE 1
+    cmp qword [rel hv_svm_cur_vmcb],0
+    jne .bad
+    cmp dword [rel fsg_state],0
+    jne .bad
+    mov eax,[rel wfc_state]
+    test eax,eax
+    jz .seal
+    cmp eax,6                       ; same terminal association floor as START
+    jne .bad
+.seal:
+    mov byte [rel nd_native_fallback],1 ; before any native effect
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
+    ret
+
 ; RDI=exact signed profile,ESI=BDF,RDX=private608. Recheck immutable
 ; build selection on every native capture. No profile include means refusal.
 nd_a1_capture:
@@ -439,6 +503,7 @@ nd_prepare:
     ; Even failed attach may hold reset/IOMMU custody. Release exactly once
     ; at the actual backend terminal hook; failure is never inferred clean.
     mov dword [rel nd_attached],1
+    mov byte [rel nd_custody_started],1 ; sticky even after failed attach/STOP
     cmp dword [rel nd_devices],0x18007 ; frozen opt-in profile, never a public caller flag
     jne .attach_ethernet
     call nic_assignment_attach_wifi
@@ -508,6 +573,7 @@ nd_prepare:
     ; only after original preparation, activation and readback. The loader
     ; supplies IF0; unknown/post-effect failures retain quarantine custody.
     mov rdi,rbx
+    mov byte [rel nd_custody_started],1
     call nd_dell_start
     test eax,eax
     jnz .a1_dell_refused
@@ -854,6 +920,20 @@ nd_fault_record:
     movzx eax,byte [rel hv_linux_load_phase]
 .phase:
     mov [rel nd_fs_phase],al
+    mov byte [rel nd_fs_initrd_step],0
+    cmp al,8
+    jne .initrd_observed
+    movzx eax,byte [rel hv_linux_initrd_step]
+    cmp eax,1
+    jb .initrd_observed
+    cmp eax,4
+    ja .initrd_observed
+    mov [rel nd_fs_initrd_step],al
+    mov rax,[rel hv_linux_initrd_done]
+    mov [rel nd_fs_initrd_done],rax
+    mov rax,[rel hv_linux_initrd_total]
+    mov [rel nd_fs_initrd_total],rax
+.initrd_observed:
     mov eax,[rel nd_a1_error]
     mov [rel nd_fs_a1_error],eax
     call boot_ms_now
@@ -897,6 +977,34 @@ nd_fault_record:
     jnz .tail
     mov rdi,rsp
     call serial_string                  ; one call: no other CPU splits the line
+    cmp byte [rel nd_fs_initrd_step],0
+    je .initrd_printed
+    ; Reuse the bounded private buffer only after the unchanged ABI line.
+    ; Values were latched before STOP; no path, address, key or guest byte.
+    mov rsi,rsp
+    lea rdi,[rel nd_fs_initrd_gen_str]
+    mov rdx,[rel nd_fs_generation]
+    call nd_fs_put
+    lea rdi,[rel nd_fs_initrd_step_str]
+    movzx edx,byte [rel nd_fs_initrd_step]
+    call nd_fs_put
+    lea rdi,[rel nd_fs_initrd_done_str]
+    mov rdx,[rel nd_fs_initrd_done]
+    call nd_fs_put
+    lea rdi,[rel nd_fs_initrd_total_str]
+    mov rdx,[rel nd_fs_initrd_total]
+    call nd_fs_put
+    lea rdi,[rel nd_fs_initrd_tail]
+.initrd_tail:
+    mov al,[rdi]
+    mov [rsi],al
+    inc rdi
+    inc rsi
+    test al,al
+    jnz .initrd_tail
+    mov rdi,rsp
+    call serial_string
+.initrd_printed:
     call nd_host_path_record            ; same first fault, before nd_stop mutates custody
     add rsp,208
     pop rbp
@@ -1695,6 +1803,11 @@ nd_fs_flag_strs:                        ; bit order, ND_FS_FLAG_STR bytes each
 nd_fs_ms_str: db ' ms=',0
 nd_fs_phase_str: db ' load_phase=',0
 nd_fs_tail: db ' [nd.fault_stop]',13,10,0
+nd_fs_initrd_gen_str: db '[PAOS64] nd.initrd_load gen=',0
+nd_fs_initrd_step_str: db ' step=',0
+nd_fs_initrd_done_str: db ' done=',0
+nd_fs_initrd_total_str: db ' total=',0
+nd_fs_initrd_tail: db ' [nd.initrd_load]',13,10,0
 times (nd_fs_ms_str-nd_fs_flag_strs-ND_FS_FLAG_COUNT*ND_FS_FLAG_STR) * -1 db 0
 times (nd_fs_flag_strs+ND_FS_FLAG_COUNT*ND_FS_FLAG_STR-nd_fs_ms_str) * -1 db 0
 
@@ -1709,6 +1822,9 @@ nd_devices: dd 0
 nd_terminal: dd 0
 nd_released: dd 0
 nd_attached: dd 0
+nd_custody_started: db 0             ; never cleared by restart or retirement
+nd_native_fallback: db 0             ; seals every later START before release
+align 4
 nd_snapshot_sequence: dd 0
 nd_mode: dd 0                       ; 0 legacy,1 signed A1; immutable per START
 nd_a1_error: dd 0
@@ -1749,6 +1865,10 @@ nd_fs_caller: db 0
 nd_fs_state: db 0
 nd_fs_flags: db 0
 nd_fs_phase: db 0                       ; hv_linux_load_phase when load_gen == START, else 0
+nd_fs_initrd_step: db 0                 ; same START's phase8 only; never in NDSTAT ABI
+align 8
+nd_fs_initrd_done: dq 0
+nd_fs_initrd_total: dq 0
 nd_storage_end:
 %endmacro
 WDATA_DEFER WDATA_hv_driver_domain

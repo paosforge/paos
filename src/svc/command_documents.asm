@@ -62,7 +62,7 @@ terminal_documents_provider_init:       ; -> native table48 /0, no auto grant
     mov ecx,2                       ; ARGT_TEXT
     xor r8d,r8d
     mov r9,[rbx+24]
-    call command_register_verb
+    call command_register_verb      ; registers 3: DOCLIST, DOCREAD, DOCNEW
     cmp eax,-1
     je .full
     mov rdx,[rbx+16]

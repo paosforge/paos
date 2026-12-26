@@ -1,7 +1,7 @@
 ;; MODULE hv/vtd
 ;; LAYER 5
-;; EXPORTS vtd_domainnet_ready_generation, vtd_ownership_init, vtd_reset_te_off, vtd_outcome_get, vtd_register_verb, vtd_status_line, vtd_data_pending, vtd_data_line, vtd_data_drop, vtd_deadman_check, vtd_vpci_in, vtd_vpci_out, vtd_guest_dataplane_prepare, vtd_guest_dataplane_try_inject, vtd_guest_dataplane_timer_due, vtd_guest_dataplane_irq0_injected, vtd_guest_dataplane_intr_window_exit, vtd_guest_bar_ept_service, vtd_guest_console_byte, vtd_domainnet_start, vtd_domainnet_stop, vtd_domainnet_alive, vtd_domain_l2_active, vtd_domain_bridge_ready, vtd_domain_bridge_stage, vtd_domain_iface_attempts, vtd_domain_iface_result, vtd_owner_guest, vtd_deadman_armed, vtd_deadman_fired, vtd_assign_fail_stage, vtd_assign_guest_stage, vtd_guest_stage, vtd_net_task_result, vtd_network_mode, vtd_guest_start_gen, vtd_first_ud_diag_gen, vtd_guest_gpa_is_secondary_bar, vtd_map_secondary_bars_ept, vtd_trace_select_for_ept, vtd_guest_domain_check
-;; IMPORTS bus/pci_claim, boot/paging, boot/serial, boot/native_driver_preload, bus/acpi, bus/pci, core/dma, core/heap, core/lib/str, core/sched, core/time, dev/blk/nvme, dev/net/virtio_domain, svc/command, svc/command_udp, svc/resilience, hv/vmx, hv/hv_ops, hv/guestnet, hv/device_assignment, bus/pci_bdf, net/netdev, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/blk/ahci, dev/blk/vmd, hv/vcpu_ap_run, hv/vcpu_bsp
+;; EXPORTS vtd_cold_native_prepare, vtd_cold_native_commit, vtd_domainnet_ready_generation, vtd_ownership_init, vtd_reset_te_off, vtd_outcome_get, vtd_register_verb, vtd_status_line, vtd_data_pending, vtd_data_line, vtd_data_drop, vtd_deadman_check, vtd_vpci_in, vtd_vpci_out, vtd_guest_dataplane_prepare, vtd_guest_dataplane_try_inject, vtd_guest_dataplane_timer_due, vtd_guest_dataplane_irq0_injected, vtd_guest_dataplane_intr_window_exit, vtd_guest_bar_ept_service, vtd_guest_console_byte, vtd_domainnet_start, vtd_domainnet_stop, vtd_domainnet_alive, vtd_domain_l2_active, vtd_domain_bridge_ready, vtd_domain_bridge_stage, vtd_domain_iface_attempts, vtd_domain_iface_result, vtd_owner_guest, vtd_deadman_armed, vtd_deadman_fired, vtd_assign_fail_stage, vtd_assign_guest_stage, vtd_guest_stage, vtd_net_task_result, vtd_network_mode, vtd_guest_start_gen, vtd_first_ud_diag_gen, vtd_guest_gpa_is_secondary_bar, vtd_map_secondary_bars_ept, vtd_trace_select_for_ept, vtd_guest_domain_check
+;; IMPORTS hv/driver_domain, bus/pci_claim, boot/paging, boot/serial, boot/native_driver_preload, bus/acpi, bus/pci, core/dma, core/heap, core/lib/str, core/sched, core/time, dev/blk/nvme, dev/net/virtio_domain, svc/command, svc/command_udp, svc/resilience, hv/vmx, hv/hv_ops, hv/guestnet, hv/device_assignment, bus/pci_bdf, net/netdev, dev/net/e1000e, dev/net/rtl8168, dev/net/rtl8126, dev/blk/ahci, dev/blk/vmd, hv/vcpu_ap_run, hv/vcpu_bsp
 ;; OWNER saga:hv
 ; ============================================================================
 ; 1012/1012b — bounded VT-d ownership plus the secondary-RTL Linux dataplane.
@@ -3223,7 +3223,7 @@ vtd_dma_map_hook:
     shr  rax, 48
     jnz  .refuse
     cmp  edx, VTD_DOM_HDA
-    jb   vtd_native_map_range
+    jb   .native
     cmp  qword [rel vtd_hda_pml4], 0
     jne  vtd_dom_map_range
     push rdi
@@ -3236,15 +3236,32 @@ vtd_dma_map_hook:
     mov  [rel vtd_hda_pml4], rax
     mov  edx, VTD_DOM_HDA
     jmp  vtd_dom_map_range
+.native:
+    ; Late cold-native rings are real new core/dma records. Keep the original
+    ; full validator's record-count witness current; never bypass that check.
+    call vtd_native_map_range
+    test rax,rax
+    jz .refuse
+    inc dword [rel vtd_native_record_count]
+    ret
 .refuse:
     xor  eax, eax
     ret
 
 ; core/dma unmap hook: RDI=iova, RSI=len, EDX=the RECORDED tag.
 vtd_dma_unmap_hook:
+    test edx,edx
+    jz .native
     cmp  edx, VTD_DOM_HDA
     jbe  vtd_dom_unmap_range
     xor  eax, eax
+    ret
+.native:
+    call vtd_dom_unmap_range
+    test eax,eax
+    jz .out
+    dec dword [rel vtd_native_record_count]
+.out:
     ret
 
 ; RDI=IOVA, EBP=domain index (0 = DID 2, 1 = DID 3) -> as vtd_dom_leaf_slot/ptr.
@@ -3719,6 +3736,203 @@ vtd_native_ctx_ok:
     ret
 .bad:
     xor  eax, eax
+    ret
+
+; Cold normal one-NIC failure only. EDI=held full BDF -> 1 prepared/0 refused.
+; The domain owner has sealed every future START before this leaf. No earlier
+; native/guest claim is displaced. Restore the exact live requester from the
+; boot compatibility domain to native DID2, with BME off and BOTH invalidation
+; completions verified before any native constructor can allocate/arm rings.
+vtd_cold_native_prepare:
+    push rbx
+    push r12
+    sub rsp,8
+    mov r12d,edi
+    cmp edi,0xffff
+    ja .bad
+    cmp byte [rel nd_native_fallback],1
+    jne .bad
+    mov byte [rel vtd_cold_native_retired],0
+    cmp byte [rel nd_custody_started],0
+    je .cold
+    call nd_cold_retired_ok          ; exact START retired through reset+detach
+    test eax,eax
+    jz .bad
+    mov byte [rel vtd_cold_native_retired],1
+.cold:
+    cmp byte [rel vtd_ready],1
+    jne .bad
+    cmp byte [rel vtd_enabled],1
+    jne .bad
+    cmp byte [rel vtd_native_ready],1
+    jne .bad
+    cmp byte [rel vtd_cold_native_prepared],0
+    jne .bad
+    call vtd_cold_native_enforcing
+    test eax,eax
+    jz .bad
+    cmp byte [rel vtd_owner_guest],0
+    jne .bad
+    cmp byte [rel vtd_native_nic_found],0
+    jne .bad
+    cmp byte [rel vtd_bdf_overflow],0
+    jne .bad
+    mov ecx,[rel vtd_bdf_count]
+    test ecx,ecx
+    jz .bad
+    cmp ecx,VTD_BDF_MAX
+    ja .bad
+    lea rdx,[rel vtd_bdf_list]
+    xor eax,eax
+.inventory:
+    cmp [rdx],r12d
+    jne .next
+    inc eax
+.next:
+    add rdx,4
+    loop .inventory
+    cmp eax,1
+    jne .bad
+    call vtd_native_nic_optional_current ; unchanged complete absence/claim gate
+    test eax,eax
+    jz .bad
+    mov edi,r12d
+    call vtd_hda_ctx_entry           ; live root, never cached context pointer
+    test rax,rax
+    jz .bad
+    cmp byte [rel vtd_cold_native_retired],1
+    jne .identity
+    ; The retired guest's detach left this exact context blocked (zero);
+    ; nd_cold_retired_ok re-read it. Nothing else is adopted.
+    cmp qword [rax],0
+    jne .bad
+    cmp qword [rax+8],0
+    jne .bad
+    jmp .context_ok
+.identity:
+    mov rdx,[rel vtd_id_pml4]
+    test rdx,rdx
+    jz .bad
+    or rdx,1
+    cmp [rax],rdx
+    jne .bad                        ; no guest/unknown context adopted
+    cmp qword [rax+8],0x102
+    jne .bad
+.context_ok:
+    mov edi,r12d
+    mov esi,4
+    call pci_bdf_read
+    movzx ebx,ax
+    cmp bx,0xffff
+    je .bad
+    and ebx,0xfffb                   ; cold init BME off, Status RW1C all zero
+    mov edi,r12d
+    mov esi,4
+    mov edx,ebx
+    call pci_bdf_write
+    mov edi,r12d
+    mov esi,4
+    call pci_bdf_read
+    cmp ax,bx
+    jne .bad
+    mov edi,r12d
+    call vtd_native_attach_bdf
+    test eax,eax
+    jz .bad
+    mov edi,1                       ; invalidate the old compatibility DID
+    mov esi,r12d
+    call vtd_selective_invalidate
+    test eax,eax
+    jz .bad
+    call vtd_native_iotlb_invalidate ; and the new native DID, actual completion
+    test eax,eax
+    jz .bad
+    mov edi,r12d
+    call vtd_native_ctx_ok
+    test eax,eax
+    jz .bad
+    call vtd_cold_native_enforcing
+    test eax,eax
+    jz .bad
+    mov [rel vtd_cold_native_bdf],r12d
+    mov byte [rel vtd_cold_native_prepared],1 ; publication after verification
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    add rsp,8
+    pop r12
+    pop rbx
+    ret
+
+; After the ordinary native constructor, witness the SAME requester, actual
+; BOUND claim/registration generation/rings and native context. No generic
+; rebinding of a changed witness; no guest or diagnostic input grants rights.
+vtd_cold_native_commit:
+    push r12
+    mov r12d,edi
+    cmp byte [rel vtd_cold_native_prepared],1
+    jne .bad
+    cmp r12d,[rel vtd_cold_native_bdf]
+    jne .bad
+    cmp byte [rel nd_native_fallback],1
+    jne .bad
+    cmp byte [rel nd_custody_started],0
+    je .cold
+    cmp byte [rel vtd_cold_native_retired],1 ; prepared from that retirement
+    jne .bad
+    call nd_cold_retired_ok          ; still exactly retired at commit
+    test eax,eax
+    jz .bad
+.cold:
+    cmp byte [rel vtd_native_nic_found],0
+    jne .bad
+    call vtd_cold_native_enforcing
+    test eax,eax
+    jz .bad
+    mov edi,r12d
+    call vtd_native_ctx_ok
+    test eax,eax
+    jz .bad
+    call vtd_native_nic_probe
+    test eax,eax
+    jz .bad
+    cmp edi,r12d
+    jne .bad
+    mov [rel vtd_native_nic_bdf],edi
+    mov [rel vtd_native_nic_handle],rsi
+    mov [rel vtd_native_nic_generation],rdx
+    mov byte [rel vtd_native_nic_found],1
+    call vtd_native_domain_validate  ; original full DMA valid-set checks
+    test eax,eax
+    jz .bad                         ; retain witness even on failure
+    mov byte [rel vtd_native_nic_covered],1
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r12
+    ret
+
+; Verify that the hardware still enforces THIS root, not only saved flags.
+vtd_cold_native_enforcing:
+    mov rax,[rel vtd_unitb_base]
+    test rax,rax
+    jz .bad
+    test dword [rax+VTD_REG_GSTS],VTD_GSTS_TES
+    jz .bad
+    mov rdx,[rax+VTD_REG_RTADDR]
+    and rdx,-4096
+    cmp rdx,[rel vtd_root]
+    jne .bad
+    test rdx,rdx
+    jz .bad
+    mov eax,1
+    ret
+.bad:
+    xor eax,eax
     ret
 
 ; ---------------------------------------------------------------------------
@@ -14591,6 +14805,10 @@ vtd_dmaviol_blocked:   db 0
 vtd_dmaviol_valid:     db 0
 vtd_kat_owner:         db 0
 vtd_native_nic_found: db 0
+vtd_cold_native_prepared: db 0
+vtd_cold_native_retired: db 0      ; this prepare follows a clean guest retirement
+align 4
+vtd_cold_native_bdf: dd 0
 vtd_native_nic_covered: db 0
 align 8
 vtd_native_nic_handle: dq 0

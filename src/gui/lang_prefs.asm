@@ -1,8 +1,8 @@
 %include "core/abi/runtime_progress.inc"
 ;; MODULE gui/lang_prefs
 ;; LAYER 6
-;; EXPORTS lang_prefs_load, lang_prefs_select, lang_prefs_get, lang_prefs_state, lang_prefs_key, lang_prefs_tag_id, lang_prefs_data_choice, lang_prefs_data_apply
-;; IMPORTS core/heap, core/lib/mem, core/lib/hkdf_sha256, core/lib/hmac_sha256, sec/principal, sec/session, svc/command, svc/command_auth, boot/nvram_access, boot/serial
+;; EXPORTS lang_prefs_load, lang_prefs_select, lang_prefs_get, lang_prefs_state, lang_prefs_key, lang_prefs_tag_id, lang_prefs_data_choice, lang_prefs_data_apply, lang_prefs_declare, lang_prefs_reply_retire
+;; IMPORTS core/heap, core/lib/mem, core/lib/hkdf_sha256, core/lib/hmac_sha256, sec/principal, sec/session, svc/command, svc/command_auth, boot/nvram_access, boot/serial, gui/command_gui, core/lib/fmt
 ;; CAPS
 ;; OWNER rc-codex-relops
 ;; CONTEXT: bsp_only
@@ -566,6 +566,121 @@ lang_prefs_setvar:
     pop r12
     pop rbx
     ret
+
+; LANGPREFS_COMMAND_BEGIN
+; Cached public state only. No lazy load, storage read, key access, selection,
+; locale lookup or authority grant. Fixed fields keep this under 220 bytes.
+lang_prefs_declare:
+    lea  rdi, [rel str_verb_langprefs]
+    lea  rsi, [rel cmd_verb_langprefs]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_langprefs:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call lang_prefs_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call lang_prefs_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+lang_prefs_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+lang_prefs_reply:
+    push rbx
+    mov  rbx, [rel lang_prefs_arena]
+    lea  rdi, [rel str_lgp_reply_available]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    setnz dil
+    call gui_out_dec
+    lea  rdi, [rel str_lgp_reply_selected]
+    call gui_out_str
+    call lang_prefs_get
+    mov  edi, eax
+    call gui_out_dec
+    lea  rdi, [rel str_lgp_reply_choice]
+    call gui_out_str
+    call lang_prefs_data_choice
+    mov  rdi, rax
+    call lang_prefs_reply_tag
+    lea  rdi, [rel str_lgp_reply_saved_valid]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .valid
+    movzx edi, byte [rbx + LGP_SAVED_VALID]
+.valid:
+    call gui_out_dec
+    lea  rdi, [rel str_lgp_reply_saved]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .saved
+    mov  rdi, [rbx + LGP_SAVED_TAG]
+.saved:
+    call lang_prefs_reply_tag
+    lea  rdi, [rel str_lgp_reply_generation]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .generation
+    mov  edi, [rbx + LGP_GEN]
+.generation:
+    call gui_out_dec
+    lea  rdi, [rel str_lgp_reply_state]
+    call gui_out_str
+    movzx edi, byte [rel lang_prefs_state]
+    call gui_out_dec
+    lea  rdi, [rel str_lgp_reply_supported]
+    call gui_out_str
+    mov  byte [rel gui_out_ready], 1
+    pop  rbx
+    ret
+
+; Exactly eight public padded tag bytes, packed little-endian as on CLOCK.
+lang_prefs_reply_tag:
+    mov  rsi, [rel gui_out_cur]
+    mov  edx, 16
+    call fmt_hex
+    add  [rel gui_out_cur], rax
+    ret
+
+str_verb_langprefs: db "LANGPREFS", 0
+str_lgp_reply_available: db " LANGPREFS available=", 0
+str_lgp_reply_selected: db " selected=", 0
+str_lgp_reply_choice: db " choice=", 0
+str_lgp_reply_saved_valid: db " saved_valid=", 0
+str_lgp_reply_saved: db " saved=", 0
+str_lgp_reply_generation: db " generation=", 0
+str_lgp_reply_state: db " state=", 0
+str_lgp_reply_supported: db " supported=en,es,fr,de,ja,zh-Hans", 0
+; LANGPREFS_COMMAND_END
 
 align 8
 lang_prefs_tags: dq 'en','es','fr','de','ja','zh-Hans'

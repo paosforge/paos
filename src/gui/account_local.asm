@@ -1,8 +1,8 @@
 ;; MODULE gui/account_local
 ;; LAYER 6
 ;; PURPOSE Native owner account approval and original secret-editor custody.
-;; EXPORTS account_local_consume, account_local_init, account_local_offer, account_local_tick, account_local_wipe, account_local_close, account_policy_copy
-;; IMPORTS gui/app_account_sink, data/crypto_envelope, core/lib/hkdf_sha256, sec/principal, sec/account_secret, sec/session, sec/app_binding, hv/app_vm, svc/command, gui/widget, gui/window_mgmt, gui/window, gui/chat_app, sec/keyprov, core/smp, core/time, core/lib/mem, core/lib/fmt, dev/input/ps2, boot/gop
+;; EXPORTS account_local_pane_declare, account_local_pane_reply_retire, account_local_consume, account_local_init, account_local_offer, account_local_tick, account_local_wipe, account_local_close, account_policy_copy
+;; IMPORTS gui/command_gui, gui/app_account_sink, data/crypto_envelope, core/lib/hkdf_sha256, sec/principal, sec/account_secret, sec/session, sec/app_binding, hv/app_vm, svc/command, gui/widget, gui/window_mgmt, gui/window, gui/chat_app, sec/keyprov, core/smp, core/time, core/lib/mem, core/lib/fmt, dev/input/ps2, boot/gop
 ;; OWNER saga:sec
 ;; CONTEXT: bsp_only
 ; Session-only native record. No guest/command getter or disk IO.
@@ -1473,6 +1473,105 @@ acp_domain: db 'PaOS/account-secret/v1'
 .len equ $-acp_domain
 acp_row: db 'account-secret-v1'
 .len equ $-acp_row
+
+; ACCOUNTPANE_COMMAND_BEGIN
+; Read cached initialization and window presentation only. No policy, VM,
+; local input, binding refresh, lifecycle transition or private identity output.
+account_local_pane_declare:
+    lea  rdi, [rel str_verb_accountpane]
+    lea  rsi, [rel cmd_verb_accountpane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_accountpane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call account_local_pane_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call account_local_pane_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+account_local_pane_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; EAX bits0 initialized,1 logical shown,2 focused. The original pure
+; acl_scan reads only captured window metadata. Never inspect any editor.
+account_local_pane_read_state:
+    push rbx
+    xor ebx,ebx
+    cmp byte [rel acl_initialized],1
+    jne .out
+    or ebx,1
+    cmp dword [rel acl_rawgen],0
+    je .out
+    call acl_scan
+    cmp eax,-1
+    je .out
+    lea rcx,[rel wm_state]
+    cmp dword [rcx+rax*4],WM_VISIBLE
+    jne .out
+    or ebx,2
+    cmp eax,[rel wm_focus]
+    jne .out
+    or ebx,4
+.out:
+    mov eax,ebx
+    pop rbx
+    ret
+
+account_local_pane_reply:
+    push rbx
+    call account_local_pane_read_state
+    mov ebx,eax
+    lea rdi,[rel str_aclr_initialized]
+    call gui_out_str
+    mov edi,ebx
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_aclr_shown]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,1
+    and edi,1
+    call gui_out_dec
+    lea rdi,[rel str_aclr_focused]
+    call gui_out_str
+    mov edi,ebx
+    shr edi,2
+    and edi,1
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    pop rbx
+    ret
+
+str_verb_accountpane: db "ACCOUNTPANE",0
+str_aclr_initialized: db " ACCOUNTPANE initialized=",0
+str_aclr_shown: db " shown=",0
+str_aclr_focused: db " focused=",0
+; ACCOUNTPANE_COMMAND_END
 
 acl_title: db 'PaOS account approval',0
 acl_head: db 'Only this running app (SHA256):',0

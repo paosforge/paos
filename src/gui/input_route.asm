@@ -1,7 +1,7 @@
 ;; MODULE gui/input_route
 ;; LAYER 6
 ;; EXPORTS input_enter_is_typematic, input_route_live_hook, input_route_live_no_kbd, input_ai_key_pop, input_ai_counts, input_ai_refused, input_ai_locked, input_ai_cancelled, input_ai_dropped, gui_input_route_init, gui_input_route_tick, input_route_tl_live, input_kbd_routed, input_kbd_submits, input_kbd_mods, input_kbd_caps, gui_input_global_key_hook, gui_input_modal_key_hook, input_win_down, input_win_chord, input_layout_set, input_layout_id, input_text_dropped, input_layout_selectable, input_layout_tags, input_kbd_ctx_other, input_dead_origin_other, input_ime_ops, input_ime_lq_scalar, input_ime_tray, input_ime_pop, input_layout_focus_check
-;; IMPORTS gui/calendar, core/log, core/time, core/keyboard_layout, core/unicode_edit, dev/usb/hid, dev/input/ps2, gui/window_mgmt, gui/widget, gui/widget_tabstrip, gui/summon_palette, gui/chat_app, gui/start_programs, boot/serial, sec/session
+;; IMPORTS gui/command_gui, gui/calendar, core/log, core/time, core/keyboard_layout, core/unicode_edit, dev/usb/hid, dev/input/ps2, gui/window_mgmt, gui/widget, gui/widget_tabstrip, gui/summon_palette, gui/chat_app, gui/start_programs, boot/serial, sec/session
 ;; CAPS CAP_GUI
 ;; OWNER saga:verb_console
 ; Contract 2151. IRQ1 is enqueue-only; this bounded idle hook ports the proven
@@ -48,6 +48,9 @@ INPUT_IME_PUMP     equ 8                ; pump() -> EAX the next key the IME rel
 INPUT_IME_TOGGLE   equ 16               ; toggle() -> EAX 1 toggled, 0 no IME target: Ctrl+Space from the owner's hand
 INPUT_IME_RESET    equ 24               ; reset(): every dead-key cancel (a focus, session, lock or layout
                                         ;   change); after a session or lock change the method is OFF
+; Read-only public metadata: EAX bit31 available, bit24 dictionary bound,
+; bits16..23 method, bits8..15 flags, bits0..7 state; zero when unavailable.
+INPUT_IME_READ     equ 32
 INPUT_IME_TRAY_NODICT equ 0x80000000    ; input_ime_tray: 0 = the method is OFF (no cell), else ime_view_mode's
                                         ;   scalar, | this bit while no dictionary is bound (root 16:01:48 (2)(a))
 INPUT_IME_POP_KIND  equ 0               ; input_ime_pop, the candidate window gui/window paints (I3b-1 (c)), u32 fields:
@@ -101,11 +104,19 @@ gui_input_route_tick:
     call guest_desktop_tick              ; RCQ-23: guest window open/close/refresh; no-op without one
     call input_layout_watch              ; RCQ-38 L1: a lock or unlock cancels dead keys
     call input_ai_tick                   ; RCQ-51: AI-key hold / tap deadlines, lock cancel
+%ifdef PAOS_LAB_CHANNEL
+    call gui_kbinj_hold_tick             ; one finite INJECTED press, native cadence
+%endif
     push rbx
     push r12
     push r13
     mov  r12d, INPUT_ROUTE_BUDGET
 .next:
+%ifdef PAOS_LAB_CHANNEL
+    ; A raw ordinary byte may carry its own receipt. Deferred IME/layout
+    ; output and prefix-composed keys cannot inherit another byte's receipt.
+    mov qword [rel input_key_receipt],0
+%endif
     mov  rax, [rel input_ime_ops + INPUT_IME_PUMP] ; RCQ-38 I3b-1: an IME commit goes before any later key
     test rax, rax
     jz   .no_ime_pump
@@ -121,6 +132,9 @@ gui_input_route_tick:
     call ps2_kbd_dequeue
     cmp  eax, -1
     je   .out
+%ifdef PAOS_LAB_CHANNEL
+    call gui_kbinj_hold_note             ; another original input ends the held press
+%endif
     dec  r12d
     mov  bl, al
     movzx edi, al
@@ -144,6 +158,15 @@ gui_input_route_tick:
     je   .origin_noted
     inc  dword [rel input_other_origin_seq]  ; T5-15.4: ends an Explorer HUMAN latch
 .origin_noted:
+%ifdef PAOS_LAB_CHANNEL
+    cmp byte [rel input_kbd_e0],0
+    jne .receipt_noted
+    cmp byte [rel input_kbd_e1],0
+    jne .receipt_noted
+    mov rax,[rel ps2_kbd_last_receipt]
+    mov [rel input_key_receipt],rax
+.receipt_noted:
+%endif
     cmp  byte [rel input_kbd_e1], 0
     je   .no_e1
     dec  byte [rel input_kbd_e1]        ; Pause: E1 1D 45 / E1 9D C5 is not Ctrl/NumLock
@@ -2217,7 +2240,7 @@ input_dead_origin_hand: resb 1
 input_dead_origin_other: resb 1         ; read by sec/keyprov (dead-key slot pin): the KO_* origin byte is a contract
 input_layout_kat_id: resb 1             ; L2: the layout in force across the boot routing KAT
 alignb 8                                ; RCQ-38 I3b-1: the IME seam; zero = no IME, every path is unchanged
-input_ime_ops:         resq 4           ; INPUT_IME_*: filled once by gui/ime_route's ime_route_init
+input_ime_ops:         resq 5           ; INPUT_IME_*: filled once by gui/ime_route's ime_route_init
 input_ime_lq_scalar:   resd 1           ; the scalar of the last layout GUI_KEY_TEXT
 input_ime_tray:        resd 1           ; the taskbar mode cell (INPUT_IME_TRAY_NODICT): written only by gui/ime_route,
                                         ;   read by gui/window's taskbar_ime_paint and gui/taskbar; 0 without the IME

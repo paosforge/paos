@@ -8,7 +8,8 @@
 ; fs/ext4_copy.asm — RCQ-20 copy job for armed ext4 mounts (fs_ops.copy; the
 ; VFS job contract in fs/vfs: BEGIN / STEP / CANCEL, one job at a time).
 ;
-; Same-volume files/trees, plus explicitly bound ext4/FAT32/NTFS/exFAT regular sources on distinct devices.
+; Same-volume files/trees, plus explicitly bound ext4/FAT32/NTFS/exFAT regular sources.
+; Cross-volume ext3/ext4/FAT32/NTFS also admits disjoint partitions of one exact device.
 ; Every byte moves through the E2a/E2b transaction engine, so
 ; each STEP is at most one bounded journaled transaction under the per-transaction
 ; storage gate, and a crash at any point leaves an e2fsck-clean volume.
@@ -128,7 +129,8 @@ ext_op_copy:
     mov  rax, -1
     ret
 
-; Explicit ext3/ext4/FAT32/NTFS/exFAT regular-file copy on DISTINCT devices, plus
+; Explicit ext3/ext4/FAT32/NTFS/exFAT regular-file copy on distinct devices, plus
+; ext3/ext4/FAT32/NTFS regular files between disjoint partitions of one exact device, and
 ; bounded native FAT32 trees. Source is read-only; only destination owner
 ; arm/request opens a write window. No cross-volume carry or source mutation.
 ; ext3 uses the same qualified journal writer and indirect-block mapping as
@@ -201,6 +203,8 @@ ext_op_copy_between:
     mov  r11, [r11 + ext_ctx.dev]
     test r11, r11
     jz   .bad
+    cmp  rax, r11
+    je   .same_medium
     push rdx
     push rcx
     mov  rdx, [rax + dev.info]
@@ -232,7 +236,8 @@ ext_op_copy_between:
 .device:
     mov  r11, [rdi + fsmount.priv]
     cmp  rax, [r11 + ext_ctx.dev]
-    je   .bad                            ; no same-medium aliases, even disjoint partitions
+    je   .bad                            ; ambiguous aliases never reach this path
+.admitted:
     ; Ordinary BEGIN forgets any dropped tree too; keep its register ABI.
     push r10
     call ext_tree_forget
@@ -254,6 +259,87 @@ ext_op_copy_between:
 .bad:
     mov  rax, -1
     ret
+
+.same_medium:
+    ; Device equality alone is insufficient. Only admitted native contexts
+    ; with disjoint FULL partition windows can share the exact registered dev.
+    ; Foreign wrappers still take the canonical alias refusal above. Source
+    ; tokens and destination job custody below remain checked on every I/O.
+    push rax
+    push rcx
+    push rdx
+    push r11
+    test r9d, FS_COPY_TREE
+    jnz  .same_bad
+    lea  rax, [rel ext_ops]
+    cmp  [r10 + fsmount.ops], rax
+    jne  .same_other
+    mov  rax, [r10 + fsmount.priv]
+    mov  rdx, [rax + ext_ctx.part_lba]
+    mov  rcx, [rax + ext_ctx.part_sectors]
+    mov  rax, [rax + ext_ctx.dev]
+    jmp  .same_extent
+.same_other:
+    push rdi
+    mov  rdi, r10
+    call fat32_disk_source_extent
+    pop  rdi
+    test rax, rax
+    jnz  .same_extent
+    push rdi
+    mov  rdi, r10
+    call ntfs_disk_source_extent
+    pop  rdi
+    test rax, rax
+    jz   .same_bad                       ; exFAT same-medium remains unqualified
+.same_extent:
+    cmp  rax, [rsp + 24]                 ; extent must name the ORIGINAL exact dev
+    jne  .same_bad
+    test rcx, rcx
+    jz   .same_bad
+    mov  rax, rdx                        ; source partition start
+    add  rdx, rcx                        ; source exclusive end
+    jc   .same_bad
+    mov  r11, [rdi + fsmount.priv]
+    mov  rcx, [r11 + ext_ctx.part_sectors]
+    test rcx, rcx
+    jz   .same_bad
+    add  rcx, [r11 + ext_ctx.part_lba]     ; destination exclusive end
+    jc   .same_bad
+    push rax
+    mov  rax, [r11 + ext_ctx.dev]
+    mov  rax, [rax + dev.info]
+    test rax, rax
+    jz   .same_info_bad
+    cmp  dword [rax + blk_info.sector_size], 512
+    jne  .same_info_bad
+    dec  rdx
+    cmp  rdx, [rax + blk_info.lba_max]     ; inclusive last device LBA
+    ja   .same_info_bad
+    inc  rdx
+    dec  rcx
+    cmp  rcx, [rax + blk_info.lba_max]
+    ja   .same_info_bad
+    inc  rcx
+    pop  rax
+    cmp  rdx, [r11 + ext_ctx.part_lba]
+    jbe  .same_good
+    cmp  rcx, rax
+    ja   .same_bad
+.same_good:
+    pop  r11
+    pop  rdx
+    pop  rcx
+    pop  rax
+    jmp  .admitted
+.same_info_bad:
+    pop  rax
+.same_bad:
+    pop  r11
+    pop  rdx
+    pop  rcx
+    pop  rax
+    jmp  .bad
 
 ; ---------------------------------------------------------------- BEGIN
 ext_cp_begin:

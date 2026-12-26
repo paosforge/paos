@@ -2,7 +2,7 @@
 %include "core/abi/build_profile.inc"
 ;; LAYER 6
 ;; EXPORTS netmon_form_declare, netmon_builtin_query, netmon_members_text, netmon_address_text, netmon_check_click_init, netmon_observe_widget, netmon_observe_full_widget
-;; IMPORTS gui/form_loader, svc/command, svc/command_udp, net/dns, net/netdev, dev/net/e1000e, boot/serial, core/lib/fmt, gui/widget, gui/widget_listview, svc/command_netcheck, gui/window_mgmt, gui/chat_app, sec/session, boot/header, hv/nd_isolation
+;; IMPORTS hv/netmon_outage_owner, net/carrier_drill, gui/form_loader, svc/command, svc/command_udp, net/dns, net/netdev, dev/net/e1000e, boot/serial, core/lib/fmt, gui/widget, gui/widget_listview, svc/command_netcheck, gui/window_mgmt, gui/chat_app, sec/session, boot/header, hv/nd_isolation
 ;; CAPS
 ;; OWNER saga:pmod_first
 
@@ -155,12 +155,32 @@ netmon_builtin_invoke:
     push rbx
     mov rbx, rsi
     mov rsi, [rdi+REQ_ARG]
+    ; Owner-only fixed outage tokens share this existing signed verb/transport.
+    ; Ordinary provider tokens keep their original query path.
+    call netmon_outage_command
+    test edx, edx
+    jnz .outage_reply
     xor edi, edi
     call netmon_builtin_query
+.ordinary_reply:
     test rax, rax
     jz .deny
     mov rdi, rax
     call netmon_reply
+    jmp .ok
+.outage_reply:
+    ; Existing widget lean staging follows the original VERSION/verb/ARG
+    ; envelope. The form reply buffer is too small for a journal record.
+    test rax, rax
+    jz .deny
+    mov rsi, rax
+    lea rdi, [rel wgt_out_buf]
+    mov ecx, NMO_SLOT
+    call nm_observe_copy
+    test eax, eax
+    jz .deny
+    mov byte [rel wgt_out_ready], 1
+.ok:
     mov qword [rbx+RSP_CODE], 0
     pop rbx
     ret
@@ -281,6 +301,7 @@ netmon_check_click:
 
 netmon_observe_widget:
 %include "gui/netmon_observation.inc"
+%include "gui/netmon_outage.inc"
 
 ; Snapshot for the built-in formatter (gui/netmon_fmt.inc), which owns the
 ; NETMON_STAT/live-view literals. The netmon.members rows (RCQ-35 slice 2) are
@@ -345,8 +366,13 @@ netmon_snapshot:
     jne .link
     call e1000e_link_refresh             ; retain Intel's actual live refresh
 .link:
+    mov rdi,rbx
+    call nmo_owner_projection
+    test edx,edx
+    jnz .projected
     mov rdi, rbx
     call r13                            ; provider bit0, speed bits never become up
+.projected:
     mov r13d, eax                       ; preserve status across the selection recheck
     call netdev_select_peek              ; even an error callback may remove/degrade its owner
     cmp rax, rbx

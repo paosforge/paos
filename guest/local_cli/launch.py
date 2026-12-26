@@ -24,8 +24,26 @@ import time
 import tty
 
 SCHEMA = 'paos.guest-local-cli.v1'
+# Two-stage driver root: the CLIs arrive after PAOS_ND_READY. A pair that has
+# a second stage carries STAGE2_SUMS; the guest's stage-2 step writes one line
+# to STAGE2_STATUS. Anything but 'ok' refuses the launch with its reason.
+STAGE2_SUMS = '/etc/paos/stage2.sha256'
+STAGE2_STATUS = '/run/paos-stage2'
+STAGE2_WAIT = 600
+STAGE2_REASONS = ('root','sums_absent','sha256','unpack','remove','sums_read')
 MAX_BINARY = 512 << 20  # Reader extent, not a profile RAM requirement.
 QUEUE = 65536
+
+
+def execution_boundary(program, process):
+    """Public disclosure after exec identity, without reading provider config."""
+    need(program in ('claude', 'codex'), 'execution boundary program')
+    label = (program+' CLI process runs here in PaOS Linux. '
+             'Model execution depends on the configured provider; '
+             'its destination is not verified here.\n').encode('ascii')
+    return dict(schema='paos.cli-execution-boundary.v1', program=program,
+                process=dict(process), label_hex=label.hex(),
+                model_request_destination='UNOBSERVED')
 
 
 def multiline_request(program, nonce):
@@ -114,6 +132,32 @@ def read_manifest(path, program):
         need(type(p['sha256']) is str and re.fullmatch('[0-9a-f]{64}',p['sha256']), 'program digest')
         need(type(p['executable']) is str and len(p['executable']) <= 1024, 'program path')
     return dict(name=program, **v['programs'][program])
+
+
+def stage_times(status):
+    """The second stage's own guest uptime at start and at its result, if recorded."""
+    try: m = re.fullmatch(r'([0-9]{1,9}\.[0-9]{2}) ([0-9]{1,9}\.[0-9]{2})\n', read_small(status+'.time', 64).decode('ascii'))
+    except (OSError, ValueError, UnicodeError): m = None
+    return dict(uptime_started_s=float(m.group(1)), uptime_result_s=float(m.group(2))) if m else {}
+
+
+def second_stage(sums=STAGE2_SUMS, status=STAGE2_STATUS, wait=STAGE2_WAIT):
+    """Wait (bounded) for the second stage; None when the pair has none."""
+    if not os.path.lexists(sums):
+        return None
+    began = time.monotonic()
+    while True:
+        try: line = read_small(status, 128).decode('ascii')
+        except (OSError, ValueError, UnicodeError): line = ''
+        waited = int((time.monotonic()-began)*1000)
+        m = re.fullmatch(r'ok ([0-9a-f]{64})\n', line)
+        if m: return dict(status='ok', sums_sha256=m.group(1), waited_ms=waited, **stage_times(status))
+        m = re.fullmatch(r'failed ([a-z0-9_]{1,32})\n', line)
+        if m: return dict(status='failed', reason=m.group(1) if m.group(1) in STAGE2_REASONS else 'unknown', waited_ms=waited,
+                          **stage_times(status))
+        if line not in ('', 'running\n'): return dict(status='failed', reason='malformed', waited_ms=waited)
+        if time.monotonic()-began >= wait: return dict(status='failed', reason='pending', waited_ms=waited)
+        time.sleep(0.25)
 
 
 def identity(s):
@@ -526,6 +570,14 @@ def run(args):
                   cleanup_complete=True,reaped_count=0,terminal_restored=None)
     try:
         raw = create(directory,'output.bin'); events = create(directory,'events.jsonl')
+        stage = second_stage()
+        if stage is not None:
+            result['second_stage'] = stage
+            if stage['status'] != 'ok':
+                # CLIs absent is a refusal the Terminal shows, never a silent skip.
+                os.write(2, ('paos-local-cli: second stage failed: %s\n' % stage['reason']).encode('ascii'))
+            need(stage['status'] == 'ok', 'second stage')
+            began = time.monotonic()
         need(os.isatty(0) and os.isatty(1) and os.fstat(0).st_rdev == os.fstat(1).st_rdev and
              os.tcgetpgrp(0) == os.getpgrp(), 'inherited foreground Terminal required')
         need(1 <= args.seconds <= 1800 and 1024 <= args.output_limit <= 64 << 20, 'launch bound')
@@ -628,8 +680,16 @@ def run(args):
         for fd in (0,1,master):
             old_flags[fd] = fcntl.fcntl(fd,fcntl.F_GETFL)
             fcntl.fcntl(fd,fcntl.F_SETFL,old_flags[fd] | os.O_NONBLOCK)
+        # Separate disclosure from the child's output.bin. It cannot count as
+        # CLI output, prompt receipt, provider traffic or inference evidence.
+        boundary = execution_boundary(args.program, observed)
+        result['execution_boundary'] = boundary
+        write_all(events, json_bytes(dict(event='execution_boundary',
+            monotonic_ns=time.monotonic_ns(), **boundary)))
         resized.append(True)
-        outgoing = bytearray(); incoming = bytearray(); eof = False
+        outgoing = bytearray.fromhex(boundary['label_hex'])
+        disclosure_remaining = len(outgoing)
+        incoming = bytearray(); eof = False
         result['reason'] = 'child_exit'
         while True:
             reaped.update(reap())
@@ -665,7 +725,7 @@ def run(args):
                     # At most two different PTY reads, each begun after the
                     # previous sampled write. Never infer arrivals by splitting
                     # one buffered write or enlarge the original deadline.
-                    if forwarding_samples < 2 and pending_sample is None and not outgoing:
+                    if forwarding_samples < 2 and pending_sample is None and (not outgoing or total == 0):
                         pending_sample = (total,data[:512],time.monotonic_ns())
                     write_all(raw,data); total += len(data); outgoing.extend(data)
                     if multiline is not None:
@@ -744,7 +804,9 @@ def run(args):
                             write_all(events,json_bytes(interrupt)); interrupt_recorded = True
                     del queue[:count]
                     if fd == 1:
-                        forwarded += count
+                        disclosed = min(count, disclosure_remaining)
+                        disclosure_remaining -= disclosed
+                        forwarded += count-disclosed
                         if pending_sample is not None:
                             offset,data,read_ns = pending_sample
                             if forwarded >= offset+len(data):

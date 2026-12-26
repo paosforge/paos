@@ -178,7 +178,7 @@ recovery_notice_paint:
     mov  rax, [rel rn_previous_paint]
     test rax, rax
     jnz  .chain
-    jmp  fb_draw_str_n
+    jmp  wgt_public_caption_draw
 .chain:
     jmp  rax
 

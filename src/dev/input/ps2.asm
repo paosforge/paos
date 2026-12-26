@@ -1,6 +1,6 @@
 ;; MODULE dev/input/ps2
 ;; LAYER 3
-;; EXPORTS ps2_census_controller, ps2_input_pending, ps2_pointer_try_post, ps2_input_selftest, ps2_kbd_armed, ps2_mouse_armed, ps2_pointer_set_wheel_hook, ps2_wheel_events, ps2_mouse_pkt_len, ps2_cursor_set_damage_hook, ps2_kbd_push_scancode, ps2_human_input_events, ps2_kbd_enqueue_origin, ps2_kbd_enqueue_internal, ps2_kbd_push_retired, ps2_kbd_origin_merge, ps2_kbd_dequeue, ps2_kbd_last_origin, input_key_origin, kbd_origin_ring, kbd_slot_pending, ps2_cursor_apply_relative, ps2_kbd_irq_count, ps2_mouse_irq_count, ps2_kbd_push_count, ps2_cursor_hide, ps2_cursor_show, mouse_speed_pct, mouse_speed_rem_x, mouse_speed_rem_y, mouse_invert_y, mouse_swap_btn, mouse_last_dx, mouse_last_dy, mouse_event_count, kbd_head, kbd_count, kbd_dropped_count, ps2_cursor_set_present_hook, ps2_cursor_forget_saved, ps2_pointer_post, ps2_pointer_pump, ps2_ptr_posted, ps2_ptr_pumped, ps2_ptr_dropped, ps2_pump_ticks, ps2_pointer_context, ps2_pointer_set_context_source
+;; EXPORTS ps2_kbd_injected_receipt, ps2_kbd_last_receipt, input_key_receipt, ps2_census_controller, ps2_input_pending, ps2_pointer_try_post, ps2_input_selftest, ps2_kbd_armed, ps2_mouse_armed, ps2_pointer_set_wheel_hook, ps2_wheel_events, ps2_mouse_pkt_len, ps2_cursor_set_damage_hook, ps2_kbd_push_scancode, ps2_human_input_events, ps2_kbd_enqueue_origin, ps2_kbd_enqueue_internal, ps2_kbd_push_retired, ps2_kbd_origin_merge, ps2_kbd_dequeue, ps2_kbd_last_origin, input_key_origin, kbd_origin_ring, kbd_slot_pending, ps2_cursor_apply_relative, ps2_kbd_irq_count, ps2_mouse_irq_count, ps2_kbd_push_count, ps2_cursor_hide, ps2_cursor_show, mouse_speed_pct, mouse_speed_rem_x, mouse_speed_rem_y, mouse_invert_y, mouse_swap_btn, mouse_last_dx, mouse_last_dy, mouse_event_count, kbd_head, kbd_count, kbd_dropped_count, ps2_cursor_set_present_hook, ps2_cursor_forget_saved, ps2_pointer_post, ps2_pointer_pump, ps2_ptr_posted, ps2_ptr_pumped, ps2_ptr_dropped, ps2_pump_ticks, ps2_pointer_context, ps2_pointer_set_context_source
 ;; IMPORTS boot/serial, core/idt, core/time, core/sched, boot/gop
 ;; CAPS CAP_IRQ
 ;; OWNER saga:gui_substrate_input
@@ -194,6 +194,39 @@ mouse_write:
     pop  rbx
     ret
 
+; ps2_mouse_settle — give the mouse time to take in the last byte when its reply
+; cannot be read, because a key byte waits in the buffer. The byte alone takes
+; about 1 ms on the wire and a mouse may start late, so wait 20 ms. The status
+; reads only pace the loop and take nothing from the buffer. Without a running
+; clock the read count ends it; at 0.1 us per read that is still 26 ms.
+; Preserves all registers but RAX.
+PS2_WAIT_SETTLE_US    equ 20000
+PS2_WAIT_SETTLE_READS equ 0x40000
+ps2_mouse_settle:
+    push rcx
+    push rdx
+    push r8
+    push r12
+    push r13
+    mov  r13d, PS2_WAIT_SETTLE_READS
+    call time_monotonic_now_us
+    mov  r12, rax
+.wait:
+    in   al, PS2_STATUS
+    call time_monotonic_now_us
+    sub  rax, r12
+    cmp  rax, PS2_WAIT_SETTLE_US
+    jae  .done
+    dec  r13d
+    jnz  .wait
+.done:
+    pop  r13
+    pop  r12
+    pop  r8
+    pop  rdx
+    pop  rcx
+    ret
+
 ; ps2_mouse_wheel_enable — 2026-10-01 (usage suite CON-02, G11 wheel). Runs
 ; once at the end of the boot input selftest, AFTER the 3-byte motion fixture
 ; was graded (the emulated 8042 queue holds 5 three-byte but only 4 four-byte
@@ -219,9 +252,18 @@ ps2_mouse_wheel_enable:
     popfq
     mov  al, 0xF5                   ; reporting off (in-flight packet bytes may precede the ACK)
     call mouse_write
-    jc   .rearm                     ; never probe while disable is unconfirmed
+    jc   .settle                    ; never probe while disable is unconfirmed
     call ps2_flush
     call ps2_mouse_wheel_probe
+    jnc  .rearm
+    ; The probe stopped early, perhaps on a key byte between 0xF3 and its ACK.
+    ; The mouse may still wait for a rate and would take 0xF4 as one: give it a
+    ; valid rate first. A mouse that waits for nothing refuses the byte.
+    call ps2_mouse_settle
+    mov  al, 100
+    call mouse_write
+.settle:
+    call ps2_mouse_settle           ; 0xF4 must not overtake the byte before it
 .rearm:
     mov  byte [rel mouse_phase], 0
     mov  al, 0xF4                   ; reporting back on
@@ -664,35 +706,55 @@ ps2_input_selftest:
     mov  byte  [rel boot_input_short_cap], 1
 .cap_ready:
 
+    xor  r13d, r13d                 ; 1 = the controller steps run a second time
+.controller:
     call ps2_flush
 
     ; --- mouse bring-up (polled; no IRQ armed yet) ---------------------------
     call ps2_wait_write
-    jc   .no_controller
+    jc   .controller_late
     mov  al, 0xA8                   ; enable the auxiliary (mouse) device
     out  PS2_CMD, al
 
     ; read-modify-write the 8042 command byte: enable KBD int (b0) + mouse int
     ; (b1) + translation (b6), clear the KBD/mouse clock-disable bits (b4,b5).
     call ps2_wait_write
-    jc   .no_controller
+    jc   .controller_late
     mov  al, 0x20                   ; "read command byte"
     out  PS2_CMD, al
     call ps2_wait_read
-    jc   .no_controller
+    jnc  .command_byte
+    test r13d, r13d
+    jnz  .no_controller
+    call ps2_wait_read              ; first time only: a late answer still counts,
+    jnc  .command_byte              ; 300 ms in all
+    call ps2_wait_read
+    jc   .controller_late
+.command_byte:
     in   al, PS2_DATA
     mov  byte [rel ps2_census_controller], 1 ; existing actual 8042 reply, no new I/O
     or   al, 0x43                   ; bits 0,1,6 on
     and  al, 0xCF                   ; bits 4,5 off (~0x30)
     mov  bl, al
     call ps2_wait_write
-    jc   .no_controller
+    jc   .controller_late
     mov  al, 0x60                   ; "write command byte"
     out  PS2_CMD, al
     call ps2_wait_write
-    jc   .no_controller
+    jc   .controller_late
     mov  al, bl
     out  PS2_DATA, al
+    jmp  .controller_ready
+.controller_late:
+    ; Without IRQ1 there is no keyboard until restart, so repeat the steps once.
+    ; AL is the last status: 0xFF means no controller, where waiting is useless.
+    cmp  al, 0xFF
+    je   .no_controller
+    test r13d, r13d
+    jnz  .no_controller
+    inc  r13d
+    jmp  .controller
+.controller_ready:
 
     mov  al, 0xF6                   ; set defaults
     call mouse_write
@@ -1267,6 +1329,16 @@ ps2_kbd_enqueue_origin:
 .untethered:
     mov  dl, KO_UNTETHERED
 .origin_ok:
+%ifdef PAOS_LAB_CHANNEL
+    ; Passive receipt for this slot-bound offer only. Physical interrupts must
+    ; not overwrite the last injected offer before its synchronous KBINJ reply.
+    cmp dl,KO_UNTETHERED
+    je .receipt_offer_noted
+    test dl,KO_INJECTED
+    jz .receipt_offer_noted
+    mov qword [rel ps2_kbd_injected_receipt],0
+.receipt_offer_noted:
+%endif
     movzx ecx, byte [rel kbd_count]
     cmp  ecx, KBD_RING_LEN
     jae  .full
@@ -1275,6 +1347,25 @@ ps2_kbd_enqueue_origin:
     mov  [r8 + rcx], bl
     lea  r8, [rel kbd_origin_ring]
     mov  [r8 + rcx], dl
+%ifdef PAOS_LAB_CHANNEL
+    ; Same successful queue slot, under the existing IRQ exclusion. This is a
+    ; boot-local receipt, never a principal, auth sequence or admission input.
+    ; Saturation loses observability; it never aliases an earlier receipt.
+    xor eax,eax
+    cmp qword [rel kbd_receipt_next],-1
+    je .receipt_ready
+    inc qword [rel kbd_receipt_next]
+    mov rax,[rel kbd_receipt_next]
+.receipt_ready:
+    lea r8,[rel kbd_receipt_ring]
+    mov [r8+rcx*8],rax
+    cmp dl,KO_UNTETHERED
+    je .receipt_queued
+    test dl,KO_INJECTED
+    jz .receipt_queued
+    mov [rel ps2_kbd_injected_receipt],rax
+.receipt_queued:
+%endif
     inc  ecx
     and  ecx, KBD_RING_LEN - 1
     mov  [rel kbd_head], cl
@@ -1338,6 +1429,11 @@ ps2_kbd_dequeue:
     cmp  byte [rel kbd_count], 0
     je   .empty
     movzx ebx, byte [rel kbd_tail]
+%ifdef PAOS_LAB_CHANNEL
+    lea r8,[rel kbd_receipt_ring]
+    mov rax,[r8+rbx*8]
+    mov [rel ps2_kbd_last_receipt],rax
+%endif
     lea  r8, [rel kbd_origin_ring]
     movzx eax, byte [r8 + rbx]
     mov  [rel ps2_kbd_last_origin], al
@@ -1360,6 +1456,9 @@ ps2_kbd_dequeue:
     mov  byte [rel kbd_tail], 0
     jmp  .done
 .empty:
+%ifdef PAOS_LAB_CHANNEL
+    mov qword [rel ps2_kbd_last_receipt],0
+%endif
     mov  eax, -1
 .done:
     pop  r8
@@ -1533,6 +1632,14 @@ ps2_pointer_set_wheel_hook:
 ; Writable state below is deferred to the page-isolated WDATA region (core/abi/wdata.inc):
 ; stores to it never land in a page that holds translated code (TCG SMC slow path).
 %macro WDATA_ps2 0
+%ifdef PAOS_LAB_CHANNEL
+align 8
+kbd_receipt_next: dq 0
+kbd_receipt_ring: times KBD_RING_LEN dq 0
+ps2_kbd_injected_receipt: dq 0
+ps2_kbd_last_receipt: dq 0
+input_key_receipt: dq 0
+%endif
 kbd_ring:        times KBD_RING_LEN db 0
 kbd_head:        db 0
 kbd_tail:        db 0

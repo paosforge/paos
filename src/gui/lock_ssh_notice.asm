@@ -157,26 +157,34 @@ lock_ssh_notice_draw:
     mov  [rel lock_ssh_pending_frame], rax
     mov byte [rel lock_ssh_sample_valid],1
 .raster:
+    ; A footer leaves the first-owner disclosure and normal clock band intact.
+    ; At the 640x480 minimum it is below both the closed card and open OSK,
+    ; alongside the layout corner. The longest native identity is 55 cells:
+    ; 4+16 serial +6 key +8 role +15 IPv4 +1 colon +5 port.
+    ; The same rectangle is used by full composition and periodic publication.
     ; Use the existing kit seams; the closed painter set owns the raster calls.
     mov  ebx, GUI_TOK_TASKBAR_BG
     mov  r8d, 8
-    mov  r9d, 8
-    mov  r10d, 608
+    mov  r9d, [rel fb_height]
+    sub  r9d, 48
+    mov  r10d, 456
     mov  r11d, 40
     call wgt_fill_rect
     mov  ebx, GUI_TOK_TASKBAR_TEXT
     mov  ecx, GUI_TOK_TASKBAR_BG
     mov  r8d, 16
-    mov  r9d, 12
-    mov  r11d, 72
+    mov  r9d, [rel fb_height]
+    sub  r9d, 44
+    mov  r11d, 55
     lea  rdi, [rel lock_ssh_text]
     call wgt_draw_text
     lea  rdi, [rel lock_ssh_count_text]
     mov  ebx, GUI_TOK_TASKBAR_TEXT
     mov  ecx, GUI_TOK_TASKBAR_BG
     mov  r8d, 16
-    mov  r9d, 30
-    mov  r11d, 72
+    mov  r9d, [rel fb_height]
+    sub  r9d, 26
+    mov  r11d, 55
     call wgt_draw_text
 .out:
     SSH_NOTICE_RESTORE

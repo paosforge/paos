@@ -176,7 +176,7 @@ static int valid_entry(const uint8_t *entry) {
         "\\EFI\\PaOS\\slots\\paos-a.efi",
         "\\EFI\\PaOS\\slots\\paos-b.efi",
         "\\EFI\\PaOS\\rescue\\paos-rescue.efi",
-        "\\EFI\\Microsoft\\Boot\\bootmgfw_orig.efi",
+        NULL,
         NULL,
     };
     uint8_t id = entry[0];
@@ -186,6 +186,14 @@ static int valid_entry(const uint8_t *entry) {
         entry[2] != (id == 3 ? 4 : id >= 4 ? 8 : 3) ||
         rd32(entry + 4) < 512 || rd32(entry + 4) > MAX_IMAGE ||
         zero(entry + 16, 32) || rd16(entry + 50) != 10) return 0;
+    if (id == 4) {
+        static const char *const windows_paths[] = {
+#include "../../gauntlet_v2/tools/windows_loader_paths.inc"
+        };
+        for (size_t i = 0; i < sizeof(windows_paths) / sizeof(windows_paths[0]); ++i)
+            if (exact_path(entry, windows_paths[i])) return 1;
+        return 0;
+    }
     if (paths[id]) return exact_path(entry, paths[id]);
     uint16_t chars = rd16(entry + 48);
     if (!chars || chars >= 38 || entry[52] != '\\' || entry[53]) return 0;

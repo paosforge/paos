@@ -1,6 +1,6 @@
 ;; MODULE fs/fat32_disk
 ;; LAYER 4
-;; EXPORTS fat32_disk_select_owned_ro, fat32_disk_owned_read_state, fat32_disk_is_boot_extent, update_esp_current, update_esp_readonly, update_esp_begin, update_esp_io, update_esp_freeze, update_esp_reclaim, fat32_disk_list_observe, fat32_disk_guest_source_open, fat32_disk_guest_esp_open, fat32_disk_pair_report_state, fat32_disk_guest_source_hint, fat32_disk_read_device, fat32_disk_scratch_diagnostic, fat32_disk_scratch_arm, fat32_disk_scratch_off, fat32_disk_ro_diag, fat32_disk_select_ro_exact, fat32_disk_source_dir, fat32_disk_source_node, fat32_disk_source_next, fat32_disk_source_device, fat32_disk_source_bind, fat32_disk_source_token, fat32_disk_source_current, fat32_disk_source_stat, fat32_disk_read_at_path, fat32_disk_boot_esp_open, fat32_disk_dirs_lfn_kat, fat32_disk_register, fat32_disk_select_exact, fat32_disk_kat, fat32_disk_create_kat, fat32_disk_txn_kat, fat32_disk_idle_arm, fat32_disk_media_kat, fat32_disk_kat_mount, fat32_disk_kat_finish, fat32_disk_selected_dev, fat32_disk_selected_port, fat32_disk_selected_volume_id, fat32_disk_selection_reason, fat32_disk_last_error, fat32_disk_dirs_write_kat, fat32_disk_copy, fat32_disk_idle_observer, fat32_disk_part_type, fat32_disk_replay_state, fat32_disk_descriptor_absent, fat32_disk_source_mtime, fat32_disk_format_ops
+;; EXPORTS fat32_disk_select_owned_ro, fat32_disk_owned_read_state, fat32_disk_is_boot_extent, update_esp_current, update_esp_readonly, update_esp_begin, update_esp_io, update_esp_freeze, update_esp_reclaim, fat32_disk_list_observe, fat32_disk_guest_source_open, fat32_disk_guest_esp_open, fat32_disk_pair_report_state, fat32_disk_guest_source_hint, fat32_disk_read_device, fat32_disk_scratch_diagnostic, fat32_disk_scratch_arm, fat32_disk_scratch_off, fat32_disk_ro_diag, fat32_disk_select_ro_exact, fat32_disk_source_dir, fat32_disk_source_node, fat32_disk_source_next, fat32_disk_source_device, fat32_disk_source_extent, fat32_disk_source_bind, fat32_disk_source_token, fat32_disk_source_current, fat32_disk_source_stat, fat32_disk_read_at_path, fat32_disk_boot_esp_open, fat32_disk_dirs_lfn_kat, fat32_disk_register, fat32_disk_select_exact, fat32_disk_kat, fat32_disk_create_kat, fat32_disk_txn_kat, fat32_disk_idle_arm, fat32_disk_media_kat, fat32_disk_kat_mount, fat32_disk_kat_finish, fat32_disk_selected_dev, fat32_disk_selected_port, fat32_disk_selected_volume_id, fat32_disk_selection_reason, fat32_disk_last_error, fat32_disk_dirs_write_kat, fat32_disk_copy, fat32_disk_idle_observer, fat32_disk_part_type, fat32_disk_replay_state, fat32_disk_descriptor_absent, fat32_disk_source_mtime, fat32_disk_format_ops
 ;; IMPORTS fs/fs_identify, fs/guest_volume, fs/update_esp, fs/data_config_provider, core/lib/crc32, fs/ext4_copy, fs/blockdev, fs/storage_access, fs/vfs, fs/vol_owner, core/lib/mem, core/unicode_edit, core/cadence, core/time, boot/serial, boot/boot_esp_guid
 ;; CAPS
 ;; OWNER saga:fs_wave
@@ -2735,6 +2735,7 @@ fd_ro_alias_invalidate:
 
 ; Every media mutation crosses the namespace-generation boundary.
 fd_invalidate_caches:
+    call fd_data_node_namespace_advance ; account the fixed identity writer only
     inc  qword [rdi + FD_NAMESPACE_GEN]
 fd_read_cache_drop:
     mov  qword [rel fd_path_cache_ctx], 0
@@ -12681,6 +12682,18 @@ fat32_disk_read_device:               ; RDI=mount -> dev / 0, preserves RDX
     pop  rdx
     ret
 
+; Pure full partition extent; no scratch arm or source write authority.
+; RDI=mount -> RAX=dev/0, RDX=start, RCX=partition sectors (not BPB length).
+fat32_disk_source_extent:
+    call fat32_disk_source_device
+    test rax, rax
+    jz   .out
+    mov  rdx, [rdi + fsmount.priv]
+    mov  rcx, [rdx + FD_PART_SECTORS]
+    mov  rdx, [rdx + FD_PART_LBA]
+.out:
+    ret
+
 fat32_disk_source_device:              ; RDI=registered fsmount -> dev / 0
     push rdx
     mov  rax, [rdi + fsmount.ops]
@@ -15735,8 +15748,10 @@ fd_tx_commit_seen:  db 0
 ; DATA policy stores like PAOS CFG; only the DATA context may create or replace them.
 ; ROOT121098 (F): UPDAILY CFG (daily update consent, DATA mode 6) is one too.
 ; ADMIN 121096 R1: TERMNET CFG (Terminal network provider policy, AV pane) is one too.
-FD_PROTECTED_COUNT equ 18
+; Session manifests use the owned DATA provider; ordinary FAT views must not replace them.
+FD_PROTECTED_COUNT equ 21
 fd_protected_names:
+    db 'NODEID  CFG'
     db 'PAOSDOCSBIN'
     db 'PAOSAPPSBIN'
     db 'PAOS    CFG'
@@ -15744,6 +15759,8 @@ fd_protected_names:
     db 'UPDATE  CFG'
     db 'UPDAILY CFG'
     db 'TERMNET CFG'
+    db 'SESSION BIN'
+    db 'SESSTMP BIN'
     db 'DDLEARN0BIN'
     db 'DDLEARN1BIN'
     db '~TMPPLAN   '
@@ -16980,8 +16997,9 @@ fd_scratch_mount:
     mov rdi, [rdi + fsmount.priv]
     jmp fd_scratch_current
 
-; Same-volume, refuse-existing file copy on the exact OWNER-armed scratch
-; mount. Reuse the FAT journal/step/cancel engine with its real context, never
+; Same-volume file copy on the exact OWNER-armed scratch mount. Live BEGIN
+; accepts refuse-existing or keep-both (the existing unique-name engine).
+; Reuse the FAT journal/step/cancel engine with its real context, never
 ; the compiled DATA context. Only BEGIN consumes current OWNER/SPECIAL; later
 ; bounded calls present the storage core's retained exact-partition job tag.
 fd_scratch_copy:
@@ -16990,6 +17008,8 @@ fd_scratch_copy:
     push r13
     push r14
     push r15
+    sub rsp, 16
+    mov [rsp], r9d                       ; keep the live policy across gate/grant calls
     mov r12, rdi
     mov r13, rsi
     mov r14, rdx
@@ -17005,8 +17025,8 @@ fd_scratch_copy:
     je .carried
     cmp ebx, FS_COPY_BEGIN
     jne .existing
-    test r9d, r9d                        ; selected simple file copy only: no TREE/replace/ask/queue
-    jnz .fail
+    cmp r9d, FS_CMODE_KEEPBOTH           ; exact policies 0/1 only: no TREE/replace/ask/queue
+    ja .fail
     cmp qword [rel fd_scratch_job_tag], 0
     jne .fail
     cmp dword [rel fd_cp_phase], FD_CP_IDLE
@@ -17023,12 +17043,12 @@ fd_scratch_copy:
     test rax, rax
     jle .fail
     mov [rel fd_scratch_job_tag], rax
-    xor r9d, r9d
+    mov r9d, [rsp]                       ; unique name is chosen under the FAT writer
     jmp .invoke
 .carried:
     ; A queued scratch BEGIN from vfs_copy_dequeue (rc-sec 105819 C9/C10, 105868 step 2). The carry,
     ; not the absent request, decides; the opener consumes it before any check and refuses
-    ; mode, a retained job or a live phase exactly as the plain BEGIN above does. Its BEGIN
+    ; any nonzero mode, a retained job or a live phase. Its BEGIN
     ; writes then take fd_scratch_request's .carried_begin (step 2), never the live-request path.
     mov rdi, r15
     mov esi, r9d
@@ -17078,6 +17098,7 @@ fd_scratch_copy:
     mov dword [rel fat32_disk_last_error], FD_ERR_NOT_EXACT
     mov rax, -1
 .out:
+    add rsp, 16
     pop r15
     pop r14
     pop r13
@@ -17120,7 +17141,7 @@ fd_scratch_carry_record:
     mov  rbx, rdi
     mov  r13, rsp                        ; publish nothing until every check holds
     test edx, edx
-    jnz  .no                             ; C6: a simple selected file copy (the BEGIN refuses any mode)
+    jnz  .no                             ; C6: carried BEGIN remains a mode-zero selected file copy
     lea  rax, [rel fd_scratch_ops]
     cmp  [rbx + fsmount.ops], rax
     jne  .no

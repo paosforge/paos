@@ -1127,7 +1127,8 @@ static int fixed_request_check(const char *root, const char *efivars,
         !clock_gettime(CLOCK_BOOTTIME, &now) && now.tv_sec > 0;
     if (valid) {
         if (update_out) {
-            int request_rc = (rollback_request == 3 ? prc_verify_reprovision_request :
+            int request_rc = (rollback_request == 5 ? prc_verify_retire_request :
+                       rollback_request == 3 ? prc_verify_reprovision_request :
                        prc_verify_update_request)(
                 challenge, request, request_size, key_id, target_id,
                 le64(challenge + 80), floor, (uint64_t)now.tv_sec,
@@ -1283,6 +1284,63 @@ static int signed_rollback_bundle_diagnostic(
     return 0;
 }
 
+/* OP8 binds both semantically valid journal preimages before any effect. */
+struct retire_bundle { uint8_t current[1024], journals[1024]; };
+/* Read-only OP8 challenge carrier. This is public state, never an authority:
+ * the signed OP8 still binds and rechecks both exact live copies. */
+int prc_retire_context(const char *root, const uint8_t manifest_sha[32],
+    const uint8_t *query, size_t query_size, uint8_t out[1128]) {
+    static const uint8_t expected[512] = "PAOS_RETIRE_CONTEXT_QUERY_V1";
+    struct state_view a, b;
+    char path[512]; uint8_t *manifest = NULL, digest[32], binding[32]; size_t size = 0;
+    if (!root || !manifest_sha || !query || !out || query_size != sizeof(expected) ||
+        memcmp(query, expected, sizeof(expected)) ||
+        read_state(root, "state0.bin", &a) || read_state(root, "state1.bin", &b) ||
+        snprintf(path, sizeof(path), "%s/EFI/PaOS/vault/manifest.bin", root) >= (int)sizeof(path)) return -1;
+    uint8_t journals[1024];
+    memcpy(journals, a.raw, 512); memcpy(journals + 512, b.raw, 512);
+    int valid = !read_asset(path, 1024, &manifest, &size) && size == 1024 &&
+        SHA256(manifest, size, digest) && !CRYPTO_memcmp(digest, manifest_sha, 32) &&
+        !prc_quarantine_retire_binding(manifest, journals, binding);
+    free(manifest);
+    if (!valid) return -1;
+    memcpy(out, "PRJ8CTX1", 8); memcpy(out + 8, journals, 1024);
+    if (!SHA256(journals, 512, out + 1032) || !SHA256(journals + 512, 512, out + 1064)) return -1;
+    memcpy(out + 1096, binding, 32);
+    return 0;
+}
+
+static int retire_context_report(const char *root, const uint8_t manifest_sha[32]) {
+    char path[512]; uint8_t *query = NULL, frame[1128]; size_t size = 0;
+    if (snprintf(path, sizeof(path), "%s/paos-rescue.request", PAOS_RESCUE_SCRATCH_DIR) >= (int)sizeof(path) ||
+        read_asset(path, 512, &query, &size)) return 2;
+    int rc = prc_retire_context(root, manifest_sha, query, size, frame);
+    free(query);
+    if (rc || snprintf(path, sizeof(path), "%s/paos-rescue.retire-context", PAOS_RESCUE_SCRATCH_DIR) >= (int)sizeof(path)) return 2;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return 2;
+    ssize_t written = write(fd, frame, sizeof(frame));
+    int closed = close(fd);
+    return written == (ssize_t)sizeof(frame) && !closed ? 0 : 2;
+}
+
+static int signed_retire_diagnostic(const char *root, const uint8_t manifest_sha[32],
+    const struct prc_update_request *request, struct retire_bundle *out) {
+    struct state_view a, b;
+    if (read_state(root, "state0.bin", &a) || read_state(root, "state1.bin", &b)) return -1;
+    char path[512]; uint8_t *manifest = NULL, digest[32], binding[32]; size_t size = 0;
+    if (!out || snprintf(path, sizeof(path), "%s/EFI/PaOS/vault/manifest.bin", root) >=
+        (int)sizeof(path)) return -1;
+    memcpy(out->journals, a.raw, 512); memcpy(out->journals + 512, b.raw, 512);
+    int valid = !read_asset(path, 1024, &manifest, &size) && size == 1024 &&
+        SHA256(manifest, size, digest) && !CRYPTO_memcmp(digest, manifest_sha, 32) &&
+        !prc_quarantine_retire_binding(manifest, out->journals, binding) &&
+        request->candidate_size == 1024 &&
+        !CRYPTO_memcmp(binding, request->successor_sha256, 32);
+    if (valid) memcpy(out->current, manifest, 1024);
+    free(manifest); return valid ? 0 : -1;
+}
+
 /* RCQ-28-b1-suspect-clear: the newest valid journal, bound to the signed manifest, must carry
  * the Manager's B1P1 tail with SUSPECT_HARDWARE.  Fills `out` for the effect. */
 static int signed_clear_diagnostic(const char *root, const uint8_t manifest_sha[32],
@@ -1318,6 +1376,35 @@ static int signed_clear_diagnostic(const char *root, const uint8_t manifest_sha[
                "[boot.v2.rescue.clear-bundle-verified]\n",
                classification, (unsigned long long)selected->generation);
     return 0;
+}
+
+/* An authenticated OP4 on a non-suspect terminal Rescue state has no clear
+ * effect. Carry its actual live bytes for the existing OP5 binding instead.
+ * This does not consume PCAR, append a clear ledger or change either journal. */
+int prc_clear_unchanged_journal(const char *root, const uint8_t manifest_sha[32],
+                                uint8_t out[512]) {
+    struct state_view a, b;
+    if (!root || !manifest_sha || !out) return -1;
+    read_state(root, "state0.bin", &a);
+    read_state(root, "state1.bin", &b);
+    const char *classification = NULL;
+    const struct state_view *selected = select_state(&a, &b, &classification);
+    if (!selected) return -1;
+    char path[512]; uint8_t *current = NULL, digest[32]; size_t size = 0;
+    if (snprintf(path, sizeof(path), "%s/EFI/PaOS/vault/manifest.bin", root) >=
+        (int)sizeof(path)) return -1;
+    int valid = !read_asset(path, 1024, &current, &size) && size == 1024 &&
+        SHA256(current, size, digest) && !CRYPTO_memcmp(digest, manifest_sha, 32) &&
+        prc_reprovision_state_valid(current, selected->raw);
+    if (valid) memcpy(out, selected->raw, 512);
+    free(current);
+    return valid ? 0 : -1;
+}
+
+void prc_clear_unchanged_receipt(const uint8_t state[512]) {
+    printf("PAOS_RESCUE_CLEAR_REFUSED nothing-to-clear selected_state=");
+    for (unsigned i = 0; i < 512; ++i) printf("%02x", state[i]);
+    putchar('\n');
 }
 
 static int signed_update_bundle_policy_at(
@@ -1664,6 +1751,30 @@ int prc_clear_after_auth(const char *esp, const uint8_t manifest_sha[32],
     if (changed || !*restored_ro) return -1;
     *cleared_generation = le64(bundle.selected_state + 8) + 1;
     return 0;
+}
+
+/* OP4's positive receipt carries the actual post-commit selected journal.
+ * OP5 signs these complete bytes and compares them with its own live selection;
+ * the plaintext carrier grants no authority and cannot replace owner signing. */
+int prc_clear_selected_journal(const char *esp, const uint8_t manifest_sha[32],
+                               uint64_t generation, uint8_t out[512]) {
+    struct state_view a, b;
+    read_state(esp, "state0.bin", &a);
+    read_state(esp, "state1.bin", &b);
+    const char *classification = NULL;
+    const struct state_view *selected = select_state(&a, &b, &classification);
+    if (!selected || selected->generation != generation ||
+        CRYPTO_memcmp(selected->raw + 120, manifest_sha, 32)) return -1;
+    memcpy(out, selected->raw, 512);
+    return 0;
+}
+
+void prc_clear_receipt(uint64_t accepted, const uint8_t selected[512]) {
+    printf("PAOS_RESCUE_CLEAR_V1 sequence=%llu generation=%llu ledger=appended "
+           "suspect=cleared memtest=not-run stage=2 esp=ro reboot=none selected_state=",
+           (unsigned long long)accepted, (unsigned long long)le64(selected + 8));
+    for (unsigned i = 0; i < 512; ++i) printf("%02x", selected[i]);
+    puts(" [boot.v2.rescue.hw-suspect-cleared]");
 }
 
 struct clear_ctx {
@@ -2075,7 +2186,7 @@ int main(int argc, char **argv) {
     }
     int is_effect = argc >= 2 && (local_choice || !strcmp(argv[1], "--return-active") ||
         !strcmp(argv[1], "--apply-update") || !strcmp(argv[1], "--reprovision") || !strcmp(argv[1], "--rollback-previous") ||
-        !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os"));
+        !strcmp(argv[1], "--retire-quarantine") || !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os"));
     /* Session diagnostics reuse discovery UDP, never the binary PRC1 stream.
      * Fixed vocabulary only: no caller data, EFI read, trust decision or effect. */
     if (argc > 1 && !strcmp(argv[1], "--session-progress")) {
@@ -2136,6 +2247,9 @@ int main(int argc, char **argv) {
                       !strcmp(argv[1], "--verify-rollback-bundle") ||
                       !strcmp(argv[1], "--apply-update") || !strcmp(argv[1], "--reprovision") ||
                       !strcmp(argv[1], "--rollback-previous") ||
+                      !strcmp(argv[1], "--verify-retire-request") ||
+                      !strcmp(argv[1], "--retire-context") ||
+                      !strcmp(argv[1], "--retire-quarantine") ||
                       !strcmp(argv[1], "--verify-clear-request") ||
                       !strcmp(argv[1], "--clear-hw-suspect") ||
                       !strcmp(argv[1], "--verify-os-return-request") ||
@@ -2145,7 +2259,7 @@ int main(int argc, char **argv) {
              !strcmp(argv[1], "--refresh-write-preflight") ||
              !strcmp(argv[1], "--return-active") ||
              !strcmp(argv[1], "--apply-update") || !strcmp(argv[1], "--reprovision") ||
-             !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os") ||
+             !strcmp(argv[1], "--retire-quarantine") || !strcmp(argv[1], "--clear-hw-suspect") || !strcmp(argv[1], "--return-os") ||
              !strcmp(argv[1], "--rollback-previous")) &&
             (strcmp(argv[2], "/mnt/esp") ||
              strcmp(argv[3], "/sys/firmware/efi/efivars") ||
@@ -2244,16 +2358,54 @@ int main(int argc, char **argv) {
             if (local_choice)
                 return local_choice_effect(local_choice, selected, manifest_sha, route_boot);
             uint64_t accepted = 0, floor = 0;
+            if (!strcmp(argv[1], "--retire-context")) {
+                if (exact_esp_mount(argv[2], selected, 1)) return 2;
+                return retire_context_report(argv[2], manifest_sha);
+            }
+            int retire_effect = !strcmp(argv[1], "--retire-quarantine");
+            if (retire_effect || !strcmp(argv[1], "--verify-retire-request")) {
+                struct prc_update_request request = {0}; struct retire_bundle bundle = {0};
+                if (fixed_request_check(argv[2], argv[3], key_id, target_id, manifest_sha, 5,
+                        &accepted, &floor, &request) ||
+                    signed_retire_diagnostic(argv[2], manifest_sha, &request, &bundle)) {
+                    fprintf(stderr, "PAOS_RESCUE_UPDATE_REFUSED signed request or journal binding invalid\n");
+                    return 2;
+                }
+                if (!retire_effect) return 0;
+                if (exact_esp_mount(argv[2], selected, 1) ||
+                    consume_replay(argv[3], key_id, floor, accepted) ||
+                    signed_retire_diagnostic(argv[2], manifest_sha, &request, &bundle)) {
+                    fprintf(stderr, "PAOS_RESCUE_UPDATE_REFUSED route/PCAR/state changed\n"); return 2;
+                }
+                unsigned stage = 0;
+                int mounted_rw = remount_esp(selected, 0) == 0;
+                int changed = mounted_rw ? prc_commit_quarantine_retire(argv[2],
+                    bundle.current, bundle.journals, 0, &stage) : -1;
+                int restored_ro = remount_esp(selected, 1) == 0;
+                if (changed || !restored_ro) {
+                    fprintf(stderr, "PAOS_RESCUE_UPDATE_REFUSED stage=%u ro=%d effect_ambiguous=%d; no automatic retry\n",
+                        stage, restored_ro, stage != 0); return 2;
+                }
+                printf("PAOS_RESCUE_RETIRE_V1 sequence=%llu stage=2 journals=both digest=retired esp=ro reboot=none\n",
+                    (unsigned long long)accepted);
+                return 0;
+            }
             int clear_effect = !strcmp(argv[1], "--clear-hw-suspect");
             if (clear_effect || !strcmp(argv[1], "--verify-clear-request")) {
-                /* RCQ-28-b1-suspect-clear: owner-signed PRQ1 op 4 only; the selected journal
-                 * must be suspect; PCAR is consumed, the ledger record is appended and read
-                 * back, and only then is the journal written. Never automatic. */
+                /* Owner-signed PRQ1 op4 only. Suspect clear consumes PCAR and
+                 * appends its ledger before writing. A terminal non-suspect
+                 * state instead returns a read-only refusal and its live bytes. */
                 struct rollback_bundle bundle = {0};
+                uint8_t unchanged_state[512];
                 if (fixed_request_check(argv[2], argv[3], key_id, target_id, manifest_sha, 2,
                                         clear_effect ? &accepted : NULL,
-                                        clear_effect ? &floor : NULL, NULL) ||
-                    signed_clear_diagnostic(argv[2], manifest_sha, clear_effect ? &bundle : NULL)) {
+                                        clear_effect ? &floor : NULL, NULL)) {
+                    fprintf(stderr, "PAOS_RESCUE_CLEAR_REFUSED signed op4 request or suspect journal invalid\n");
+                    return 2;
+                }
+                int unchanged = signed_clear_diagnostic(argv[2], manifest_sha,
+                    clear_effect ? &bundle : NULL) != 0;
+                if (unchanged && prc_clear_unchanged_journal(argv[2], manifest_sha, unchanged_state)) {
                     fprintf(stderr, "PAOS_RESCUE_CLEAR_REFUSED signed op4 request or suspect journal invalid\n");
                     return 2;
                 }
@@ -2262,23 +2414,29 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "PAOS_RESCUE_CLEAR_REFUSED exact read-only ESP unavailable\n");
                     return 2;
                 }
+                if (unchanged) {
+                    uint8_t current_state[512];
+                    if (prc_clear_unchanged_journal(argv[2], manifest_sha, current_state) ||
+                        CRYPTO_memcmp(unchanged_state, current_state, 512)) return 2;
+                    prc_clear_unchanged_receipt(current_state);
+                    return 0; /* Transport delivered a read-only clear refusal. */
+                }
                 struct clear_ctx ctx = { argv[3], key_id, floor, accepted, selected };
                 struct prc_clear_ops ops;
                 if (prc_clear_production_ops(&ops, &ctx)) return 2;
                 unsigned stage = 0;
                 int restored_ro = 1;
                 uint64_t cleared_generation = 0;
+                uint8_t cleared_state[512];
                 if (prc_clear_after_auth(argv[2], manifest_sha, key_id, target_id, accepted, &ops,
-                                         &stage, &restored_ro, &cleared_generation)) {
+                                         &stage, &restored_ro, &cleared_generation) ||
+                    prc_clear_selected_journal(argv[2], manifest_sha, cleared_generation, cleared_state)) {
                     fprintf(stderr, "PAOS_RESCUE_CLEAR_REFUSED stage=%u ro=%d "
                             "effect_ambiguous=%d; no automatic retry or reboot\n",
                             stage, restored_ro, stage != 0);
                     return 2;
                 }
-                printf("PAOS_RESCUE_CLEAR_V1 sequence=%llu generation=%llu ledger=appended "
-                       "suspect=cleared memtest=not-run stage=2 esp=ro reboot=none "
-                       "[boot.v2.rescue.hw-suspect-cleared]\n",
-                       (unsigned long long)accepted, (unsigned long long)cleared_generation);
+                prc_clear_receipt(accepted, cleared_state);
                 return 0;
             }
             int os_effect = !strcmp(argv[1], "--return-os");

@@ -86,6 +86,7 @@ cmd_verb_fsservice:
     stosb
     add rsi,2
     loop .hex
+    call vfs_copy_service_reason_reset
     lea rdi,[rel fscmd_device]
     lea rsi,[rel fscmd_config]
     mov rdx,[r12+REQ_PRINCIPAL]
@@ -119,6 +120,18 @@ cmd_verb_fsservice:
     mov qword [r13+RSP_CODE],CMDE_AUTHDENY
     jmp .out
 .refused:
+    call fs_service_reason             ; the extent rule's typed word, if it refused
+    test rdi,rdi
+    jz .untyped
+    mov r15,rdi
+    call fs_out_reset
+    lea rdi,[rel str_fsservice]
+    call fs_out_str
+    mov rdi,r15
+    call fs_out_str
+    call fs_finish
+    jmp .out
+.untyped:
     mov qword [r13+RSP_CODE],CMDE_BADSEL
 .out:
     pop r15
@@ -126,6 +139,36 @@ cmd_verb_fsservice:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; FSSERVICE extent-rule refusal (rc-root 21:01 / 21:19) -> RDI typed suffix or 0.
+%ifndef FSVC_R_NONE                  ; fsvc_reason: the typed word of the last refusal
+%define FSVC_R_NONE      0            ; (also read by svc/command_fs_service; same values)
+%define FSVC_R_READ_ONLY 1
+%define FSVC_R_NOT_PAOS  2
+%define FSVC_R_WINDOWS   3
+%define FSVC_R_BOARD     4
+%define FSVC_R_UNCHECKED 5
+%endif
+fs_service_reason:
+    call vfs_copy_service_reason
+    lea rdi,[rel fs_tx_volume]          ; public build: NTFS / ext extents are read-only
+    cmp eax,FSVC_R_READ_ONLY
+    je .out
+    lea rdi,[rel fs_tx_vol_not_paos]
+    cmp eax,FSVC_R_NOT_PAOS
+    je .out
+    lea rdi,[rel fs_tx_vol_windows]
+    cmp eax,FSVC_R_WINDOWS
+    je .out
+    lea rdi,[rel fs_tx_vol_board]
+    cmp eax,FSVC_R_BOARD
+    je .out
+    lea rdi,[rel fs_tx_vol_unchecked]
+    cmp eax,FSVC_R_UNCHECKED
+    je .out
+    xor edi,edi
+.out:
     ret
 
 cmd_verb_fsservicestat:

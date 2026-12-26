@@ -1,8 +1,8 @@
 %include "core/abi/runtime_progress.inc"
 ;; MODULE gui/kbd_prefs
 ;; LAYER 6
-;; EXPORTS kbd_prefs_load, kbd_prefs_select, kbd_prefs_state, kbd_prefs_key, kbd_prefs_data_choice, kbd_prefs_data_apply
-;; IMPORTS core/heap, core/lib/mem, core/lib/hkdf_sha256, core/lib/hmac_sha256, sec/principal, sec/session, svc/command, svc/command_auth, boot/nvram_access, boot/serial, gui/input_route
+;; EXPORTS kbd_prefs_load, kbd_prefs_select, kbd_prefs_state, kbd_prefs_key, kbd_prefs_data_choice, kbd_prefs_data_apply, kbd_prefs_declare, kbd_prefs_reply_retire
+;; IMPORTS core/heap, core/lib/mem, core/lib/hkdf_sha256, core/lib/hmac_sha256, sec/principal, sec/session, svc/command, svc/command_auth, boot/nvram_access, boot/serial, gui/input_route, gui/command_gui
 ;; CAPS
 ;; OWNER rc-input-claude
 ;; CONTEXT: bsp_only
@@ -538,6 +538,143 @@ kbd_prefs_setvar:
     pop r12
     pop rbx
     ret
+
+; KBDPREFS_COMMAND_BEGIN
+; Cached public state only. No lazy load, storage read, key access, selection,
+; input initialization or authority grant. Fixed fields keep this under 220 bytes.
+kbd_prefs_declare:
+    lea  rdi, [rel str_verb_kbdprefs]
+    lea  rsi, [rel cmd_verb_kbdprefs]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_kbdprefs:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call kbd_prefs_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call kbd_prefs_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+kbd_prefs_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+kbd_prefs_reply:
+    push rbx
+    push r12
+    push r13
+    mov  rbx, [rel kbd_prefs_arena]
+    lea  rdi, [rel str_kbp_reply_available]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    setnz dil
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_applied]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .applied
+    movzx edi, byte [rbx + KBP_SELECTED]
+.applied:
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_active]
+    call gui_out_str
+    movzx edi, byte [rel input_layout_id]
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_choice]
+    call gui_out_str
+    call kbd_prefs_data_choice
+    mov  edi, eax
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_saved_valid]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .valid
+    movzx edi, byte [rbx + KBP_SAVED_VALID]
+.valid:
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_saved]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .saved
+    movzx edi, byte [rbx + KBP_SAVED_LAYOUT]
+.saved:
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_generation]
+    call gui_out_str
+    xor  edi, edi
+    test rbx, rbx
+    jz   .generation
+    mov  edi, [rbx + KBP_GEN]
+.generation:
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_state]
+    call gui_out_str
+    movzx edi, byte [rel kbd_prefs_state]
+    call gui_out_dec
+    ; Build-time selectability, not a request to select or to initialize input.
+    xor  r12d, r12d
+    xor  r13d, r13d
+.selectable:
+    mov  edi, r13d
+    call input_layout_selectable
+    test eax, eax
+    jz   .next
+    bts  r12d, r13d
+.next:
+    inc  r13d
+    cmp  r13d, INPUT_LAYOUT_COUNT
+    jb   .selectable
+    lea  rdi, [rel str_kbp_reply_selectable]
+    call gui_out_str
+    mov  edi, r12d
+    call gui_out_dec
+    lea  rdi, [rel str_kbp_reply_supported]
+    call gui_out_str
+    mov  byte [rel gui_out_ready], 1
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+str_verb_kbdprefs: db "KBDPREFS", 0
+str_kbp_reply_available: db " KBDPREFS available=", 0
+str_kbp_reply_applied: db " applied=", 0
+str_kbp_reply_active: db " active=", 0
+str_kbp_reply_choice: db " choice=", 0
+str_kbp_reply_saved_valid: db " saved_valid=", 0
+str_kbp_reply_saved: db " saved=", 0
+str_kbp_reply_generation: db " generation=", 0
+str_kbp_reply_state: db " state=", 0
+str_kbp_reply_selectable: db " selectable_mask=", 0
+str_kbp_reply_supported: db " supported=US,ES,FR,DE", 0
+; KBDPREFS_COMMAND_END
 
 kbd_prefs_info: db 'PaOS/GUI/kbd_prefs/v1'
 .len equ $-kbd_prefs_info

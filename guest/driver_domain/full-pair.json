@@ -1,31 +1,56 @@
 {
- "files": {
-  "DDINIT.ZST": {
-   "sha256": "f3f5ee96fc5366c895b055a7f1f2d67879d585c6086d26c56d690405f43a92a2",
-   "size": 1049280560
+  "files": {
+    "DDINIT.ZST": {
+      "size": 976165706,
+      "sha256": "c3f603f87da7024ef5943b7ac7b04489b0c3ff24b7077638f6ca22bae9e70791"
+    },
+    "DDKERN": {
+      "size": 13181952,
+      "sha256": "48d2014a935c92cc8111e2f46f6495345a8e5f68eb565b80107c317d34397fd7"
+    },
+    "closure.json": {
+      "size": 4204134,
+      "sha256": "84df7b8ff54feb5e22dbf785d011838fd18cd2cda0efe07014647d2434da0900"
+    },
+    "profile.bin": {
+      "size": 280,
+      "sha256": "1bcb6394c1ace4ff9b52be6f6d9ad2e2a043949d6492fe09867ded58eb4f5c3e"
+    },
+    "profile.inc": {
+      "size": 1556,
+      "sha256": "c024a6d9399ed1840117873b2c5a07fa6db5388b794d34e888a0389c1dc7dbc9"
+    }
   },
-  "DDKERN": {
-   "sha256": "6ccb8c49aa7d7335e0764feb0b637bc61127e4e7c52674ad5ae1d81a6224534c",
-   "size": 13181952
+  "kernel_build": {
+    "config_sha256": "bd82f49d47c0924477da2e1a767bdbf69e9cf8bfec8660580d4a8d6450bdfc65",
+    "patch_sha256": "713ba027daa5c42b3a08461000a79c933fae9849a6d8c97163277a42d4e9583b",
+    "symvers_sha256": "109479f470cbf438c3361c4abf0c090ac943d404d0a74c8a8f579e9397b78040",
+    "tarball_sha256": "5bd9acdc82ec5efc3790ae840e5aaa40dfde7efff261cf6dde902dc570acf98c",
+    "amd_fch_patch_sha256": "fe2109d3048a9c87f733ad161b870656a00f4e59de108512790be27d334220c5"
   },
-  "closure.json": {
-   "sha256": "724953ccffbac31d57cc1804ab7f4e69ec29d70e1ade921390827f47129bd20d",
-   "size": 4740034
-  },
-  "profile.bin": {
-   "sha256": "1bf378dd85156e7b95b1dc39db320813515abfb1d77841332083559c5247eb48",
-   "size": 280
-  },
-  "profile.inc": {
-   "sha256": "ca7237034b3edac4f88c42dd689c04f7f9c960e3d975a861881ddcc6643a28b1",
-   "size": 1556
+  "schema": "paos.driver-domain.full-pair.v1",
+  "second_stage": {
+    "sums": {
+      "path": "etc/paos/stage2.sha256",
+      "sha256": "cc18bfd7b6e5e9adcf131753795de4e96fce9881a5652f778e237d1fd8355a43",
+      "size": 294
+    },
+    "parts": [
+      {
+        "path": "etc/paos/stage2/part-00.cpio.xz",
+        "size": 111784224,
+        "sha256": "b672a21bdabca94f72fa581ccbab8043511c7f29c9aba240ab8caadd9daea0ad"
+      },
+      {
+        "path": "etc/paos/stage2/part-01.cpio.xz",
+        "size": 248249644,
+        "sha256": "44d54896dc0a4d460b0e98dec9cd26d783ae5b2f00dadd5cba86fdc1f1f22398"
+      },
+      {
+        "path": "etc/paos/stage2/part-02.cpio.xz",
+        "size": 397980096,
+        "sha256": "d03cdb054b1e0c39ef597e0bc3d0906388f2b69cc6ee56706b2bfea09503a26c"
+      }
+    ]
   }
- },
- "kernel_build": {
-  "config_sha256": "bd82f49d47c0924477da2e1a767bdbf69e9cf8bfec8660580d4a8d6450bdfc65",
-  "patch_sha256": "713ba027daa5c42b3a08461000a79c933fae9849a6d8c97163277a42d4e9583b",
-  "symvers_sha256": "109479f470cbf438c3361c4abf0c090ac943d404d0a74c8a8f579e9397b78040",
-  "tarball_sha256": "5bd9acdc82ec5efc3790ae840e5aaa40dfde7efff261cf6dde902dc570acf98c"
- },
- "schema": "paos.driver-domain.full-pair.v1"
 }

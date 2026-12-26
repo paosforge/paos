@@ -1,7 +1,7 @@
 %include "core/abi/runtime_progress.inc"
 ;; MODULE svc/driver_domain_return
 ;; LAYER 5
-;; EXPORTS driver_return_bootwin_admit, driver_domain_return_commit_reset, driver_domain_return_prepare, driver_domain_return_prepare_contained, driver_domain_return_prepare_s5, driver_return_branch, driver_return_verb_admit, driver_return_uncertain, driver_return_bn_owned, driver_return_bootnext_armed, driver_return_saved, driver_return_reset_admit, driver_return_admit_reason, driver_return_admit_blocker, driver_return_armed, driver_return_cmos_prior, driver_return_disarm, driver_return_contained_identity
+;; EXPORTS driver_return_bootwin_admit, driver_domain_return_commit_reset, driver_domain_return_prepare, driver_domain_return_prepare_contained, driver_domain_return_prepare_s5, driver_return_branch, driver_return_verb_admit, driver_return_uncertain, driver_return_bn_owned, driver_return_bootnext_armed, driver_return_saved, driver_return_reset_admit, driver_return_admit_reason, driver_return_admit_blocker, driver_return_bootwin_gate, driver_return_armed, driver_return_cmos_prior, driver_return_disarm, driver_return_contained_identity
 ;; IMPORTS core/diag, boot/chainload, boot/serial, boot/boot_menu, hv/driver_domain_restart, svc/guest_restart_record, svc/guest_failure_record, hv/driver_domain_failure, hv/driver_domain_return, hv/driver_domain, hv/vmx, boot/header, boot/beacon, boot/boot_v2_handoff, boot/boot_v2_health, boot/nvram_access, core/build_id
 ;; CAPS
 ;; OWNER rc-boot-claude
@@ -377,11 +377,13 @@ driver_return_verb_admit:
 driver_return_bootwin_admit:
     mov byte [rel driver_return_reset_planned],0
     call driver_return_cleanup
+    mov byte [rel driver_return_bootwin_gate],21 ; observation only: IF clear
     pushfq
     pop rax
     test eax,0x200
     jz .unsupported
     call nd_return_reset_ready
+    mov [rel driver_return_bootwin_gate],dl ; observation only: the refusing check
     test eax,eax
     jnz .unsupported
     mov byte [rel driver_return_admit_reason],0
@@ -667,6 +669,7 @@ driver_return_branch: db 0           ; validated refused record's +112, else zer
 driver_return_first: db 3             ; 0/1/2 only after a validated safe first attempt
 driver_return_admit_reason: db 0      ; last admit: 0 admitted, 3 stop refused, 4 stop unverified
 driver_return_admit_blocker: db 0     ; VM's first blocker for reason 3
+driver_return_bootwin_gate: db 0      ; last BOOT WIN preflight's refusing check, observation only
 driver_return_armed: db 0             ; DRA_* one-shot a reset verb armed for this reset
 driver_return_cmos_prior: db 0        ; CMOS override byte before the verb wrote it
 driver_return_uncertain: db 0         ; DRA_* items whose verified undo is unconfirmed (marker kept)

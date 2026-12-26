@@ -239,7 +239,7 @@ sess_test_write:
     mov  rsi, r12
     mov  rdx, 1
     lea  rcx, [rel sess_preserve]
-    call blk_write
+    call blk_write_gap                   ; fixed raw sector: the checked entry (no partition)
     test rax, rax
     jnz  .err_locked
     mov  rdi, r13
@@ -860,7 +860,9 @@ session_workspace_gui_probe:
 session_clear_fresh_windows:
     xor  edi, edi                       ; no manifest: every fresh window goes
 ; sess_clear_fresh_unlisted(EDI = entry count of the manifest in sess_scratch): close the
-;   fresh windows, except a live one whose title the manifest names. RCQ-27 M1 R2 (rc-qemu
+;   fresh windows, except a live one whose title the manifest names.
+;   T5-8: also except, during an unlock restore that sec/session marks as keep, a live
+;   window owned by the principal who held the desktop (see session_shell_unlock). RCQ-27 M1 R2 (rc-qemu
 ;   17:34 F2): clearing it first defeated the 2026-09-08 replay guard, so the unlock fast
 ;   path closed the live Console and replayed a bare copy (no tabstrip, no input field).
 sess_clear_fresh_unlisted:
@@ -888,6 +890,21 @@ sess_clear_fresh_unlisted:
     call sess_slot_listed
     test eax, eax
     jnz  .next                          ; the replay below skips it (title live)
+    ; T5-8: an unlock by the principal whose live desktop the lock covered
+    ; keeps that principal's live windows (sec/session names it, else 0).
+    ; Owner 0 is the owner's own (F2), so it stays only for PRIN_OWNER.
+    call session_shell_restore_keep_pid
+    test rax, rax
+    jz   .close
+    lea  rcx, [rel wm_owner]
+    mov  rdx, [rcx + r12*8]
+    cmp  rdx, rax
+    je   .next
+    test rdx, rdx
+    jnz  .close
+    cmp  rax, PRIN_OWNER
+    je   .next
+.close:
     lea  rax, [rel wm_state]
     mov  dword [rax + r12*4], WM_CLOSED
     mov  edi, r12d

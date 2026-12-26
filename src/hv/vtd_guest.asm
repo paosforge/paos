@@ -321,23 +321,37 @@ vtdg_fault_note:
 
 ; Reset-only exact requester. No table/RAM release and no compatibility map.
 ; EDI BDF, RSI generation -> EAX0 supported/verified, else1.
+; EDX: observation only, 0 ready, else the first refusing check: 1 BDF,
+; 2 generation, 3 generation 0, 4 state below LIVE, 5 state above POISON,
+; 6 no context, 7 not enforcing. No caller decides on EDX.
 vtd_guest_reset_ready:
+    mov edx,1
     cmp edi,[rel vtdg_bdf]
     jne .no
+    mov edx,2
     cmp rsi,[rel vtdg_generation]
     jne .no
+    mov edx,3
     test rsi,rsi
     jz .no
+    mov edx,4
     cmp byte [rel vtdg_state],VTDG_LIVE
     jb .no
+    mov edx,5
     cmp byte [rel vtdg_state],VTDG_POISON
     ja .no
+    mov edx,6
     cmp qword [rel vtdg_ctx],0
     je .no
     sub rsp,8
     call vtdg_enforcing
     add rsp,8
     xor eax,1
+    xor edx,edx
+    test eax,eax
+    jz .ready
+    mov edx,7
+.ready:
     ret
 .no:
     mov eax,1

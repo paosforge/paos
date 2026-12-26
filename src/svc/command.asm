@@ -238,8 +238,34 @@ command_register_verb:
     mov  [r11 + VERB_DESTR], r9
     ret
 .full:
+    ; A refused command must not vanish quietly: name it on the serial log.
+    ; Every register but EAX is kept, as on the silent path before.
+    push rdi
+    push rsi
+    push rcx
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    lea  rdi, [rel .refused]
+    call serial_string
+    mov  rdi, [rsp + 56]                 ; the refused name
+    call serial_string
+    lea  rdi, [rel .refused_end]
+    call serial_string
+    pop  r11
+    pop  r10
+    pop  r9
+    pop  r8
+    pop  rdx
+    pop  rcx
+    pop  rsi
+    pop  rdi
     mov  eax, -1
     ret
+.refused:     db "[PAOS64] P6 cmd: registry full, command refused: ",0
+.refused_end: db " [cmd.registry.refused]",13,10,0
 
 ; Owner-controlled removal: EDI=stable slot, RSI=the registered handler.
 ; Do not compact: other callers retain their handles. The command task owns

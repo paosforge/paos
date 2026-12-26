@@ -1,7 +1,7 @@
 ;; MODULE gui/start_programs
 ;; LAYER 6
 ;; EXPORTS start_programs_open_update_restart, start_programs_init, start_programs_open_help, start_programs_tick, start_programs_cmd_formload, start_programs_click, start_programs_key_filter, sp_arm_holds, sp_disarm, sp_disarm_settings, sp_arm_card_wid, sp_ptr_up_x, sp_ptr_up_y, sp_ptr_up_seq, sp_ptr_inj_seq, sp_form_widgets_n, sp_help_scan
-;; IMPORTS gui/settings_terminal_network, gui/settings_updates, gui/settings_update_backend, gui/app_reader, gui/form_loader, gui/widget, gui/window_mgmt, gui/terminal_app, gui/power_exec, gui/settings_prefs, gui/help_view, gui/wifi_local, gui/wm_pointer, dev/input/ps2, boot/gop, svc/command, svc/command_cons, boot/serial, sec/keyprov, svc/command_auth_lab, sec/principal
+;; IMPORTS svc/command_shutdown, gui/settings_terminal_network, gui/settings_updates, gui/settings_update_backend, gui/app_reader, gui/form_loader, gui/widget, gui/window_mgmt, gui/terminal_app, gui/power_exec, gui/settings_prefs, gui/help_view, gui/wifi_local, gui/wm_pointer, dev/input/ps2, boot/gop, svc/command, svc/command_cons, boot/serial, sec/keyprov, svc/command_auth_lab, sec/principal
 ;; CAPS CAP_GUI
 ;; OWNER saga:msi_start_programs_settings
 ; ============================================================================
@@ -30,7 +30,7 @@
 ; wm_pointer_origin is HUMAN, and Y or Enter on Yes only when input_key_origin is
 ; KO_HUMAN. Injected ones (MOUSEINJ, PTRINJ, KBINJ) are ignored, not taken as a
 ; cancel; an injected Cancel, N or Esc still cancels.
-; Track D lab builds additionally accept a boot-bound LAB1 Y for Restart only.
+; Track D lab builds additionally accept a boot-bound LAB1 Y for the three local power actions.
 ; SEC R1 F1 (srcreview 20:37:58, the guardian_indicator arm): MOUSEINJ also moves
 ; the cursor, so a physical click that never moved could land on a Yes an
 ; injection parked it on. Yes, and Settings' Apply and Reset, count a HUMAN press
@@ -712,12 +712,18 @@ start_programs_click:
     call sp_arm_holds
     test eax, eax
     jz   .out                           ; SEC R1 F1: not steered onto Yes since the last injection
+%ifdef PAOS_LAB_CHANNEL
+    mov qword [rel sp_po_pending+16],0
+%endif
     mov  byte [rel sp_pending], SP_PEND_CONFIRM
     ret
 .ignored:
     pop  rdi
     ret
 .cancel:
+%ifdef PAOS_LAB_CHANNEL
+    mov qword [rel sp_po_pending+16],0
+%endif
     mov  byte [rel sp_pending], SP_PEND_CANCEL
 .out:
     ret
@@ -1030,18 +1036,24 @@ start_programs_key_filter:
     cmp  edi, [rel sp_w_yes]
     je   .confirm
 .cancel:
+%ifdef PAOS_LAB_CHANNEL
+    mov qword [rel sp_po_pending+16],0
+%endif
     mov  byte [rel sp_pending], SP_PEND_CANCEL
     jmp  .taken
 .confirm:
 %ifdef PAOS_LAB_CHANNEL
     cmp  byte [rel input_key_origin], KO_HUMAN
     je   .human_confirm
-    ; Track D: only LAB1-provenance Y may confirm Restart in the lab build.
+    ; Peter 11/16: LAB1-provenance Y may confirm the three local power actions.
     ; LAB1 unwrap rejects another boot before KBINJ can enqueue a key. The
     ; boot-local key context retains its lab mask; never call it HUMAN.
-    ; Enter, pointer clicks and every other power action keep SEC R1.
-    cmp  dword [rel sp_kind], POWER_RESTART
-    jne  .taken
+    ; Enter and pointer clicks keep SEC R1. The action remains an existing
+    ; dialog kind; the original native owner/quiesce/return guards still act.
+    cmp  dword [rel sp_kind], POWER_WINDOWS
+    jb   .taken
+    cmp  dword [rel sp_kind], POWER_SHUTDOWN
+    ja   .taken
     cmp  eax, 'y'
     je   .lab_y
     cmp  eax, 'Y'
@@ -1063,11 +1075,15 @@ start_programs_key_filter:
     mov  rax, LAB_INJECT_MASK
     cmp  [rdx + KC_MASK], rax
     jne  .taken
+    call sp_po_capture                 ; passive admitted-byte copy, not authority
     jmp  .confirmed
 %endif
 .human_confirm:
     cmp  byte [rel input_key_origin], KO_HUMAN
     jne  .taken                         ; SEC R1: an injected Y / Enter is taken and ignored
+%ifdef PAOS_LAB_CHANNEL
+    mov qword [rel sp_po_pending+16],0
+%endif
 .confirmed: mov byte [rel sp_pending], SP_PEND_CONFIRM
 .taken:
     mov  eax, 1
@@ -1181,8 +1197,22 @@ start_programs_tick:
     jmp  .done
 .confirm:
     call sp_power_watch_begin           ; capture the original window and widget lifetime
+%ifdef PAOS_LAB_CHANNEL
+    lea rsp,[rsp-112]                   ; context lives only on this synchronous stack
+    push rdi
+    lea rdi,[rsp+8]
+    call sp_po_scope
+    pop rdi
+%endif
     mov  edi, [rel sp_kind]
     call power_execute_desktop          ; confirmed local OWNER opt-in; returns only when nothing happened: RAX = why
+%ifdef PAOS_LAB_CHANNEL
+    push rdi
+    lea rdi,[rsp+8]
+    call command_power_observe_end      ; preserves actual returned reason and all flags/registers
+    pop rdi
+    lea rsp,[rsp+112]
+%endif
     call power_failure_label            ; same actual reason, bounded public cause
     mov  rsi, rax
     sub rsp,16                         ; preserve the text and nested-call alignment
@@ -1378,6 +1408,136 @@ sp_f_shutdown:      db "Power-off failed; still on", 0
 sp_f_restart:       db "Restart failed; still running", 0
 sp_f_other:         db "Not done; still running", 0
 sp_ready_text:      db "[PAOS64] start.programs.ready (Summon rows terminal, settings, restart, shut_down, return_to_windows)", 13, 10, 0
+; Passive LAB receipt -> original window/gen/question birth -> invocation.
+; Observation data never admits input. An unknown receipt never stops the action.
+%ifdef PAOS_LAB_CHANNEL
+%macro SPO_ENTER 0
+    pushfq
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    cld
+%endmacro
+%macro SPO_LEAVE 0
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    popfq
+    ret
+%endmacro
+
+; Original verified RDX context and EDI confirmation widget (not window).
+sp_po_capture:
+    SPO_ENTER
+    mov qword [rel sp_po_pending+16],0
+    mov r12,[rel input_key_receipt]
+    test r12,r12
+    jz .out
+    mov r13,rdx
+    mov r14d,edi
+    call wgt_slot_ptr
+    mov ebx,[rax+WGI_WIN]
+    cmp ebx,WM_MAX
+    jae .out
+    lea rax,[rel wm_gen]
+    mov r15d,[rax+rbx*4]
+    test r15d,r15d
+    jz .out
+    cmp r15d,-1
+    je .out
+    mov edi,[rel sp_w_question]
+    call wgt_birth_lifetime
+    test rax,rax
+    jz .out
+    cmp rax,-1
+    je .out
+    mov [rel sp_po_pending+88],rax
+    mov eax,[rel sp_kind]
+    mov [rel sp_po_pending+24],rax
+    movzx eax,byte [rel input_key_origin]
+    mov [rel sp_po_pending+32],rax
+    mov rax,[r13+KC_PRINCIPAL]
+    mov [rel sp_po_pending+40],rax
+    mov rax,[r13+KC_SOURCE]
+    mov [rel sp_po_pending+48],rax
+    mov rax,[r13+KC_MASK]
+    mov [rel sp_po_pending+56],rax
+    mov [rel sp_po_pending+64],rbx
+    mov [rel sp_po_pending+72],r15
+    mov eax,[rel sp_w_question]
+    mov [rel sp_po_pending+80],rax
+    mov [rel sp_po_pending+96],r14
+    mov [rel sp_po_pending+16],r12
+.out:
+    SPO_LEAVE
+
+; Caller owns112 live stack bytes; watch_begin supplied actual lifetime.
+sp_po_scope:
+    SPO_ENTER
+    mov r12,rdi
+    lea rsi,[rel sp_po_pending]
+    mov ecx,14
+    rep movsq
+    mov qword [rel sp_po_pending+16],0
+    cmp qword [r12+16],0
+    je .unknown
+    mov eax,[rel sp_kind]
+    cmp [r12+24],rax
+    jne .unknown
+    mov eax,[rel sp_power_slot]
+    cmp eax,WM_MAX
+    jae .unknown
+    cmp [r12+64],rax
+    jne .unknown
+    mov eax,[rel sp_power_gen]
+    cmp [r12+72],rax
+    jne .unknown
+    mov eax,[rel sp_power_widget]
+    cmp [r12+80],rax
+    jne .unknown
+    mov rax,[rel sp_power_birth]
+    cmp [r12+88],rax
+    jne .unknown
+    jmp .begin
+.unknown:
+    lea rdi,[r12+16]
+    xor eax,eax
+    mov ecx,12
+    rep stosq
+.begin:
+    mov eax,[rel sp_kind]
+    mov [r12+24],rax
+    mov rdi,r12
+    call command_power_observe_begin
+    SPO_LEAVE
+%unmacro SPO_ENTER 0
+%unmacro SPO_LEAVE 0
+%endif
+
 sp_open_restart:    db "[PAOS64] start.power.dialog action=restart (asks first; Cancel has the keyboard)", 13, 10, 0
 sp_open_shutdown:   db "[PAOS64] start.power.dialog action=shut_down (asks first; Cancel has the keyboard)", 13, 10, 0
 sp_open_windows:    db "[PAOS64] start.power.dialog action=return_to_windows (asks first; Cancel has the keyboard)", 13, 10, 0
@@ -1385,6 +1545,10 @@ sp_cancel_text:     db "[PAOS64] start.power.cancel (nothing was done)", 13, 10,
 
 %include "core/abi/wdata.inc"
 %macro WDATA_gui_start_programs_0 0
+%ifdef PAOS_LAB_CHANNEL
+align 8, db 0
+sp_po_pending: times 14 dq 0
+%endif
 align 8, db 0
 sp_formload_fallback: dq 0
 sp_click_prev:      dq 0

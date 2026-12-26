@@ -42,3 +42,12 @@ widget type=button id=result_7 x=200 y=304 w=432 h=28 text=_ role=button
 widget type=button id=search_prev x=200 y=356 w=104 h=28 text=Previous role=button
 widget type=button id=search_next x=528 y=356 w=104 h=28 text=Next role=button
 widget type=label id=search_label x=8 y=408 w=56 h=24 text=Search role=label
+widget type=button id=access_contrast x=200 y=40 w=320 h=32 text=High_contrast:_Off role=button
+widget type=button id=access_larger x=200 y=80 w=320 h=32 text=Caption_text:_Default role=button
+widget type=button id=wallpaper x=200 y=40 w=320 h=32 text=Wallpaper role=button
+widget type=label id=t_src x=200 y=80 w=432 h=24 text=Timezone_source:_manual_only role=label
+widget type=label id=t_priv x=200 y=112 w=432 h=24 text=Timezone_privacy:_no_auto_data role=label
+widget type=label id=t_off x=200 y=144 w=432 h=24 text=Offline_fallback:_keep_zone role=label
+widget type=label id=t_unk x=200 y=176 w=432 h=24 text=Unknown_fallback:_keep_zone role=label
+widget type=label id=t_fresh x=200 y=208 w=432 h=24 text=Timezone_freshness:_no_expiry role=label
+widget type=button id=access_keyboard x=200 y=120 w=320 h=32 text=Lock_and_open_keyboard role=button

@@ -383,7 +383,7 @@ def main():
         if ns.operation=='share-analyze':
             from paos_package_analysis import analyze, public_report
             registry=json.loads(read_regular(ns.registry,65536))
-            require(type(registry) is list and len(registry)<=426,'registry array')
+            require(type(registry) is list and len(registry)<=469,'registry array')
             require(all(type(row) is list and len(row)==5 and type(row[0]) is str and
                         all(type(n) is int and 0<=n<2**64 for n in row[1:]) for row in registry),'registry row')
             print(json.dumps(public_report(analyze(read_regular(ns.input,MAX_BUNDLE),registry)),sort_keys=True))

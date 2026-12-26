@@ -7,7 +7,7 @@
 ; Revision-1 disclosure, not authorization. No dispatch, shell, DNS, file IO,
 ; AI, install or grants. Native-only, BSP/non-yielding; all views revalidate
 ; the exact private candidate, OWNER/session/trust and actual verb registry.
-AA_HEAP equ 139264
+AA_HEAP equ 143360
 AA_FACTS equ 65536
 AA_REG equ 98304
 AA_FACT equ 256

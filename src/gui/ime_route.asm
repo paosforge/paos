@@ -62,8 +62,36 @@ ime_route_init:
     mov  [rel input_ime_ops + INPUT_IME_TOGGLE], rax
     lea  rax, [rel imr_reset]
     mov  [rel input_ime_ops + INPUT_IME_RESET], rax
+    lea  rax, [rel imr_read_state]
+    mov  [rel input_ime_ops + INPUT_IME_READ], rax
     call imr_session_seen
     add  rsp, 8
+    ret
+
+; imr_read_state() -> EAX bounded, nonsecret public metadata (INPUT_IME_READ).
+; No pre-edit, candidates, selected text, commit bytes or target identity leave this seam.
+; A locked or changed session reads unavailable without cancelling or altering the IME.
+; Human-only method selection and every input-origin check remain on their existing paths.
+imr_read_state:
+    xor  eax, eax
+    cmp  byte [rel session_locked], SESSION_UNLOCKED
+    jne  .out
+    cmp  byte [rel imr_locked], SESSION_UNLOCKED
+    jne  .out
+    mov  rdx, [rel session_authority_epoch]
+    cmp  rdx, [rel imr_epoch]
+    jne  .out
+    sub  rsp, 8
+    call ime_conv_info
+    add  rsp, 8
+    mov  eax, ecx                      ; discard the conversion's pre-edit length
+    and  eax, 0x00ffffff
+    cmp  byte [rel ime_dict_bound], 0
+    je   .available
+    or   eax, 0x01000000
+.available:
+    or   eax, 0x80000000
+.out:
     ret
 
 ; imr_session_seen(): note the session state the method was chosen under. Clobbers RAX.

@@ -86,6 +86,11 @@ printf 'PAOS_DDOM_READY v=1 start=%s nonce=%s bdf=%s physical_bdf=%s physical_in
 printf 'PAOS_ND_READY %s %s\n' "$NONCE" "$START" > /dev/hvc0
 # Private Shut down listener (paos.power port): background, stdio /dev/null, never hvc0.
 /bin/busybox sh /sbin/paos-driver-power "$START" "$NONCE" < /dev/null > /dev/null 2>&1 &
+# Two-stage root: CLIs and non-network firmware only after readiness.
+# Background, stdio /dev/null, never hvc0; result in /run/paos-stage2.
+if [ -f /etc/paos/stage2.sha256 ]; then
+    /bin/busybox sh /sbin/paos-driver-stage2 < /dev/null > /dev/null 2>&1 &
+fi
 # The public Terminal uses this exact hvc0 session. No serial/login listener.
 export HOME=/root TERM=vt100 PS1='paos-linux# '
 exec /bin/busybox setsid /bin/busybox cttyhack /bin/busybox sh -i < /dev/hvc0 > /dev/hvc0 2>&1

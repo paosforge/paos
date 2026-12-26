@@ -56,6 +56,21 @@ if [ "$(/bin/busybox wc -c </run/paos-rescue.request)" -ne 512 ]; then
 fi
 session_progress session-request-received
 
+# A fixed unsigned query reads the live OP8 preimages only. No PCAR consume,
+# remount, journal write, signer or reboot. Legacy signed requests skip it.
+if [ "$(dd if=/run/paos-rescue.request bs=1 count=28 2>/dev/null)" = 'PAOS_RETIRE_CONTEXT_QUERY_V1' ]; then
+    dd bs=1 count=1 of=/run/paos-rescue.extra 2>/run/paos-rescue.extra.log || exit 2
+    [ ! -s /run/paos-rescue.extra ] || exit 2
+    if /sbin/paos-rescue-controller --retire-context /mnt/esp \
+        /sys/firmware/efi/efivars /sys/class/block \
+        >/run/paos-rescue.retire-context.log 2>&1; then
+        cat /run/paos-rescue.retire-context
+        exit 0
+    fi
+    printf 'PAOS_RESCUE_UPDATE_REFUSED inspect-local-log\n'
+    exit 2
+fi
+
 update_operation=--apply-update
 if /sbin/paos-rescue-controller --verify-update-request /mnt/esp \
     /sys/firmware/efi/efivars /sys/class/block \
@@ -118,6 +133,22 @@ if [ -n "$update_operation" ]; then
     exit 2
 fi
 
+# OP8 releases only the exact obsolete digest in both journals. No pair upload.
+if /sbin/paos-rescue-controller --verify-retire-request /mnt/esp \
+    /sys/firmware/efi/efivars /sys/class/block \
+    >/run/paos-rescue.retire-check.log 2>&1; then
+    dd bs=1 count=1 of=/run/paos-rescue.extra 2>/run/paos-rescue.extra.log || exit 2
+    [ ! -s /run/paos-rescue.extra ] || exit 2
+    if /sbin/paos-rescue-controller --retire-quarantine /mnt/esp \
+        /sys/firmware/efi/efivars /sys/class/block \
+        >/run/paos-rescue.retire.log 2>&1; then
+        cat /run/paos-rescue.retire.log
+        exit 0
+    fi
+    printf 'PAOS_RESCUE_UPDATE_REFUSED inspect-local-log\n'
+    exit 2
+fi
+
 # RCQ-28-b1-suspect-clear: the owner's signed 'hardware fixed' clear (PRQ1 op 4). The
 # controller refuses unless the journal is B1-suspect, appends the ledger, then writes.
 if /sbin/paos-rescue-controller --verify-clear-request /mnt/esp \
@@ -132,7 +163,10 @@ if /sbin/paos-rescue-controller --verify-clear-request /mnt/esp \
         /sys/firmware/efi/efivars /sys/class/block \
         >/run/paos-rescue.clear.log 2>&1; then
         cat /run/paos-rescue.clear.log
-        cat /run/paos-rescue.clear.log >/dev/console 2>/dev/null || true
+        # Keep a blocked console open/write from holding the completed reply's
+        # accepted TCP socket. The diagnostic mirror grants no effect authority.
+        timeout 2 /bin/busybox sh -c \
+            'exec cat /run/paos-rescue.clear.log >/dev/console 2>/dev/null' || true
         exit 0
     fi
     printf 'PAOS_RESCUE_CLEAR_REFUSED inspect-local-log\n'

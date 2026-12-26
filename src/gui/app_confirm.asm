@@ -1,7 +1,7 @@
 ;; MODULE gui/app_confirm
 ;; LAYER 6
 ;; PURPOSE Native keyboard-human one-invocation approval surface; no executor.
-;; EXPORTS app_confirm_init, app_confirm_tick
+;; EXPORTS app_confirm_init, app_confirm_tick, app_confirm_line
 ;; IMPORTS gui/calendar, sec/app_grants, sec/session, sec/principal, svc/command, gui/widget, gui/window_mgmt, gui/window, gui/wm_pointer, gui/start_programs, dev/input/ps2, boot/gop
 ;; OWNER saga:app_grants
 ; Existing native window/widgets only; no drawing primitives, guest text, pointer
@@ -340,6 +340,36 @@ app_confirm_tick:
 .cancel:
     call app_grants_cancel
     jmp ac_close
+
+; Read only the currently displayed frozen proposal, one bounded native line.
+; EDI=0..AC_LABELS-1 -> RAX=NUL text or0. The command caller separately checks
+; unlocked request ownership. No authority token, input arming, approval or
+; continuation is exposed. Same identity, visibility and cover checks as paint.
+; Pending validation may retire an expired/stale request, just as the idle tick.
+app_confirm_line:
+    push rbx
+    mov ebx,edi
+    cmp edi,AC_LABELS
+    jae .none
+    cmp byte [rel ac_live],1
+    jne .none
+    call app_grants_pending
+    test rax,rax
+    jz .none
+    cmp rax,[rel ac_id]
+    jne .none
+    call ac_ok
+    test eax,eax
+    jnz .none
+    mov edi,ebx
+    call ac_format
+    lea rax,[rel ac_line]
+    pop rbx
+    ret
+.none:
+    xor eax,eax
+    pop rbx
+    ret
 
 ; Build all labels while painting is suspended; first frame is fully labelled.
 ; RAX=id,RDX=frozen snapshot. Copy to private native display data before APIs.

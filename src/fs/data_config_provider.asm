@@ -20,6 +20,8 @@ FD_DATA_TERMINAL_CLASS equ 4193         ; independent provider-policy purpose
 FD_DATA_TERMINAL_MAX equ 4192           ; exact record size on writes
 FD_DATA_SESSION_CLASS equ 345             ; fixed 344-byte session record only
 FD_DATA_SESSION_MAX equ 344
+FD_DATA_NODE_CLASS equ 289                ; fixed boot-only identity purpose
+FD_DATA_NODE_MAX equ 288
 FD_DATA_DOC_MAX equ 4224                 ; native public-documents aggregate only
 
 ; RDI=registered exact read-only selected mount handle, RSI=descriptor[56],
@@ -302,6 +304,12 @@ data_config_current:
 fd_data_policy:
     push rbx
     mov rbx, rdi
+    lea rsi,[rel fd_data_node]
+    mov edx,11
+    call memcmp
+    test rax,rax
+    jz .node
+    mov rdi,rbx
     lea rsi,[rel fd_data_session]
     mov edx,11
     call memcmp
@@ -369,6 +377,9 @@ fd_data_policy:
     jnz .bad
     mov eax, FD_DATA_DOC_MAX
     jmp .out
+.node:
+    mov eax,FD_DATA_NODE_CLASS
+    jmp .out
 .session:
     mov eax, FD_DATA_SESSION_CLASS
     jmp .out
@@ -398,6 +409,11 @@ fd_data_policy:
 
 ; EAX=purpose class -> EAX actual byte maximum. Not an admission checker.
 fd_data_size_limit:
+    cmp eax,FD_DATA_NODE_CLASS
+    jne .not_node
+    mov eax,FD_DATA_NODE_MAX
+    ret
+.not_node:
     cmp eax,FD_DATA_SESSION_CLASS
     jne .not_session
     mov eax,FD_DATA_SESSION_MAX
@@ -435,6 +451,14 @@ fd_data_name_gate:
     call fd_data_policy
     test eax, eax
     jz .no
+    cmp dword [rel fd_data_mode],9
+    jne .not_node
+    cmp eax,FD_DATA_NODE_CLASS
+    jne .no
+    jmp .allowed
+.not_node:
+    cmp eax,FD_DATA_NODE_CLASS
+    je .no
     cmp dword [rel fd_data_mode],8
     jne .not_session
     cmp eax,FD_DATA_SESSION_CLASS
@@ -633,7 +657,7 @@ data_config_write:                     ; ordinary request authority only
     jmp fd_data_write_common
 
 ; R10D mode: 0 request, 1 learned, 2 local CFG, 3 app, 4 docs, 5 Updates,
-; 6 daily, 7 Terminal provider policy, 8 fixed session record (private checker).
+; 6 daily, 7 Terminal, 8 session, 9 fixed boot identity CREATE ONLY.
 fd_data_write_common:
     push rbx
     push rbp
@@ -668,6 +692,11 @@ fd_data_write_common:
     call fd_data_policy
     test eax, eax
     jz .refuse
+    cmp eax,FD_DATA_NODE_CLASS
+    jne .not_node_size
+    cmp r15,FD_DATA_NODE_MAX
+    jne .refuse
+.not_node_size:
     cmp eax,FD_DATA_SESSION_CLASS
     jne .not_session_size
     cmp r15,FD_DATA_SESSION_MAX
@@ -704,6 +733,9 @@ fd_data_write_common:
     mov qword [rel fd_data_owned_op], 0
     mov qword [rel fd_data_effects], 0
     mov byte [rel fd_data_io_failed], 0
+    mov byte [rel fd_data_node_invalid],0
+    mov rax,[rel nis_data_namespace]
+    mov [rel fd_data_node_namespace],rax
     mov rax, [rel blk_flush_failures]
     mov [rel fd_data_flush_before], rax
     cmp dword [rel fd_data_mode], 0
@@ -806,6 +838,8 @@ fd_data_write_common:
     test rax, rax
     js .failed_locked
     jz .arm
+    cmp dword [rel fd_data_mode],9
+    je .failed_locked                   ; ANY existing entry, never overwrite
     mov rdi, rbx
     call fd_cp_older                     ; FORCE still validates old regular file/chain
     cmp eax, 1
@@ -1308,6 +1342,7 @@ fd_data_learn0: db 'DDLEARN0BIN'
 fd_data_learn1: db 'DDLEARN1BIN'
 fd_data_apps: db 'PAOSAPPSBIN'
 fd_data_terminal: db 'TERMNET CFG'
+fd_data_node: db 'NODEID  CFG'
 fd_data_session: db 'SESSION BIN'
 fd_data_session_tmp: db 'SESSTMP BIN'
 fd_data_docs: db 'PAOSDOCSBIN'
@@ -1321,6 +1356,9 @@ fd_data_devops: resq 1
 fd_data_generation: resq 1
 fd_data_max: resq 1
 fd_data_serial: resq 1
+fd_data_node_namespace: resq 1
+fd_data_node_invalid: resb 1
+alignb 8
 fd_data_effects: resq 1
 fd_data_flush_before: resq 1
 fd_data_buffer: resq 1

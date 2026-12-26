@@ -120,6 +120,12 @@ hv_svm_exit_record_at:
     jz   .npf_qual
     mov  eax, 4                           ; instruction fetch
 .npf_qual:
+    ; Keep present/protection distinct from an absent page for shared MMIO.
+    ; VMX bits3..5 mean a present leaf; existing R/W/X bits stay unchanged.
+    test r8b, 1
+    jz   .npf_absent
+    or   eax, 8
+.npf_absent:
     mov  [r13 + SVM_REC_QUAL], rax
     mov  rax, [rdx + VMCB_EXITINFO2]
     mov  [r13 + SVM_REC_GPA], rax
@@ -220,6 +226,8 @@ hv_svm_guest_read_at:
     ja   .zero
     cmp  edi, VMXF_IDT_VEC_INFO
     je   .vec_info
+    cmp  edi, VMXF_G_CS_AR
+    je   .cs_ar
     push rcx
     lea  rcx, [rel svm_read_map]
 .scan:
@@ -279,6 +287,20 @@ hv_svm_guest_read_at:
 ; A field with no SVM form is dropped and counted (hv_vmwrite_fails), which
 ; stops the guest at the shared .within_budget check.
 
+; VMCB attributes pack AVL/L/D/G at bits8..11; VMX uses bits12..15.
+.cs_ar:
+    movzx eax, word [r11 + VMCB_CS + 2]
+    mov  r11d, eax
+    and  eax, 0xFF
+    and  r11d, 0xF00
+    shl  r11d, 4
+    or   eax, r11d
+    test al, 0x80
+    jnz  .cs_ar_done
+    or   eax, 1 << 16
+.cs_ar_done:
+    ret
+
 hv_svm_guest_write_at:
     test r11, r11
     jz   .refused
@@ -329,6 +351,8 @@ svm_read_map:
     dw VMXF_G_RIP,          VMCB_RIP
     dw VMXF_G_RSP,          VMCB_RSP
     dw VMXF_G_RFLAGS,       VMCB_RFLAGS
+    dw VMXF_G_CR0,          VMCB_CR0
+    dw VMXF_G_EFER,         VMCB_EFER
     dw VMXF_G_CR3,          VMCB_CR3
     dw VMXF_G_CR4,          VMCB_CR4
     dw VMXF_GUEST_CS_SEL,   VMCB_CS | SVM_RD_W

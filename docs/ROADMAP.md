@@ -2,13 +2,13 @@
 
 This is the plan, not a promise. Things move between versions as we learn. There are no dates: a version ships when it passes its applicable checks. Open checks that apply to the whole fleet now cover eight reference machines; machine-specific checks retain their stated applicability.
 
-"Done" below records tagged results on one build across the former six-machine fleet, with explicit exceptions and emulator-equivalent checks stated below. Those completed tags keep their original definitions. They do not certify every completed item on the current engineering build or on all eight current reference machines. Everything else is planned or in progress.
+"Done" below records tagged results, each on one build: 18 across the former six-machine fleet, with explicit exceptions and emulator-equivalent checks stated below, and one across all eight current reference machines. Completed tags keep their original definitions. The earlier 18 do not certify the current engineering build or the two added machines. Everything else is planned or in progress.
 
-**December 20, 2026 update:** the scope remains 48 required items and no newer row tag has been added since November 28. Snapshot 13 keeps snapshot 12's source and 18 tagged closure results. The current release fleet now has eight machines. Existing tags retain their original six-machine scope; the two additions gain no completed checks from this change. Testing on the current engineering build continues; this refresh makes no new completion or release claim.
+**December 23, 2026 update:** authenticated remote control (incoming SSH) has tagged results on all eight current machines on one engineering build, the first required item to do so. Snapshot 14 moves the source to that build (version 0.0.329) and records 19 of 47 required items with tagged results. The scope is 47 required items, a corrected count; earlier snapshots said 48. The 18 earlier tags keep their original six-machine scope. This makes no release claim.
 
 ## 0.1 Preview: a solid base you can try
 
-**Done** (18 of 48 required items with tagged results when this snapshot was made), on the six machines covered by those tags:
+**Done** (19 of 47 required items with tagged results when this snapshot was made). On the six machines covered by the earlier tags:
 - One PaOS image that starts on all six reference machines
 - The core Secure Boot chain: tampered boot files are refused (the full try-and-install journey isn't checked yet)
 - Recovery from a bad start
@@ -25,12 +25,15 @@ This is the plan, not a promise. Things move between versions as we learn. There
 - TCP retry, timeout, cancellation and cleanup: six checks on all six machines (36 results)
 - Multicore scheduling for scaling, responsiveness, fairness and idle: eleven checks on all six machines (66 results). Inference scaling remains optional 0.1 stretch work, outside these closure checks
 
+On all eight current machines, on one engineering build:
+- Authenticated remote control over incoming SSH: nine checks (72 results) for the existing command set, the included SSH server, who may connect, what they may target and do, replay refusal, and remote access that works whether or not the console is locked and never unlocks the desktop. The authenticated UDP check covers a lab-only interface that the public image leaves out; the release build is checked again before release
+
 **In progress for 0.1:**
 - Headless boot and operation, with no display attached (new requirement; still open)
 - Try from USB, approve the PaOS key, install to free space or a second disk
 - Owner password, lock screen and sign-in
 - Desktop, windows, Start menu and taskbar; Settings; Terminal; Explorer; wallpaper; clock
-- Network Monitor, SSH in (off until you add a key) and SSH out
+- Network Monitor, SSH out, and SSH in staying off until you add your own key
 - Reading Windows and Linux drives; writing to PaOS's own partition and USB sticks
 - Linux in a virtual machine, with Claude Code and Codex in the Terminal
 - Network chips without a native driver, through the Linux guest

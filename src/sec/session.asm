@@ -1,7 +1,7 @@
 ;; MODULE sec/session
 ;; LAYER 5
 ;; PURPOSE Sole owner of the login-bound session gate and workspace policy.
-;; EXPORTS session_shell_prepare_local_request, session_shell_try_request_admit, session_shell_try_launch_arm, session_shell_try_launch_disarm, session_shell_init, session_shell_register_workspace_ops, session_shell_register_local_wipe, session_shell_register_account_wipe, session_shell_register_adopt_wipe, session_shell_register_format_wipe, session_shell_local_wipe, session_shell_register_terminal_retire, session_shell_terminal_retire, session_shell_offer_bind, session_shell_unlock, session_shell_lock, session_shell_require_unlocked, session_shell_observer_reset, session_shell_request_principal, session_shell_local_authority, session_shell_authority_validate, session_shell_arm_explicit_unlock, session_shell_audit_unlock, session_idle_tick, session_injected_input, session_out_buf, session_out_ready
+;; EXPORTS session_shell_restore_keep_pid, session_shell_prepare_local_request, session_shell_try_request_admit, session_shell_try_launch_arm, session_shell_try_launch_disarm, session_shell_init, session_shell_register_workspace_ops, session_shell_register_local_wipe, session_shell_register_account_wipe, session_shell_register_adopt_wipe, session_shell_register_format_wipe, session_shell_local_wipe, session_shell_register_terminal_retire, session_shell_terminal_retire, session_shell_offer_bind, session_shell_unlock, session_shell_lock, session_shell_require_unlocked, session_shell_observer_reset, session_shell_request_principal, session_shell_local_authority, session_shell_authority_validate, session_shell_arm_explicit_unlock, session_shell_audit_unlock, session_idle_tick, session_injected_input, session_out_buf, session_out_ready
 ;; IMPORTS boot/boot_v2_handoff, core/time, core/lib/fmt, core/lib/str, sec/principal, sec/idle_prefs, svc/command, svc/command_auth, svc/command_audit, boot/serial, dev/input/ps2, svc/history, sec/wifi_profile, sec/wifi_store, core/smp, fs/fs_format
 ;; OWNER saga:session_shell
 ; ============================================================================
@@ -138,6 +138,7 @@ session_shell_offer_bind:
     ret
 .bad:
     call session_shell_clear_pending
+    mov  qword [rel session_lock_live_pid], 0 ; T5-8: a refused bind forfeits the live keep
     mov  eax, -1
     ret
 
@@ -149,13 +150,41 @@ session_shell_clear_pending:
 
 ; Consume the one-shot bind and restore the desktop. An already-unlocked
 ; session is idempotent; a locked session without a fresh bind refuses.
+; T5-8 (ASUS CUT474 0d79b2c7): the workspace document holds at most 5 windows,
+; so reconstituting it over the live desktop closed every later window at the
+; first idle lock. When the principal now bound is the one whose live desktop
+; the lock covered, the restore keeps that principal's live windows. Any
+; other unlock (first after boot, another principal, Try, after a refused
+; bind or a doubted checkpoint) keeps the unchanged clearing restore.
+; T5-8 (HP/Dell/Beelink CUT474 12-19): only a real locked->unlocked transition
+; restores. A sign-in on an already-unlocked desktop (the owner's periodic
+; AUTHLOGIN) is idempotent: the core still clears the pending bind and grant
+; exactly as before, and no restore runs, so no live window is closed.
 session_shell_unlock:
+    cmp  byte [rel session_locked], SESSION_UNLOCKED
+    je   session_shell_unlock_core      ; .already: EAX=0, nothing restored
     call session_shell_unlock_core
     test eax, eax
     jnz  .out
+    mov  rax, [rel session_lock_live_pid]
+    mov  qword [rel session_lock_live_pid], 0
+    test rax, rax
+    jz   .keep
+    cmp  rax, [rel session_bound_pid]
+    je   .keep
+    xor  eax, eax
+.keep:
+    mov  [rel session_restore_keep_pid], rax
     call session_shell_restore_workspace
+    mov  qword [rel session_restore_keep_pid], 0
     xor  eax, eax
 .out:
+    ret
+
+; RAX = the principal whose live windows the running unlock restore keeps,
+; 0 = none (gui/session_restore asks; nothing else reads it).
+session_shell_restore_keep_pid:
+    mov  rax, [rel session_restore_keep_pid]
     ret
 
 session_shell_unlock_core:
@@ -220,6 +249,7 @@ session_shell_unlock_core:
     ret
 .bad:
     call session_shell_clear_pending
+    mov  qword [rel session_lock_live_pid], 0 ; T5-8: a refused unlock forfeits the live keep
     mov  byte [rel session_unlock_grant], SESSION_GRANT_NONE
     mov  byte [rel session_unlock_local_proof], 0
     mov  eax, -1
@@ -457,6 +487,9 @@ session_shell_lock:
     call wifi_store_wipe
     cmp  byte [rel session_locked], SESSION_LOCKED
     je   session_shell_lock_core
+    ; T5-8: name the principal whose live desktop this lock covers.
+    mov  rax, [rel session_bound_pid]
+    mov  [rel session_lock_live_pid], rax
     call session_shell_workspace_commit
     call session_shell_lock_core
     ret
@@ -914,6 +947,8 @@ session_shell_workspace_commit:
     ret
 
 session_shell_discard_checkpoint:
+    mov  qword [rel session_lock_live_pid], 0 ; T5-8: doubt forfeits the live keep,
+    mov  qword [rel session_restore_keep_pid], 0 ; also inside a running unlock restore
     mov  rax, [rel session_workspace_discard_op]
     test rax, rax
     jz   .done
@@ -1794,6 +1829,8 @@ session_genuine_local_unlocks: dq 0
 session_genuine_local_epoch:   dq 0
 session_genuine_local_us:      dq 0
 session_workspace_pid:         dq 0
+session_lock_live_pid:         dq 0   ; T5-8: principal whose live desktop the last lock covered
+session_restore_keep_pid:      dq 0   ; T5-8: set only for the duration of one unlock restore
 session_reply_nonce:           dq 0
 session_out_cur:               dq 0
 session_account_wipe_op:       dq 0

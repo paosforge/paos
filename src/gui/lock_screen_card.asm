@@ -2,7 +2,7 @@
 ;; LAYER 6
 ;; PURPOSE Responsive stock-kit sign-in card; presentation never authenticates.
 ;; EXPORTS lock_card_layout, lock_card_state, lock_card_click, lock_card_help_key, lock_card_clock_tick
-;; IMPORTS gui/compose_job, gui/compose_idle, gui/lock_screen, gui/lock_identity, gui/widget, gui/window, gui/window_mgmt, boot/gop, sec/principal
+;; IMPORTS gui/lock_keyboard, gui/compose_job, gui/compose_idle, gui/lock_screen, gui/lock_identity, gui/widget, gui/window, gui/window_mgmt, boot/gop, sec/principal
 ;; OWNER saga:login_surfaces
 
 ; Node 4 retains the internal authentication identifier for the unchanged
@@ -54,7 +54,7 @@ lock_card_layout:
     mov  [rax + WGI_H], ecx
     add  r14, 16
     inc  r15d
-    cmp  r15d, LOCK_FORM_WIDGETS
+    cmp  r15d, 14
     jb   .next
     ; The action is still node 7: unchanged activation/name/authority. Pair
     ; it with the masked field so a standalone field refresh restores it.
@@ -121,6 +121,8 @@ lock_card_layout:
     add  edi, 4
     call wgt_slot_ptr
     mov  dword [rax + WGI_FLAGS], 0
+    call lock_osk_layout
+    call lock_peek_layout
     pop  r15
     pop  r14
     pop  r13
@@ -131,7 +133,13 @@ lock_card_layout:
 ; Called at a real relock epoch, alongside the existing native setup label.
 ; Does not manufacture a verification code state or a new authentication API.
 lock_card_state:
+    mov byte [rel lock_osk_open], 0
+    mov byte [rel lock_osk_shift], 0
     mov  byte [rel lock_card_help], 0
+    mov edi, [rel lock_widget_first]
+    add edi, 10
+    call wgt_slot_ptr
+    mov dword [rax + WGI_FLAGS], 1
     mov  edi, [rel lock_widget_first]
     add  edi, 2
     lea  rsi, [rel str_lock_owner_display]

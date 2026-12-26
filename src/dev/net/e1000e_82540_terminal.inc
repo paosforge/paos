@@ -128,6 +128,8 @@
 
     or dword [rbx+16],1
     mov dword [rbx+12],2
+    cmp byte [rel e1000e_gone],0
+    jne .refused_unlocked             ; retain uncertain DMA custody after withdrawal
     ; Irreversible custody survives a later caller with IF set.
     cmp dword [rel e1000e_82540_terminal_latched],0
     jne .replay

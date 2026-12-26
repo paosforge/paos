@@ -514,6 +514,9 @@ command_power_return_commit:
     add rbp,rax
 %endmacro
 command_power_return_trace:
+%ifdef PAOS_LAB_CHANNEL
+    call po_trace                 ; passive raw observations, no plan authority
+%endif
     pushfq
     push rax
     push rcx
@@ -762,6 +765,9 @@ pr_o_blocker: db ' blocker=',0
 ; ESI=logical slot. No input here grants execution authority. Preserve every
 ; register/flag and render ONE bounded (<850 byte) line in a private 1KiB buffer.
 command_power_return_ahci:
+%ifdef PAOS_LAB_CHANNEL
+    call po_ahci                 ; passive raw observations, no plan authority
+%endif
     pushfq
     push rax
     push rcx
@@ -933,6 +939,9 @@ pr_a_poison_after: db ' poison_after=',0
 ; invented Flush success. Preserves every register/flag and existing guards;
 ; fixed 2KiB private buffer, no MMIO or new launch/return authority.
 command_power_return_nvme:
+%ifdef PAOS_LAB_CHANNEL
+    call po_nvme                 ; passive raw observations, no plan authority
+%endif
     pushfq
     push rax
     push rcx
@@ -1205,6 +1214,9 @@ pr_n_poison_after: db ' poison_after=',0
 ; Passive export only, same original guards before record access. All GPRs and
 ; flags preserved. Fixed 2KiB private buffer; no live device reads or decisions.
 command_power_return_nvme_lifetime:
+%ifdef PAOS_LAB_CHANNEL
+    call po_lifetime
+%endif
     pushfq
     push rax
     push rcx
@@ -1323,6 +1335,9 @@ pr_l_nonzero: db ' nonzero=',0
 ; RDI separate original 64B Flush completion snapshot, ESI saved terminal.
 ; Same original guards, identity and timing; no live CQ/MMIO/global inference.
 command_power_return_nvme_completion:
+%ifdef PAOS_LAB_CHANNEL
+    call po_completion
+%endif
     pushfq
     push rax
     push rcx
@@ -1631,6 +1646,9 @@ pr_nic_reserved1: db ' reserved1=',0
 ; Family16: original82540 terminal160B/schema1,40dwords; unknown bus completion retained.
 ; Maximum64 zeroextended dwords plus identity/timing fit the private2048B line.
 command_power_return_native_nic:
+%ifdef PAOS_LAB_CHANNEL
+    call po_native                 ; passive raw observations, no plan authority
+%endif
     pushfq
     push rax
     push rcx
@@ -1831,6 +1849,9 @@ pr_native_slash: db '/',0
 ; after both calls. Passive original committed local Linux2 scope only;
 ; preserve all registers/flags and existing lifecycle/consent authority.
 command_power_return_work:
+%ifdef PAOS_LAB_CHANNEL
+    call po_work                 ; passive raw observations, no plan authority
+%endif
     pushfq
     push rax
     push rcx

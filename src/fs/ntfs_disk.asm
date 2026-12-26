@@ -1,7 +1,7 @@
 ;; MODULE fs/ntfs_disk
 ;; LAYER 4
-;; EXPORTS ntfs_disk_select_removable_gpt_ro, ntfs_disk_select_removable_mbr_ro, ntfs_disk_refusal_stage, ntfs_disk_selection_state, ntfs_disk_select_exact, ntfs_disk_register, ntfs_disk_handle, ntfs_disk_write_state, nt_path_refusal, ntfs_disk_source_device, ntfs_disk_source_bind, ntfs_disk_source_token, ntfs_disk_source_current, ntfs_disk_source_stat, ntfs_disk_source_read, ntfs_disk_source_dir, ntfs_disk_source_next, ntfs_disk_source_node, ntfs_disk_source_tree_forget, ntfs_disk_source_mtime, ntfs_disk_format_ops
-;; IMPORTS fs/fs_identify, fs/ext4_disk, fs/blockdev, fs/storage_access, fs/vfs, core/lib/crc32, core/lib/mem, core/unicode_edit, boot/serial
+;; EXPORTS ntfs_disk_extent_windows, ntfs_disk_select_removable_gpt_ro, ntfs_disk_select_removable_mbr_ro, ntfs_disk_refusal_stage, ntfs_disk_selection_state, ntfs_disk_select_exact, ntfs_disk_register, ntfs_disk_handle, ntfs_disk_write_state, nt_path_refusal, ntfs_disk_source_device, ntfs_disk_source_extent, ntfs_disk_source_bind, ntfs_disk_source_token, ntfs_disk_source_current, ntfs_disk_source_stat, ntfs_disk_source_read, ntfs_disk_source_dir, ntfs_disk_source_next, ntfs_disk_source_node, ntfs_disk_source_tree_forget, ntfs_disk_source_mtime, ntfs_disk_format_ops, ntfs_disk_volume_fact, ntfs_disk_extent_paos, nt_wref
+;; IMPORTS fs/fs_identify, fs/ext4_disk, fs/blockdev, fs/storage_access, fs/vfs, core/lib/crc32, core/lib/mem, core/unicode_edit, core/time, boot/serial
 ;; CAPS CAP_BLOCK_READ, CAP_BLOCK_WRITE
 ;; OWNER saga:desktop_bringup
 ; ============================================================================
@@ -48,6 +48,20 @@
 ;   postimages are checked through flush/readback. Uncertainty disarms; this
 ;   is bounded metadata support, without journal/crash atomicity or allocation.
 ;   Creating/deleting files = explicit follow-on (full metadata write).
+;
+; OWNERSHIP (NTFS write gate, rc-root 2026-12-17): a Windows volume is never
+;   written. Every mount (boot register, FSNTFS rebind, removable read-only)
+;   first clears nt_volume_paos, then records two read-only facts:
+;     LABEL   $Volume (record 3) $VOLUME_NAME (0x60): exactly one resident,
+;             unnamed, unflagged value of exactly 16 bytes, UTF-16LE "PAOS-LAB"
+;             (case-sensitive). Only the runner's host staging sets it.
+;     WINDOWS root entry "WINDOWS" and, inside it, "SYSTEM32", each matched
+;             through the volume's own $UpCase (record 10); an incomplete walk
+;             or an unreadable $UpCase is UNKNOWN, never "absent".
+;   nt_volume_paos = LABEL ok and WINDOWS absent, bound to this mount's media
+;   generation. Arming requires it; nt_save_authority and the nt_write sink
+;   require it again. Reads never depend on it. Typed refusals come from
+;   ntfs_disk_volume_fact (volume_windows / volume_not_paos / volume_board_pinned).
 ; ============================================================================
 
 ; A public 0.1 build reads NTFS only (Peter decision 10 (LEDGER 85949, 87106)): no save authority, and the sole
@@ -73,6 +87,8 @@ NT_PATH_NONE    equ 0
 NT_PATH_LONG    equ 1
 NT_PATH_NAME    equ 2
 NT_PATH_MISSING equ 3
+NT_PATH_FULL    equ 5                      ; parent index root has no room for the entry (4 is NT_PATH_TIME on main)
+NT_CREATE_EPOCH_S equ 946684800            ; 2000-01-01T00:00:00Z: create stamp when neither SNTP nor RTC time exists
 NT_MUT_PATH_MAX  equ 200                       ; mutation bytes excluding NUL; ASCII components <=63
 NT_READ_PATH_CAP equ 1024                      ; read scratch INCLUDING its internal trailing NUL
                                                ; explicit span excludes NUL: 0..1023 bytes
@@ -80,6 +96,7 @@ NT_READ_PATH_CAP equ 1024                      ; read scratch INCLUDING its inte
 NT_A_STDINFO     equ 0x10
 NT_A_ATTRLIST    equ 0x20
 NT_A_FILENAME    equ 0x30
+NT_A_VOLNAME     equ 0x60
 NT_A_VOLINFO     equ 0x70
 NT_A_DATA        equ 0x80
 NT_A_INDEXROOT   equ 0x90
@@ -89,10 +106,19 @@ NT_A_BITMAP      equ 0xB0
 NT_REC_MFT       equ 0
 NT_REC_VOLUME    equ 3
 NT_REC_ROOT      equ 5
+NT_REC_UPCASE    equ 10
+NT_UPCASE_BYTES  equ 131072                    ; 65536 UTF-16 units
 
 NT_VISIT_LIST    equ 0
 NT_VISIT_LOOKUP  equ 1
 NT_VISIT_TREE    equ 2
+NT_VISIT_PROBE   equ 3                         ; ownership probe: collect keys of one length
+NT_PROBE_MAX     equ 1024                      ; more same-length keys = UNKNOWN (refuse); table 24 KiB bss (th-lead 12/18)
+NT_PROBE_ENTRY   equ 24                        ; full reference qword + <= 8 UTF-16 units
+NT_VOL_PAOS      equ 0                         ; ntfs_disk_volume_fact results
+NT_VOL_WINDOWS   equ 1
+NT_VOL_NOT_PAOS  equ 2
+NT_VOL_BOARD     equ 3
 %include "fs/ntfs_tree_source.inc"
 
 NT_WREF_NOTARMED equ 1
@@ -106,6 +132,7 @@ NT_WREF_RUNS     equ 8
 NT_WREF_IO       equ 9
 NT_WREF_VERIFY   equ 10
 NT_WREF_FLUSH    equ 11                        ; persistence unconfirmed; writer disarmed
+NT_WREF_ALLOW    equ 12                        ; in-place target outside /FSW*.TST, /FSWDIR*/...
 
 ; ---------------------------------------------------------------------------
 ; ntfs_disk_register — discover the NTFS volume (largest across every AHCI/NVMe
@@ -122,6 +149,7 @@ ntfs_disk_register:
     mov  dword [rel ntfs_disk_handle], -1
     mov  qword [rel nt_binding_generation], 0
     mov  byte [rel nt_mounted], 0
+    mov  byte [rel nt_volume_paos], 0
     mov  qword [rel nt_best_sectors], 0
     mov  qword [rel nt_best_dev], 0
     mov  dword [rel nt_best_prio], 0
@@ -686,6 +714,9 @@ nt_exact_invalidate:
     mov byte [rel nt_sel_active],0
     mov  byte [rel nt_mounted], 0
     mov  byte [rel nt_write_armed], 0
+    mov  byte [rel nt_volume_paos], 0
+    mov  byte [rel nt_vol_label], 2
+    mov  byte [rel nt_vol_windows], 2
     mov  byte [rel nt_dirty], 2
     mov  byte [rel nt_hiber], 2
     mov  byte [rel nt_lookup_pre], 0
@@ -1293,6 +1324,11 @@ nt_write:
     ret
 .pin_ok:
 %endif
+    call nt_paos_current                 ; ownership gate: only a PaOS-marked, non-Windows volume
+    test rax, rax
+    jz   .paos_ok
+    ret
+.paos_ok:
     push r12
     push r13
     push r9                              ; save-mode bit from the sole writer
@@ -1383,6 +1419,9 @@ nt_write:
 nt_mount_volume:
     push rbx
     push r12
+    mov  byte [rel nt_volume_paos], 0      ; never carried across a mount or remount
+    mov  byte [rel nt_vol_label], 2        ; 2 = unknown until record 3 is qualified
+    mov  byte [rel nt_vol_windows], 2      ; 2 = unknown until the probe completes
     mov  byte [rel nt_mounted], 0
     mov  byte [rel nt_dirty], 2            ; unknown until bounded $Volume qualification
     mov  byte [rel nt_hiber], 2            ; unknown until lookup/header qualification
@@ -1435,11 +1474,18 @@ nt_mount_volume:
     call nt_read_record
     test rax, rax
     jnz  .vol_done
+    call nt_volume_label                  ; same fixed-up record 3 bytes, read-only
+    test eax, eax
+    js   .label_done                      ; malformed stays 2 (unknown): never owned
+    mov  [rel nt_vol_label], al           ; 1 = exactly PAOS-LAB, 0 = absent/other
+.label_done:
     call nt_volume_state
     test eax, eax
     js   .vol_done                        ; unknown stays readable, never write-armed
     mov  [rel nt_dirty], al               ; qualified 0 = clean, 1 = dirty
 .vol_done:
+    ; --- \Windows\System32 on EVERY mount, read-only mounts included ---
+    call nt_windows_probe                 ; sets nt_vol_windows 0/1/2; no writes
     ; --- hiberfil.sys: failed discovery/read is UNKNOWN, never absence ---
     lea  rdi, [rel str_nt_hiberfil]
     call nt_lookup_root_ascii
@@ -1503,16 +1549,25 @@ nt_mount_volume:
     jne  .fail
     test rax, rax
     jz   .armed_done
+    ; Ownership: the exact PaOS mark and no \Windows\System32, both from
+    ; this mount's own reads under the generation checked just above.
+    cmp  byte [rel nt_vol_label], 1
+    jne  .armed_done
+    cmp  byte [rel nt_vol_windows], 0
+    jne  .armed_done
+    mov  byte [rel nt_volume_paos], 1
     cmp  byte [rel nt_dirty], 0
     jne  .armed_done
     cmp  byte [rel nt_hiber], 0
     jne  .armed_done
     mov  byte [rel nt_write_armed], 1
 .armed_done:
+    call nt_emit_volume                   ; the ownership facts of every mount
     xor  eax, eax
     jmp  .out
 .fail:
     mov  byte [rel nt_mounted], 0
+    mov  byte [rel nt_volume_paos], 0
     mov  rax, -1
 .out:
     pop  r12
@@ -1598,6 +1653,432 @@ nt_volume_state:
     ret
 .unknown:
     mov  eax, -1
+    ret
+
+; ---------------------------------------------------------------------------
+; Ownership gate (rc-root 2026-12-17). Read-only facts; no I/O writes, grants
+; or arming here. nt_mount_volume owns the only place nt_volume_paos becomes 1.
+; ---------------------------------------------------------------------------
+
+; nt_paos_current -> RAX 0 = the mounted volume is the PaOS-marked, non-Windows
+; volume this mount qualified, at the same nonzero media generation; -1 otherwise.
+; Preserves every register but RAX.
+nt_paos_current:
+    cmp  byte [rel nt_volume_paos], 1
+    jne  .no
+    cmp  byte [rel nt_mounted], 1
+    jne  .no
+    cmp  byte [rel nt_vol_label], 1
+    jne  .no
+    cmp  byte [rel nt_vol_windows], 0
+    jne  .no
+    mov  rax, [rel nt_dev]
+    test rax, rax
+    jz   .no
+    mov  rax, [rax + dev.info]
+    test rax, rax
+    jz   .no
+    mov  rax, [rax + blk_info.media_generation]
+    test rax, rax
+    jz   .no
+    cmp  rax, [rel nt_mount_generation]
+    jne  .no
+    xor  eax, eax
+    ret
+.no:
+    mov  rax, -1
+    ret
+
+; nt_emit_volume: one serial line per mount, after the facts are final:
+; paos (0/1), windows (0 absent / 1 \Windows\System32 / 2 unknown), label
+; (0 other / 1 PAOS-LAB / 2 unknown). Observation only.
+nt_emit_volume:
+    lea  rdi, [rel str_nt_v_head]
+    call serial_string
+    movzx edi, byte [rel nt_volume_paos]
+    call serial_hex64
+    lea  rdi, [rel str_nt_v_windows]
+    call serial_string
+    movzx edi, byte [rel nt_vol_windows]
+    call serial_hex64
+    lea  rdi, [rel str_nt_v_label]
+    call serial_string
+    movzx edi, byte [rel nt_vol_label]
+    call serial_hex64
+    lea  rdi, [rel str_nt_v_tail]
+    call serial_string
+    ret
+
+; nt_volume_label -> EAX 1 = exactly one resident, unnamed, unflagged
+; $VOLUME_NAME whose value is exactly 16 bytes of UTF-16LE "PAOS-LAB";
+; 0 = no $VOLUME_NAME, or a well-formed one with any other value;
+; -1 = malformed / duplicate / nonresident / named / attribute list.
+; Reads only the fixed-up record 3 in nt_rec_buf (as nt_volume_state does);
+; never the boot sector or the $Volume file name. Clobbers caller-saved regs.
+nt_volume_label:
+    lea  rdi, [rel nt_rec_buf]
+    cmp  dword [rdi], 'FILE'
+    jne  .bad
+    cmp  word [rdi + 0x16], 1             ; ordinary in-use FILE, not a directory
+    jne  .bad
+    cmp  qword [rdi + 0x20], 0            ; base record
+    jne  .bad
+    mov  r8d, [rdi + 0x18]
+    cmp  r8d, [rel nt_rec_bytes]
+    ja   .bad
+    cmp  r8d, 0x30
+    jb   .bad
+    movzx ecx, word [rdi + 0x14]
+    cmp  ecx, 0x30
+    jb   .bad
+    test cl, 7
+    jnz  .bad
+    add  r8, rdi
+    add  rdi, rcx
+    xor  r9d, r9d                         ; 0 = no $VOLUME_NAME seen yet
+.next:
+    lea  r10, [rdi + 4]
+    cmp  r10, r8
+    ja   .bad
+    mov  eax, [rdi]
+    cmp  eax, 0xFFFFFFFF
+    je   .end
+    cmp  eax, NT_A_ATTRLIST
+    je   .bad
+    lea  r10, [rdi + 16]
+    cmp  r10, r8
+    ja   .bad
+    mov  edx, [rdi + 4]
+    cmp  edx, 16
+    jb   .bad
+    test dl, 7
+    jnz  .bad
+    lea  r10, [rdi + rdx]
+    cmp  r10, r8
+    ja   .bad
+    cmp  eax, NT_A_VOLNAME
+    jne  .advance
+    test r9d, r9d                         ; a second $VOLUME_NAME is ambiguous
+    jnz  .bad
+    cmp  edx, 24
+    jb   .bad
+    cmp  byte [rdi + 8], 0                ; resident only
+    jne  .bad
+    cmp  byte [rdi + 9], 0                ; unnamed only
+    jne  .bad
+    cmp  word [rdi + 12], 0               ; no compression/encryption/sparse flags
+    jne  .bad
+    mov  ecx, [rdi + 16]                  ; resident value length
+    movzx r11d, word [rdi + 20]           ; value offset
+    cmp  r11d, 24
+    jb   .bad
+    mov  rax, rcx
+    add  rax, r11
+    cmp  rax, rdx
+    ja   .bad                             ; value inside this attribute
+    mov  r9d, 2                           ; well-formed, value differs (so far)
+    cmp  ecx, 16                          ; exactly 8 UTF-16 units: no NUL/space tail
+    jne  .advance
+    mov  rax, [rdi + r11]
+    cmp  rax, [rel nt_paos_label]
+    jne  .advance
+    mov  rax, [rdi + r11 + 8]
+    cmp  rax, [rel nt_paos_label + 8]
+    jne  .advance
+    mov  r9d, 1                           ; exact
+.advance:
+    mov  rdi, r10
+    jmp  .next
+.end:
+    xor  eax, eax
+    cmp  r9d, 1
+    sete al
+    ret
+.bad:
+    mov  eax, -1
+    ret
+
+; nt_windows_probe -> nt_vol_windows: 1 = root "WINDOWS" holds "SYSTEM32",
+; 0 = proven absent, 2 = unknown (incomplete walk, overflow, unreadable $UpCase,
+; ambiguous match). Names are compared through the volume's own $UpCase.
+; Runs on every mount, read-only ones included. Clobbers caller-saved regs.
+nt_windows_probe:
+    push rbx
+    mov  byte [rel nt_vol_windows], 2
+    lea  rdi, [rel nt_probe_windows]
+    mov  edx, 7
+    mov  esi, NT_REC_ROOT
+    call nt_probe_dir
+    test rax, rax
+    js   .out
+    jz   .clear
+    mov  eax, edx                         ; the one matched reference
+    cmp  rdx, rax
+    jne  .out                             ; record number beyond 32 bits: unknown
+    mov  esi, eax                         ; a non-directory fails its own walk: unknown
+    lea  rdi, [rel nt_probe_system32]
+    mov  edx, 8
+    call nt_probe_dir
+    test rax, rax
+    js   .out
+    jz   .clear
+    mov  byte [rel nt_vol_windows], 1
+    jmp  .out
+.clear:
+    mov  byte [rel nt_vol_windows], 0
+.out:
+    mov  dword [rel nt_walk_rec], NT_REC_ROOT
+    mov  byte [rel nt_visit_mode], NT_VISIT_LOOKUP
+    pop  rbx
+    ret
+
+; nt_probe_dir(RDI = UTF-16 uppercase target, EDX = units 1..8, ESI = directory
+; FILE record) -> RAX 1 found (RDX = its 48-bit record number), 0 proven absent,
+; -1 unknown. Every key of that length is collected by a complete walk, then each
+; unit is mapped through $UpCase and compared exactly.
+nt_probe_dir:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov  r12, rdi
+    mov  r13d, edx
+    mov  [rel nt_walk_rec], esi
+    mov  [rel nt_probe_len], edx
+    mov  dword [rel nt_probe_count], 0
+    mov  byte [rel nt_probe_overflow], 0
+    mov  byte [rel nt_visit_mode], NT_VISIT_PROBE
+    call nt_walk_root
+    mov  dword [rel nt_walk_rec], NT_REC_ROOT
+    test rax, rax
+    jnz  .unknown                         ; incomplete traversal never proves absence
+    cmp  byte [rel nt_probe_overflow], 0
+    jne  .unknown
+    cmp  dword [rel nt_probe_count], 0
+    je   .absent
+    call nt_upcase_load
+    test rax, rax
+    jnz  .unknown
+    xor  r14d, r14d                       ; candidate index
+    xor  r15, r15                         ; matched record number, 0 = none
+.cand:
+    cmp  r14d, [rel nt_probe_count]
+    jae  .decided
+    imul eax, r14d, NT_PROBE_ENTRY
+    lea  rbx, [rel nt_probe_tab]
+    add  rbx, rax
+    xor  ecx, ecx
+.unit:
+    cmp  ecx, r13d
+    jae  .match
+    movzx edi, word [rbx + 8 + rcx*2]
+    push rcx
+    call nt_upcase_unit                   ; EAX = upcase(unit) / -1
+    pop  rcx
+    test eax, eax
+    js   .unknown
+    cmp  ax, [r12 + rcx*2]
+    jne  .next_cand
+    inc  ecx
+    jmp  .unit
+.match:
+    mov  rax, [rbx]
+    mov  rdx, 0x0000FFFFFFFFFFFF
+    and  rax, rdx
+    test r15, r15
+    jz   .first
+    cmp  rax, r15
+    jne  .unknown                         ; two different files match: ambiguous
+.first:
+    mov  r15, rax
+    test r15, r15
+    jz   .unknown
+.next_cand:
+    inc  r14d
+    jmp  .cand
+.decided:
+    test r15, r15
+    jz   .absent
+    mov  rdx, r15
+    mov  eax, 1
+    jmp  .out
+.absent:
+    xor  eax, eax
+    xor  edx, edx
+    jmp  .out
+.unknown:
+    mov  rax, -1
+    xor  edx, edx
+.out:
+    pop  r15
+    pop  r14
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; nt_upcase_load -> RAX 0/-1. Record 10 must be the base, in-use, non-directory
+; $UpCase FILE with exactly NT_UPCASE_BYTES of $DATA; its first 128 units are
+; cached. nt_rec_buf keeps record 10 for nt_upcase_unit.
+nt_upcase_load:
+    mov  edi, NT_REC_UPCASE
+    call nt_read_record
+    test rax, rax
+    jnz  .bad
+    lea  rbx, [rel nt_rec_buf]
+    cmp  dword [rbx], 'FILE'
+    jne  .bad
+    cmp  word [rbx + 22], 1
+    jne  .bad
+    cmp  qword [rbx + 32], 0
+    jne  .bad
+    cmp  dword [rbx + 44], NT_REC_UPCASE
+    jne  .bad
+    mov  edx, NT_UPCASE_BYTES - 2         ; the last unit exists ...
+    lea  rcx, [rel nt_upcase_unit_buf]
+    mov  r8d, 2
+    call nt_data_read_at
+    cmp  rax, 2
+    jne  .bad
+    mov  edx, NT_UPCASE_BYTES             ; ... and nothing beyond it
+    lea  rcx, [rel nt_upcase_unit_buf]
+    mov  r8d, 2
+    call nt_data_read_at
+    test rax, rax
+    jnz  .bad
+    xor  edx, edx
+    lea  rcx, [rel nt_upcase_ascii]
+    mov  r8d, 256
+    call nt_data_read_at
+    cmp  rax, 256
+    jne  .bad
+    xor  eax, eax
+    ret
+.bad:
+    mov  rax, -1
+    ret
+
+; nt_upcase_unit(EDI = UTF-16 unit) -> EAX = $UpCase[unit] / -1. Needs record 10
+; in nt_rec_buf (nt_upcase_load). Clobbers caller-saved regs.
+nt_upcase_unit:
+    cmp  edi, 128
+    jae  .read
+    lea  rax, [rel nt_upcase_ascii]
+    movzx eax, word [rax + rdi*2]
+    ret
+.read:
+    mov  edx, edi
+    shl  edx, 1
+    lea  rcx, [rel nt_upcase_unit_buf]
+    mov  r8d, 2
+    call nt_data_read_at
+    cmp  rax, 2
+    jne  .bad
+    movzx eax, word [rel nt_upcase_unit_buf]
+    ret
+.bad:
+    mov  eax, -1
+    ret
+
+; ntfs_disk_volume_fact() -> EAX NT_VOL_PAOS (0) / NT_VOL_WINDOWS (1) /
+; NT_VOL_NOT_PAOS (2) / NT_VOL_BOARD (3) for the FS-verb mount when it is this
+; NTFS volume; -1 when it is not. An observation for typed refusals only.
+ntfs_disk_volume_fact:
+    mov  eax, [rel ntfs_disk_handle]
+    cmp  eax, -1
+    je   .na
+    cmp  eax, [rel vfs_disk_handle]
+    jne  .na
+    cmp  byte [rel nt_mounted], 1
+    jne  .na
+    mov  eax, NT_VOL_WINDOWS
+    cmp  byte [rel nt_vol_windows], 1
+    je   .out
+    call nt_paos_current
+    test rax, rax
+    jnz  .not_paos
+%if NT_PUBLIC_READ_ONLY == 0
+    call nt_volume_pin
+    test rax, rax
+    jnz  .board
+%endif
+    mov  eax, NT_VOL_PAOS
+    ret
+.board:
+    mov  eax, NT_VOL_BOARD
+    ret
+.not_paos:
+    mov  eax, NT_VOL_NOT_PAOS
+.out:
+    ret
+.na:
+    mov  eax, -1
+    ret
+
+; ntfs_disk_extent_paos(RDI = dev, RSI = first LBA, RDX = sectors) -> RAX 0 when
+; that exact extent is the mounted, PaOS-marked, non-Windows, write-armed ntfs0
+; volume on an admitted board; -1 otherwise. For the guest copy service.
+ntfs_disk_extent_paos:
+%if NT_PUBLIC_READ_ONLY
+    mov  rax, -1
+    ret
+%else
+    cmp  byte [rel nt_sel_active], 0
+    jne  .no
+    cmp  byte [rel nt_write_armed], 1
+    jne  .no
+    test rdi, rdi
+    jz   .no
+    cmp  rdi, [rel nt_dev]
+    jne  .no
+    cmp  rsi, [rel nt_part_lba]
+    jne  .no
+    cmp  rdx, [rel nt_part_sectors]
+    jne  .no
+    call nt_paos_current
+    test rax, rax
+    jnz  .no
+    call nt_volume_pin
+    test rax, rax
+    jnz  .no
+    xor  eax, eax
+    ret
+.no:
+    mov  rax, -1
+    ret
+%endif
+
+; ntfs_disk_extent_windows(RDI = dev, RSI = first LBA, RDX = sectors) -> RAX the
+; \Windows\System32 fact of the mounted ntfs0 when it is exactly that extent at
+; the same nonzero media generation: 0 absent (complete lookup), 1 present,
+; 2 unknown; -1 when no such mount exists. The mount's own lookup (through the
+; volume's $UpCase), never a second implementation. Read-only; labels ignored.
+ntfs_disk_extent_windows:
+    cmp  byte [rel nt_sel_active], 0
+    jne  .none
+    cmp  byte [rel nt_mounted], 1
+    jne  .none
+    test rdi, rdi
+    jz   .none
+    cmp  rdi, [rel nt_dev]
+    jne  .none
+    cmp  rsi, [rel nt_part_lba]
+    jne  .none
+    cmp  rdx, [rel nt_part_sectors]
+    jne  .none
+    mov  rax, [rdi + dev.info]
+    test rax, rax
+    jz   .none
+    mov  rax, [rax + blk_info.media_generation]
+    test rax, rax
+    jz   .none
+    cmp  rax, [rel nt_mount_generation]
+    jne  .none
+    movzx eax, byte [rel nt_vol_windows]
+    ret
+.none:
+    mov  rax, -1
     ret
 
 ; nt_parse_geometry(RBX = verified 512-byte-sector NTFS boot sector) -> EAX 0, or
@@ -2844,6 +3325,8 @@ nt_visit_node:
     test eax, eax
     js   .bad
     mov  [rel nt_utf8_bytes], eax
+    cmp  byte [rel nt_visit_mode], NT_VISIT_PROBE
+    je   .probe
     cmp  byte [rel nt_visit_mode], NT_VISIT_LOOKUP
     je   .lookup
     cmp  byte [rel nt_visit_mode], NT_VISIT_TREE
@@ -2911,6 +3394,28 @@ nt_visit_node:
     call nt_tree_visit
     test rax, rax
     jnz  .bad
+    jmp  .advance
+    ; ---------- PROBE (ownership): every key of the wanted UTF-16 length ----------
+.probe:
+    movzx ecx, byte [r13 + 80]
+    cmp  ecx, [rel nt_probe_len]
+    jne  .advance
+    mov  eax, [rel nt_probe_count]
+    cmp  eax, NT_PROBE_MAX
+    jb   .probe_room
+    mov  byte [rel nt_probe_overflow], 1  ; cannot compare them all: UNKNOWN
+    jmp  .advance
+.probe_room:
+    inc  dword [rel nt_probe_count]
+    imul eax, eax, NT_PROBE_ENTRY
+    lea  rdi, [rel nt_probe_tab]
+    add  rdi, rax
+    mov  rax, [r13]
+    mov  [rdi], rax
+    add  rdi, 8
+    lea  rsi, [r13 + 82]                  ; ECX <= 8 units, inside the checked key
+    cld
+    rep  movsw
     jmp  .advance
     ; ---------- LOOKUP ----------
 .lookup:
@@ -3949,6 +4454,95 @@ nt_mutation_ascii:
     mov  rax, -1
     ret
 
+; nt_inplace_path_allowed(RSI = path bytes, EDX = length) -> RAX 0 when the path
+; is in the scratch namespace nt_save_path admits (/FSW*.TST, /FSWDIR*/...);
+; -1 otherwise. Preserves every register but RAX.
+nt_inplace_path_allowed:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r9
+    push r10
+    test rsi, rsi
+    jz   .no
+    test edx, edx
+    jz   .no
+    cmp  edx, NT_MUT_PATH_MAX
+    ja   .no
+    lea  rdi, [rel nt_allow_buf]
+    mov  ecx, edx
+    cld
+    rep  movsb
+    mov  byte [rdi], 0
+    lea  rsi, [rel nt_allow_buf]
+    call nt_save_path
+    jmp  .out
+.no:
+    mov  rax, -1
+.out:
+    pop  r10
+    pop  r9
+    pop  rdi
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    ret
+
+; nt_inplace_name11_allowed(RSI = name11) -> RAX 0 / -1: "NAME    EXT" as
+; "/NAME.EXT" through nt_save_path. Preserves every register but RAX.
+nt_inplace_name11_allowed:
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r9
+    push r10
+    test rsi, rsi
+    jz   .no
+    lea  rdi, [rel nt_allow_buf]
+    mov  byte [rdi], '/'
+    mov  edx, 1
+    xor  ecx, ecx
+.base:
+    cmp  ecx, 8
+    jae  .ext_start
+    mov  al, [rsi + rcx]
+    cmp  al, ' '
+    je   .ext_start
+    mov  [rdi + rdx], al
+    inc  edx
+    inc  ecx
+    jmp  .base
+.ext_start:
+    mov  byte [rdi + rdx], '.'
+    inc  edx
+    mov  ecx, 8
+.ext:
+    mov  al, [rsi + rcx]
+    cmp  al, ' '
+    je   .ext_skip
+    mov  [rdi + rdx], al
+    inc  edx
+.ext_skip:
+    inc  ecx
+    cmp  ecx, 11
+    jb   .ext
+    mov  byte [rdi + rdx], 0
+    lea  rsi, [rel nt_allow_buf]
+    call nt_save_path
+    jmp  .out
+.no:
+    mov  rax, -1
+.out:
+    pop  r10
+    pop  r9
+    pop  rdi
+    pop  rsi
+    pop  rdx
+    pop  rcx
+    ret
+
 ; write_at_path(self, RSI=path, EDX=len, RCX=off, R8=buf, R9=len) -> len/-1
 ;   (same gates and read-back verification as write_at; NT_WREF_NOFILE when the
 ;   path does not resolve)
@@ -3967,6 +4561,12 @@ nt_op_write_at_path:
     call nt_mutation_ascii
     test rax, rax
     jnz  .fail
+    call nt_inplace_path_allowed         ; same scratch namespace as every other NTFS write
+    test rax, rax
+    jz   .allowed
+    mov  dword [rel nt_wref], NT_WREF_ALLOW
+    jmp  .fail
+.allowed:
     call nt_resolve_mutation_path
     test rax, rax
     jnz  .fail
@@ -4057,6 +4657,11 @@ nt_op_write_at:
     pop  rdx
     test rax, rax
     jnz  .fail
+    call nt_inplace_name11_allowed       ; legacy name11 form: root /FSW*.TST only
+    test rax, rax
+    jz   .ascii_ready
+    mov  dword [rel nt_wref], NT_WREF_ALLOW
+    jmp  .report                         ; a name refusal never disarms
 .ascii_ready:
     cmp  byte [rel nt_write_armed], 1
     je   .armed
@@ -4449,6 +5054,10 @@ nt_volume_pin:
     xor  ecx, ecx
     xor  r8d, r8d
     call volume_pin_admits
+    test rax, rax
+    jnz  .pinned
+    call volume_pin_ntfs_board          ; the protected boards: no NTFS write until a pin exists
+.pinned:
     pop  r8
     pop  rcx
     pop  rdx
@@ -4468,6 +5077,9 @@ nt_save_authority:
 %endif
     cmp  byte [rel nt_mounted], 1
     jne  .no
+    call nt_paos_current                 ; ownership gate, again at every admission
+    test rax, rax
+    jnz  .no
     cmp  byte [rel nt_write_armed], 1
     jne  .no
     cmp  byte [rel nt_dirty], 0
@@ -5340,10 +5952,10 @@ nt_dir_parent_names:
     mov  eax, -1
     ret
 
-; File CREATE parent admission: the parent and its ancestors are never renamed
-; or retired by an insert, so Windows/libntfs-3g name forms and POSIX/Win32+DOS
-; sibling keys are admitted. DELETE/MKDIR/RMDIR/RENAME and every child record
-; keep the exact single-Win32 policy. Registers are preserved for the callee.
+; CREATE/file DELETE parent admission: these parents and ancestors are never
+; renamed or retired. Admit their Windows/libntfs-3g name forms and unchanged
+; POSIX/Win32+DOS sibling keys. The deleted file, RMDIR and RENAME retain their
+; exact single-Win32 policy. Registers are preserved for the callee.
 nt_dir_parent_chain:
     call nt_dir_parent_scope
     call nt_dir_chain
@@ -5358,10 +5970,13 @@ nt_dir_parent_admit:
 
 nt_dir_parent_scope:
     mov  byte [rel nt_dir_parent_only], 0
-    cmp  byte [rel nt_ns_file], 1
-    jne  .out
     cmp  dword [rel nt_ns_op], FS_MUT_MKDIR
-    jne  .out                           ; file insert only
+    je   .parent_only                   ; file or directory insert
+    cmp  byte [rel nt_ns_file], 1
+    jne  .out                           ; directory retirement remains exact
+    cmp  dword [rel nt_ns_op], FS_MUT_RMDIR
+    jne  .out                           ; normalized file DELETE only
+.parent_only:
     mov  byte [rel nt_dir_parent_only], 1
 .out:
     ret
@@ -7758,6 +8373,17 @@ ntfs_disk_source_device:
     xor  eax, eax
     ret
 
+; Pure full partition extent for an already admitted native copy source.
+; RDI=mount -> RAX=dev/0, RDX=start, RCX=partition sectors (not BPB length).
+ntfs_disk_source_extent:
+    call ntfs_disk_source_device
+    test rax, rax
+    jz   .out
+    mov  rdx, [rel nt_part_lba]
+    mov  rcx, [rel nt_part_sectors]
+.out:
+    ret
+
 ntfs_disk_source_bind:
     push rbx
     push r12
@@ -9051,11 +9677,22 @@ nt_res_stage:        times NT_RECBUF db 0
 nt_res_readback:     times NT_RECBUF db 0
 
 str_nt_backend:      db "ntfs_disk", 0
-str_nt_no_utc:       db "[PAOS64] ntfs create refused: the wall clock has no UTC provenance (not set by SNTP; NTPSYNC first) [fs.ntfs.create.no_utc]", 13, 10, 0
+str_nt_no_utc:       db "[PAOS64] ntfs create: the wall clock has no UTC provenance (not set by SNTP); stamping from the next clock [fs.ntfs.create.no_utc]", 13, 10, 0
+str_nt_time_ntp:     db "[PAOS64] ntfs create timestamp source=ntp [fs.ntfs.create.time]", 13, 10, 0
+str_nt_time_rtc:     db "[PAOS64] ntfs create timestamp source=rtc approximate=1 [fs.ntfs.create.time]", 13, 10, 0
+str_nt_time_epoch:   db "[PAOS64] ntfs create timestamp source=epoch value=2000-01-01T00:00:00Z approximate=1 [fs.ntfs.create.time]", 13, 10, 0
 str_nt_mount_name:   db "ntfs0", 0
 str_nt_pfx_ahci:     db "ahci", 0
 str_nt_pfx_nvme:     db "nvme", 0
 str_nt_hiberfil:     db "HIBERFIL.SYS", 0
+align 8
+nt_paos_label:       dw 'P','A','O','S','-','L','A','B'   ; the exact 16-byte $VOLUME_NAME mark
+nt_probe_windows:    dw 'W','I','N','D','O','W','S'
+nt_probe_system32:   dw 'S','Y','S','T','E','M','3','2'
+str_nt_v_head:       db "[PAOS64] L4 fs: NTFS volume ntfs0 paos=", 0
+str_nt_v_windows:    db " windows=", 0
+str_nt_v_label:      db " label=", 0
+str_nt_v_tail:       db " [fs.ntfs.volume]", 13, 10, 0
 str_nt_skipped:      db "[PAOS64] L4 fs: ntfs skipped (no NTFS volume on any AHCI/NVMe device) [fs.ntfs.skipped]", 13, 10, 0
 str_nt_mounted:      db "[PAOS64] L4 fs: NTFS mounted ntfs0 part_lba=", 0
 str_nt_m_sectors:    db " sectors=", 0
@@ -9247,8 +9884,6 @@ nt_op_namespace_path:
     ; a known unsupported parent BEFORE entering ancestry/custody staging:
     ; that read-only admission failure must not poison an unrelated range
     ; WRITE on the clean mount. No parent bytes become write authority here.
-    cmp  byte [rel nt_ns_file], 1
-    jne  .profile_ready                ; directory CREATE scope unchanged
     cmp  dword [rel nt_ns_op], FS_MUT_MKDIR
     jne  .profile_ready
     mov  edi, edx
@@ -9716,6 +10351,19 @@ nt_op_namespace_path:
 
 ; Scratch uppercase ASCII leaf, shared namespace policy without broadening it.
 nt_ns_name:
+    cmp  byte [rel nt_ns_file], 0
+    jne  .file_name
+    cmp  edx, 6
+    jb   .no
+    cmp  edx, 8
+    ja   .file_name
+    cmp  dword [rsi], 'FSWD'
+    jne  .file_name
+    cmp  word [rsi + 4], 'IR'
+    jne  .file_name
+    xor  ecx, ecx
+    jmp  .loop                         ; existing FSWDIR[0..2] scratch form
+.file_name:
     cmp  edx, 7
     jb   .no
     cmp  byte [rsi], 'F'
@@ -10101,13 +10749,30 @@ nt_ns_create_profile:
     cmp  word [rax + 20], 24
     jne  .no
     cmp  dword [rax + 24 + 52], 0
-    je   .no                            ; no explicit-id0 v3 profile
+    je   .explicit_v3
     lea  rdi, [rel nt_rec_buf]
     mov  esi, 0x50
     call nt_find_attr_any
     test rax, rax
     jnz  .no                            ; never two descriptor sources
     mov  byte [rel nt_ns_profile], 3
+    xor  eax, eax
+    ret
+.explicit_v3:
+    ; Our inherited directories retain v3 STDINFO with security_id 0 and
+    ; their own resident descriptor. Resolve no shared id for this profile.
+    lea  rdi, [rel nt_rec_buf]
+    mov  esi, 0x50
+    call nt_find_attr_any
+    test rax, rax
+    jz   .no
+    cmp  byte [rax + 8], 0
+    jne  .no
+    cmp  byte [rax + 9], 0
+    jne  .no
+    cmp  word [rax + 12], 0
+    jne  .no
+    mov  byte [rel nt_ns_profile], 4
     xor  eax, eax
     ret
 .no:
@@ -10128,6 +10793,8 @@ nt_ns_create_record:
     test eax, eax
     jnz  .no
     cmp  byte [rel nt_ns_profile], 3
+    je   .inherited
+    cmp  byte [rel nt_ns_profile], 4
     je   .inherited
     cmp  byte [rel nt_sx_ready], 0
     jne  .no                            ; admitted v3 parent changed profile
@@ -10164,8 +10831,6 @@ nt_ns_create_record:
     mov  dword [rel nt_ns_std_bytes], 72
     jmp  .profile_built
 .inherited:
-    cmp  byte [rel nt_ns_file], 1
-    jne  .no                            ; directory inheritance not implemented
     cmp  byte [rel nt_sx_ready], 1
     jne  .no                            ; admission computed this descriptor
     lea  rdi, [rel nt_rec_buf]
@@ -10175,6 +10840,24 @@ nt_ns_create_record:
     mov  edx, [rax + 24 + 52]
     cmp  edx, [rel nt_sx_parent_id]
     jne  .no                            ; staged parent names the admitted id
+    cmp  byte [rel nt_ns_profile], 4
+    jne  .descriptor_bound
+    ; An inline descriptor can change without changing security_id (zero).
+    ; Bind its complete staged bytes to the descriptor admitted before the
+    ; ancestry walk, just as the shared profile binds its nonzero id.
+    lea  rdi, [rel nt_rec_buf]
+    mov  esi, 0x50
+    call nt_find_attr_any
+    mov  edx, [rax + 16]
+    cmp  edx, [rel nt_sx_parent_len]
+    jne  .no
+    movzx ecx, word [rax + 20]
+    lea  rdi, [rax + rcx]
+    lea  rsi, [rel nt_sx_entry + 20]
+    call memcmp
+    test rax, rax
+    jnz  .no
+.descriptor_bound:
     lea  rax, [rel nt_sx_attr_buf]
     mov  [rel nt_ns_security], rax
     mov  dword [rel nt_ns_std_bytes], 96
@@ -10215,12 +10898,32 @@ nt_ns_create_record:
     rep  stosb                          ; security_id 0: explicit descriptor
 .std_copied:
     mov  word [rbx + 56 + 14], 0
+    ; rc-root 12-10 11:36 (T2-2.F4): a filesystem create never fails for lack
+    ; of network time. Stamp from the best clock available: the SNTP UTC wall
+    ; if a sample was applied, else the boot's RTC-seeded wall (approximate,
+    ; may be local time), else the fixed documented epoch NT_CREATE_EPOCH_S.
+    ; Never 0. The no_utc line stays as a warning; the source line names the
+    ; clock used. It is provenance, not a write-success receipt.
     call time_wall_utc_now_s            ; RCQ-20: UTC (an applied SNTP sample) or 0
+    lea  rdi, [rel str_nt_time_ntp]
     test rax, rax
-    jz   .no_utc                        ; RTC-seeded (may be local) or unseeded: no stamp, no write
+    jnz  .clock_ready
+    lea  rdi, [rel str_nt_no_utc]
+    call serial_string                  ; warning only: the create goes on
+    call time_wall_rtc_now_s            ; the RTC-seeded wall, or 0
+    lea  rdi, [rel str_nt_time_rtc]
+    test rax, rax
+    jnz  .clock_ready
+.clock_epoch:
+    mov  eax, NT_CREATE_EPOCH_S
+    lea  rdi, [rel str_nt_time_epoch]
+.clock_ready:
     mov  rcx, 0x0000000FFFFFFFFF
     cmp  rax, rcx
-    ja   .no
+    ja   .clock_epoch                   ; an absurd clock is not a refusal either
+    push rax
+    call serial_string
+    pop  rax
     mov  rcx, 11644473600
     add  rax, rcx
     mov  ecx, 10000000
@@ -10344,9 +11047,6 @@ nt_ns_create_record:
     call nt_resident_encode
     xor  eax, eax
     ret
-.no_utc:
-    lea  rdi, [rel str_nt_no_utc]
-    call serial_string
 .no:
     mov  eax, -1
     ret
@@ -11157,13 +11857,15 @@ nt_sx_lookup:
     pop  rbx
     ret
 
-; RSI=parent descriptor, EDX=bytes -> EAX 0/-1. MS-DTYP file inheritance:
+; RSI=parent descriptor, EDX=bytes -> EAX 0/-1. MS-DTYP inheritance:
 ; each ACCESS_ALLOWED/DENIED ACE with OBJECT_INHERIT is copied with file
 ; generic rights mapped and propagation flags cleared; CREATOR OWNER/GROUP
 ; become the new owner/group (BUILTIN\Administrators). As Windows does, only a
 ; parent with SE_DACL_AUTO_INHERITED gives INHERITED_ACE and the child the same
-; control bit (a pre-Windows-2000 parent DACL is copied plainly). No SACL. No OI ACE
-; (the creator's default DACL), SACLs and other ACE types are unsupported.
+; control bit (a pre-Windows-2000 parent DACL is copied plainly). Directories
+; retain CI/OI propagation for specific-rights, non-creator ACEs; OI-only ACEs
+; become inherit-only and NP stops propagation. No inherited ACE (the creator's
+; default DACL), SACLs and other ACE types are unsupported.
 ; Output: nt_sx_attr_buf, a complete resident $SECURITY_DESCRIPTOR attribute.
 nt_sx_inherit:
     push rbx
@@ -11242,8 +11944,41 @@ nt_sx_inherit:
     lea  rax, [r12 + rcx]
     cmp  rax, r13
     ja   .no
+    cmp  byte [rel nt_ns_file], 0
+    je   .directory_ace
     test byte [r12 + 1], 1                ; OBJECT_INHERIT reaches files
     jz   .ace_next
+    xor  edx, edx                        ; file propagation flags cleared
+    jmp  .ace_flags
+.directory_ace:
+    ; Bounded directory profile: specific masks and non-creator SIDs only.
+    ; Generic/creator ACEs can require two differently mapped child ACEs;
+    ; refuse those rather than copying their meaning incorrectly.
+    test byte [r12 + 1], 3
+    jz   .ace_next
+    test dword [r12 + 4], 0xF0000000
+    jnz  .no
+    cmp  ecx, 20
+    jne  .directory_flags
+    mov  rax, NT_SX_CREATOR
+    cmp  [r12 + 8], rax
+    jne  .directory_flags
+    cmp  dword [r12 + 16], 1
+    jbe  .no
+.directory_flags:
+    movzx edx, byte [r12 + 1]
+    test edx, 2                         ; CI makes this directory effective
+    jz   .directory_object_only
+    and  edx, 3                         ; retain propagation, clear old IO/I
+    test byte [r12 + 1], 4
+    jz   .ace_flags
+    xor  edx, edx                       ; NP removes both propagation flags
+    jmp  .ace_flags
+.directory_object_only:
+    test edx, 4
+    jnz  .ace_next                      ; OI|NP cannot reach a directory
+    mov  edx, 9                         ; OI survives as inherit-only
+.ace_flags:
     lea  rax, [rdi + rcx + 8]             ; creator substitution grows by 4
     cmp  rax, rbx
     ja   .no
@@ -11252,7 +11987,8 @@ nt_sx_inherit:
     movzx eax, word [r8 + 2]
     shr  eax, 6
     and  eax, 0x10                        ; SE_DACL_AUTO_INHERITED -> INHERITED_ACE
-    mov  [rdi + 1], al                    ; propagation cleared
+    or   eax, edx
+    mov  [rdi + 1], al
     mov  eax, [r12 + 4]
     mov  edx, eax
     and  edx, 0x0FFFFFFF
@@ -11356,6 +12092,8 @@ nt_sx_inherit:
 ; existing descriptor admission, and admits the inherited result likewise.
 nt_sx_prepare:
     mov  byte [rel nt_sx_ready], 0
+    cmp  byte [rel nt_ns_profile], 4
+    je   .explicit
     cmp  byte [rel nt_ns_profile], 3
     jne  .ok
     lea  rdi, [rel nt_rec_buf]
@@ -11372,6 +12110,28 @@ nt_sx_prepare:
     jnz  .no
     lea  rsi, [rel nt_sx_entry + 20]
     mov  edx, [rel nt_sx_parent_len]
+    jmp  .parent_descriptor
+.explicit:
+    mov  dword [rel nt_sx_parent_id], 0
+    lea  rdi, [rel nt_rec_buf]
+    mov  esi, 0x50
+    call nt_find_attr_any
+    test rax, rax
+    jz   .no
+    mov  edx, [rax + 16]
+    movzx ecx, word [rax + 20]
+    lea  rsi, [rax + rcx]
+    cmp  edx, NT_SX_PARENT_MAX
+    ja   .no
+    ; Lookup overwrites nt_rec_buf; keep the same private immutable parent
+    ; descriptor shape for the shared and explicit v3 paths.
+    push rdx
+    lea  rdi, [rel nt_sx_entry + 20]
+    call memcpy
+    pop  rdx
+    mov  [rel nt_sx_parent_len], edx
+    lea  rsi, [rel nt_sx_entry + 20]
+.parent_descriptor:
     call nt_ns_security_admit             ; complete parent descriptor bounds
     test eax, eax
     jnz  .no
@@ -11474,7 +12234,7 @@ nt_ns_parent_stage:
     mov  [rel nt_ns_delta], eax
     add  eax, [rbx + 24]
     cmp  eax, 1024
-    ja   .no
+    ja   .full
     mov  rdi, rbx
     mov  esi, [rel nt_ns_position]
     mov  ecx, [rbx + 24]
@@ -11526,6 +12286,12 @@ nt_ns_parent_stage:
     mov  eax, -2
     pop  rbx
     ret
+.full:
+    ; The admitted current parent FILE cannot hold this key in its resident
+    ; $I30 root, and this profile never moves an index out of the record.
+    ; A capacity fact from bytes already verified, before any write: a typed
+    ; refusal, never an I/O or verify observation. Nothing is disarmed.
+    mov  dword [rel nt_path_refusal], NT_PATH_FULL
 .no:
     mov  eax, -1
     pop  rbx
@@ -13443,6 +14209,22 @@ nt_nd_allocated: dd 0
 ntfs_disk_format_ops:
     lea  rax, [rel nt_ops]
     ret
+
+; Ownership facts (rc-root 2026-12-17); nt_mount_volume sets them on every mount.
+%macro WDATA_BSS_nt_ownership 0
+nt_volume_paos: resb 1                  ; 1 only: PAOS-LAB label and no \Windows\System32
+nt_vol_label: resb 1                    ; 0 absent/other, 1 PAOS-LAB, 2 unknown/malformed
+nt_vol_windows: resb 1                  ; 0 absent, 1 present, 2 unknown
+nt_probe_overflow: resb 1
+nt_probe_len: resd 1
+nt_probe_count: resd 1
+alignb 8
+nt_upcase_unit_buf: resb 8
+nt_upcase_ascii: resb 256
+nt_probe_tab: resb NT_PROBE_MAX * NT_PROBE_ENTRY
+nt_allow_buf: resb NT_MUT_PATH_MAX + 8
+%endmacro
+WDATA_BSS_DEFER WDATA_BSS_nt_ownership
 
 ; Lifetime identity only; never storage authority.
 %macro WDATA_BSS_nt_late_selector 0

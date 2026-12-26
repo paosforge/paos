@@ -22,6 +22,9 @@ SC_E_CHANGED equ 17
 %if ext_ctx.meta_buf > 64 || ext_ctx.found_ino - ext_ctx.name > 96
  %error "small_copy ext geometry token layout must be updated"
 %endif
+%if FD_DEV != 0 || FD_PART_LBA != 8 || FD_PART_SECTORS != 16 || ext_ctx.dev != 0 || ext_ctx.part_lba != 8 || ext_ctx.part_sectors != 16
+ %error "small_copy full partition prefix must be updated"
+%endif
 struc sc_token
  .mount: resq 1
  .ops: resq 1
@@ -141,11 +144,12 @@ sc_begin:
     jnz .bad
     cmp rbp, r12
     je .paths
-    ; Cross-volume names/partitions cannot prove different devices.
+    ; Different wrappers still cannot prove different devices. Exact same
+    ; native devices additionally require disjoint full partition windows.
     mov rax, [rel sc_source + sc_token.dev]
     mov rdx, [rel sc_dest + sc_token.dev]
     cmp rax, rdx
-    je .bad
+    je .same_medium
     mov rcx, [rax + dev.info]
     cmp rcx, [rdx + dev.info]
     je .bad
@@ -162,6 +166,42 @@ sc_begin:
     mov eax, [rax + blk_info.unit]
     cmp eax, [rdx + blk_info.unit]
     je .bad
+    jmp .paths
+.same_medium:
+    ; The NTFS/FAT/ext immutable snapshots begin with dev, partition start,
+    ; FULL partition sectors. Never substitute filesystem length/free space.
+    ; exFAT same-medium is not qualified here; its distinct-device route stays.
+    cmp qword [rel sc_source + sc_token.kind], 3
+    ja .bad
+    cmp qword [rel sc_dest + sc_token.kind], 3
+    ja .bad
+    mov rcx, [rel sc_source + sc_token.native + 8]
+    mov r8, [rel sc_source + sc_token.native + 16]
+    test r8, r8
+    jz .bad
+    add r8, rcx
+    jc .bad
+    mov r9, [rel sc_dest + sc_token.native + 8]
+    mov r10, [rel sc_dest + sc_token.native + 16]
+    test r10, r10
+    jz .bad
+    add r10, r9
+    jc .bad
+    mov rax, [rax + dev.info]
+    test rax, rax
+    jz .bad
+    dec r8
+    cmp r8, [rax + blk_info.lba_max]
+    ja .bad
+    inc r8
+    dec r10
+    cmp r10, [rax + blk_info.lba_max]
+    ja .bad
+    inc r10
+    cmp r8, r9
+    jbe .paths
+    cmp r10, rcx
+    ja .bad
 .paths:
     call sc_bind_reads
     test rax, rax
@@ -266,7 +306,7 @@ sc_begin:
     mov dword [rbx + fs_copy_job.error], 0
     mov dword [rbx + fs_copy_job.state], FS_JOB_VERIFYING
     mov dword [rbx + fs_copy_job.preserved], FS_PRES_NONE
-    mov dword [rbx + fs_copy_job.kept], 1
+    mov dword [rbx + fs_copy_job.kept], 0 ; sc_begin admits REFUSE (+ HOLD_PARTIAL) only
     mov rdi, rbp
     lea rsi, [rel sc_dstpath]
     cmp dword [rel sc_hold], 0

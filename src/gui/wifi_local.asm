@@ -1,7 +1,7 @@
 ;; MODULE gui/wifi_local
 ;; LAYER 6
-;; EXPORTS wifi_local_show, wifi_local_scan, wifi_local_click, wifi_local_key, wifi_local_tick, wifi_local_wipe, wifi_local_close, wfl_ids, wfl_live, wfl_private, wfl_private_end, wfl_busy
-;; IMPORTS gui/widget, gui/start_programs, gui/window, gui/wm_pointer, gui/form_loader, sec/session, sec/wifi_profile, core/lib/wpa2_psk, svc/command, dev/input/ps2, boot/pbm
+;; EXPORTS wifi_pane_declare, wifi_pane_reply_retire, wifi_local_show, wifi_local_scan, wifi_local_click, wifi_local_key, wifi_local_tick, wifi_local_wipe, wifi_local_close, wfl_ids, wfl_live, wfl_private, wfl_private_end, wfl_busy
+;; IMPORTS gui/command_gui, gui/widget, gui/start_programs, gui/window, gui/wm_pointer, gui/form_loader, sec/session, sec/wifi_profile, core/lib/wpa2_psk, svc/command, dev/input/ps2, boot/pbm
 ;; CAPS CAP_GUI
 ;; OWNER rc-input-claude
 ; Local-only, design-neutral WiFi form. The stock secret editor holds either
@@ -19,6 +19,117 @@ WFL_NOTE equ 6
 WFL_ACT_NEXT equ 1
 WFL_ACT_SAVE equ 2
 WFL_ACT_CONNECT equ 3
+
+; WIFIPANE_COMMAND_BEGIN
+; Read only the genuine form's public status label. Stack-local discovery
+; never changes the original WiFi draft, secret editor, focus or local intent.
+wifi_pane_declare:
+    lea  rdi, [rel str_verb_wifipane]
+    lea  rsi, [rel cmd_verb_wifipane]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    ret
+
+cmd_verb_wifipane:
+    push rbx
+    push r12
+    sub  rsp, 8
+    mov  rbx, rdi
+    mov  r12, rsi
+    call wifi_pane_reply_retire
+    mov  rax, [rbx + REQ_ARG]
+    test rax, rax
+    jz   .report
+    cmp  byte [rax], 0
+    jne  .bad
+.report:
+    call wifi_pane_reply
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 0
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+.out:
+    add  rsp, 8
+    pop  r12
+    pop  rbx
+    ret
+
+wifi_pane_reply_retire:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    jmp  gui_out_reset
+
+; No private WiFi range or secret widget is an operand of this reader.
+; The original form identity scan validates slot/state/title and membership.
+; Only an enabled public stock label, bounded by WGI_VAL_MAX, is readable.
+wifi_pane_status:
+    push rbx
+    sub  rsp, 32
+    mov  edi, FORM_WIFI_INDEX
+    mov  esi, WFL_COUNT
+    mov  rdx, rsp
+    call sp_form_widgets_n
+    cmp  eax, WFL_COUNT
+    jne  .none
+    mov  edi, [rsp + WFL_STATUS*4]
+    mov  ebx, edi
+    call wgt_slot_ptr
+    cmp  dword [rax + WGI_TYPE], WGT_TYPE_LABEL
+    jne  .none
+    test dword [rax + WGI_EDIT], WGT_EDIT_SECTEXT | WGT_EDIT_DISABLED
+    jnz  .none
+    cmp  dword [rax + WGI_BIND], 0
+    jne  .none
+    mov  rdi, [rax + WGI_ID]
+    test rdi, rdi
+    jz   .none
+    lea  rsi, [rel str_wpr_status_id]
+    call strcmp
+    test eax, eax
+    jnz  .none
+    mov  edi, ebx
+    lea  rsi, [rel str_wf_value]
+    call wgt_label_get
+    test rax, rax
+    jz   .none
+    xor  ecx, ecx
+.bound:
+    cmp  byte [rax + rcx], 0
+    je   .out
+    inc  ecx
+    cmp  ecx, WGI_VAL_MAX
+    jbe  .bound
+.none:
+    xor  eax, eax
+.out:
+    add  rsp, 32
+    pop  rbx
+    ret
+
+wifi_pane_reply:
+    push rbx
+    call wifi_pane_status
+    mov  rbx, rax
+    lea  rdi, [rel str_wpr_unavailable]
+    test rbx, rbx
+    jz   .emit
+    lea  rdi, [rel str_wpr_status]
+    call gui_out_str
+    mov  rdi, rbx
+.emit:
+    call gui_out_str
+    mov  byte [rel gui_out_ready], 1
+    pop  rbx
+    ret
+str_wpr_status_id: db "status",0
+str_verb_wifipane: db "WIFIPANE",0
+str_wpr_status: db " WIFIPANE available=1 status=",0
+str_wpr_unavailable: db " WIFIPANE available=0",0
+; WIFIPANE_COMMAND_END
 
 wifi_local_scan:
     mov byte [rel wfl_live], 0

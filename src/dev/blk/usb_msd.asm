@@ -1,6 +1,6 @@
 ;; MODULE dev/blk/usb_msd
 ;; LAYER 3
-;; EXPORTS usb_msd_power_quiesce, usb_msd_power_release, usb_msd_power_snapshot, msd_census_model, msd_last_sense, msd_tur_attempts, usb_msd_init, usb_msd_dev, msd_bound, msd_state, msd_port, msd_lba_max, msd_block_size, msd_cmds, msd_cmd_fail, msd_cmd_refused, msd_write_refused, msd_flush_no_cache, msd_dead, msd_owned_skips
+;; EXPORTS usb_msd_port_owned, usb_msd_shared_hid, usb_msd_power_quiesce, usb_msd_power_release, usb_msd_power_snapshot, msd_census_model, msd_last_sense, msd_tur_attempts, usb_msd_init, usb_msd_dev, msd_bound, msd_state, msd_port, msd_lba_max, msd_block_size, msd_cmds, msd_cmd_fail, msd_cmd_refused, msd_write_refused, msd_flush_no_cache, msd_dead, msd_owned_skips
 ;; IMPORTS boot/native_driver_gate, boot/native_driver_preload, usb/enum, fs/blockdev, dev/usb/xhci, dev/usb/hid, dev/net/ax88179, dev/net/ax88179b, dev/net/cdc_ecm, boot/serial, core/time
 ;; CAPS dma
 ;; OWNER saga:storage
@@ -77,6 +77,7 @@ MSD_CSW_ATTEMPTS_WRITE equ 100           ; 30 s at the HC's 300 ms: flash may pr
 MSD_CBW_SIG          equ 0x43425355      ; 'USBC'
 MSD_CSW_SIG          equ 0x53425355      ; 'USBS'
 MSD_IF_CLASS_MSC     equ 0x08
+MSD_IF_CLASS_HID     equ 0x03
 MSD_IF_SUB_SCSI      equ 0x06
 MSD_IF_PROTO_BOT     equ 0x50
 MSD_DT_INTERFACE     equ 0x04
@@ -132,6 +133,15 @@ usb_msd_init_active:
     push r13
     push r14
     push r15
+    cmp byte [rel msd_power_retirement],0
+    je .initial_owner
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret                               ; terminal retirement never becomes a late rebind
+.initial_owner:
     mov dword [rel msd_bind_result],0 ; unknown until actual scan completes
     mov  dword [rel msd_inquiry_bytes], 0
     mov  byte [rel msd_bound], 0
@@ -333,6 +343,73 @@ usb_msd_policy_admit:
     pop rbx
     ret
 
+; RAM-only class custody: exact HC/address, including a prepared or spent
+; original-owner reprobe. DEAD alone never transfers ownership. A validated
+; retired composite permits only HID's normal reconfiguration (answer 2),
+; retaining the nonzero fence for every other class.
+; RDI=HC, ESI=address 1..255 -> EAX 0 free, 1 owned, 2 HID-only; registers preserved.
+usb_msd_port_owned:
+    xor eax, eax
+    test rdi, rdi
+    jz .out
+    cmp esi, 1
+    jb .out
+    cmp esi, 255
+    ja .out
+    cmp byte [rel msd_bound], 1
+    jne .pending
+    cmp [rel msd_hc], rdi
+    jne .pending
+    cmp [rel msd_port], sil
+    jne .pending
+    mov eax, 1
+    ret
+.pending:
+    cmp dword [rel msd_owned_snapshot+8], 1
+    je .snapshot
+    cmp dword [rel msd_owned_snapshot+8], 2
+    jne .out
+.snapshot:
+    cmp [rel msd_owned_snapshot+24], rdi
+    jne .out
+    cmp [rel msd_owned_snapshot+32], esi
+    jne .out
+    mov eax, 1
+    cmp dword [rel msd_owned_snapshot+8], 2
+    jne .out
+    cmp byte [rel msd_bound], 0
+    jne .out
+    cmp byte [rel msd_composite], 2
+    jne .out
+    mov eax, 2                      ; HID only, after validated no-class-effect reprobe
+.out:
+    ret
+
+; RAM-only: EAX 1 when MSD holds this exact bound HC/address as a composite
+; whose other interfaces are all HID. MSD already issued SET_CONFIGURATION and
+; added only its two bulk endpoints, so HID binds its own interfaces there
+; without configuring the device again (that would reset the bulk toggles).
+; RDI=HC, ESI=address 1..255 -> EAX 1/0; other registers preserved.
+usb_msd_shared_hid:
+    xor eax, eax
+    test rdi, rdi
+    jz .out
+    cmp esi, 1
+    jb .out
+    cmp esi, 255
+    ja .out
+    cmp byte [rel msd_bound], 1
+    jne .out
+    cmp byte [rel msd_composite], 1
+    jne .out
+    cmp [rel msd_hc], rdi
+    jne .out
+    cmp [rel msd_port], sil
+    jne .out
+    mov eax, 1
+.out:
+    ret
+
 ; usb_msd_dev() -> RAX = the registered dev* (0 when nothing is bound)
 usb_msd_dev:
     xor  eax, eax
@@ -401,6 +478,8 @@ msd_walk_config:
     mov  byte [rel msd_out_valid], 0
     mov  byte [rel msd_in_bot], 0
     mov  byte [rel msd_foreign_if], 0
+    mov  byte [rel msd_hid_if], 0
+    mov  byte [rel msd_composite], 0
     lea  rbx, [rel msd_cfgbuf]
     mov  al, [rbx + 5]                 ; bConfigurationValue
     mov  [rel msd_config], al
@@ -420,8 +499,10 @@ msd_walk_config:
     mov  byte [rel msd_in_bot], 0
     cmp  eax, 9
     jb   .foreign
+    cmp  byte [rbx + 5], MSD_IF_CLASS_HID
+    je   .hid_if                       ; a sibling HID interface stays HID's own
     cmp  byte [rbx + 5], MSD_IF_CLASS_MSC
-    jne  .foreign                      ; any non-BOT interface: not a pure MSC device
+    jne  .foreign                      ; any other class (CDC, vendor, ...): never ours
     cmp  byte [rbx + 6], MSD_IF_SUB_SCSI
     jne  .foreign
     cmp  byte [rbx + 7], MSD_IF_PROTO_BOT
@@ -468,6 +549,9 @@ msd_walk_config:
     lea  rdi, [rel msd_out_ep_desc]
     call msd_copy_ep
     jmp  .next
+.hid_if:
+    mov  byte [rel msd_hid_if], 1      ; its endpoints follow with msd_in_bot 0: not taken
+    jmp  .next
 .foreign:
     mov  byte [rel msd_foreign_if], 1
 .next:
@@ -482,6 +566,8 @@ msd_walk_config:
     jne  .ret
     cmp  byte [rel msd_out_valid], 1
     jne  .ret
+    movzx eax, byte [rel msd_hid_if]
+    mov  [rel msd_composite], al       ; HID siblings: one device shared with HID
     mov  eax, 1
 .ret:
     pop  r14
@@ -1262,9 +1348,11 @@ msd_op_flush_active:
 
 ; Terminal MSD quiescence, called with interrupts in the original caller state.
 ; EAX: 0 real SYNC completion, 1 completed scan/no owned MSD, 2 active work,
-; 3 unavailable/foreign/stale incarnation, 4 dead/failed, 5 unsupported SYNC.
-; Successful 0/1 retain gate2 until terminal execution or caller's explicit abort.
-; No waiting/replay/reset/reprobe/unregister/owner change. Failed normal BOT may
+; 3 unavailable/foreign/stale incarnation, 4 dead/failed, 5 unsupported SYNC,
+; 6 physically removed and controller-retired (NOT flushed; data may be lost).
+; Successful 0/1/6 retain gate2 until terminal execution or explicit abort.
+; No replay/reset/reprobe/unregister/rebind. Removed MSD keeps its dead owner.
+; Exact original root retirement may complete Disable Slot; failed normal BOT may
 ; already have affected the media; its existing dead/RO effects are preserved.
 ; 144B snapshot: version,size,result,fence u32; dev/mediaGeneration/HC u64;
 ; original HCgeneration/port u32; original validated 96B owner query at +48.
@@ -1302,10 +1390,6 @@ usb_msd_power_quiesce:
     mov [r12+40],eax
     movzx eax,byte [rel msd_port]
     mov [r12+44],eax
-    cmp byte [rel msd_dead],0
-    jne .failed
-    cmp dword [rel msd_dev+dev.health],HEALTH_OK
-    jne .failed
     lea rax,[rel msd_ops]
     cmp [rel msd_dev+dev.ops],rax
     jne .unavailable
@@ -1314,9 +1398,52 @@ usb_msd_power_quiesce:
     jz .unavailable
     lea rdi,[rel msd_dev]
     lea rdx,[r12+48]
-    call usb_msd_owned_query
+    call msd_power_owned_query         ; exact registry/incarnation, even if already dead
     test rax,rax
     jnz .unavailable
+    cmp byte [rel msd_power_retirement],2
+    je .removed                       ; this owner stays dead/bound after returned abort
+    mov rax,[rel msd_hcops]
+    cmp qword [rax+usbhc_ops.port_status],0
+    je .unavailable
+    mov rdi,[rel msd_hc]
+    movzx esi,byte [rel msd_port]
+    call [rax+usbhc_ops.port_status]    ; read-only live root status, not cached enumeration
+    cmp rax,3                         ; CONNECT / ENABLED only; unknown is not absence
+    ja .unavailable
+    test eax,1                        ; USB_PORT_CONNECT
+    jnz .live
+    mov rdi,[rel msd_hc]
+    movzx esi,byte [rel msd_port]
+    call xhci_device_root_powered_empty
+    cmp eax,1
+    jne .failed                       ; CCS=0 on an unpowered root is not removal
+    ; Consume the class incarnation before offering the exact root to xHCI.
+    ; A timeout alone never reaches here. The controller rechecks physical
+    ; disconnect and only completed Disable Slot allows pending DMA reclaim.
+    mov byte [rel msd_power_retirement],1
+    mov byte [rel msd_dead],1
+    mov dword [rel msd_dev+dev.health],HEALTH_DEAD
+    mov rdi,[rel msd_hc]
+    movzx esi,byte [rel msd_port]
+    mov edx,[rel msd_bound_hc_generation]
+    lea rcx,[rel msd_bound_topology]
+    call xhci_device_root_retire
+    test eax,eax
+    jnz .failed                       ; quarantine prevents retry of a failed Disable Slot
+                                      ; pre-command contact bounce may be offered later
+    mov byte [rel msd_power_retirement],2
+.removed:
+    mov dword [r12+56],4              ; distinct removed-retired owner phase, not SYNC
+    lea rdi,[rel str_msd_power_removed]
+    call serial_string                ; unconditional product warning, not a lab-only PASS
+    mov eax,6
+    jmp .retained
+.live:
+    cmp byte [rel msd_dead],0
+    jne .failed
+    cmp dword [rel msd_dev+dev.health],HEALTH_OK
+    jne .failed
     mov ebx,[rel msd_flush_no_cache]
     call msd_op_flush_active           ; original opcode, permissions and wire path
     test rax,rax
@@ -1481,6 +1608,8 @@ msd_lab_dump:
 align 8
 msd_io_gate:     dd 0
 msd_bind_result: dd 0
+msd_power_retirement: db 0             ; 0 untouched,1 consumed owner,2 Disable Slot complete
+align 8
 msd_registered_generation: dq 0
 usb_msd_power_snapshot: times 144 db 0
 msd_dev:         times dev_size db 0
@@ -1510,6 +1639,8 @@ msd_in_valid:    db 0
 msd_out_valid:   db 0
 msd_in_bot:      db 0
 msd_foreign_if:  db 0
+msd_hid_if:      db 0
+msd_composite:   db 0                 ; 1 bound HID/BOT, 2 retired HID-only handoff
 msd_bound:       db 0
 msd_dead:        db 0
 msd_state:       db 0
@@ -1526,6 +1657,7 @@ msd_cap:         times 8 db 0
 msd_sense:       times 20 db 0
 msd_inq:         times 40 db 0
 msd_cfgbuf:      times MSD_CFGBUF_SZ db 0
+str_msd_power_removed: db "[PAOS64] USB storage removed; controller retired without flush; unsaved data may be lost [usb.msd.power.removed]",13,10,0
 str_msd_name:    db "usbmsd0", 0
 str_msd_bound:   db "[PAOS64] usb_msd: usbmsd0 bound read/write (BOT; INQUIRY/TUR/REQUEST SENSE/READ CAPACITY/READ(10)/WRITE(10)/SYNC only) port=", 0
 str_msd_lba:     db " lba_max=", 0

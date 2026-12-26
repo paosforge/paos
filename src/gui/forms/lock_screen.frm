@@ -1,6 +1,6 @@
 form lock_screen spec=v1
 window title=Sign_in w=640 h=480 x=0 y=0 resizable=0 min_w=640 min_h=480 chrome=standard restore=never
-widget type=image id=wallpaper x=0 y=0 w=640 h=480 src=kat_quad16.bmp fit=cover role=image
+widget type=image id=wallpaper x=0 y=0 w=640 h=480 src=lock_lake.jpg fit=cover role=image
 widget type=col id=machine x=140 y=137 w=360 h=286 text= role=group
 widget type=label id=identity x=200 y=157 w=280 h=24 text=Owner role=heading
 widget type=label id=user_label x=160 y=207 w=240 h=20 text=Password role=label
@@ -14,3 +14,59 @@ widget type=label id=avatar x=160 y=157 w=28 h=28 text=O role=label
 widget type=label id=clock x=140 y=37 w=360 h=32 text= role=label
 widget type=label id=date x=140 y=87 w=360 h=20 text= role=label
 widget type=button id=back x=160 y=379 w=320 h=28 text=Back_to_sign-in role=button
+widget type=button id=osk x=160 y=379 w=168 h=28 text=On-screen_keyboard role=button
+widget type=button id=osk_key_0 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_1 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_2 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_3 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_4 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_5 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_6 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_7 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_8 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_9 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_10 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_11 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_12 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_13 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_14 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_15 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_16 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_17 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_18 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_19 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_20 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_21 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_22 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_23 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_24 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_25 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_26 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_27 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_28 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_29 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_30 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_31 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_32 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_33 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_34 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_35 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_36 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_37 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_38 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_39 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_40 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_41 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_42 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_43 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_44 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_45 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_key_46 x=20 y=132 w=40 h=32 text=_ role=button
+widget type=button id=osk_space x=20 y=408 w=136 h=32 text=Space role=button
+widget type=button id=osk_backspace x=20 y=408 w=136 h=32 text=Backspace role=button
+widget type=button id=osk_shift x=20 y=408 w=136 h=32 text=Shift role=button
+widget type=button id=osk_close x=20 y=408 w=136 h=32 text=Close role=button
+widget type=button id=osk_contrast x=20 y=408 w=144 h=32 text=High_contrast role=button
+widget type=button id=osk_larger x=20 y=408 w=115 h=32 text=Larger_text role=button
+widget type=button id=keyboard_language x=16 y=436 w=164 h=28 text=Keyboard:_US role=button
+widget type=button id=peek x=352 y=202 w=80 h=26 text=Peek role=button

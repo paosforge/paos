@@ -1,8 +1,8 @@
 %include "core/abi/runtime_progress.inc"
 ;; MODULE boot/chainload
 ;; LAYER 0
-;; EXPORTS chainload_cmos_nvram_ok, chainload_escalate_check, chainload_m_check, chainload_windows_orig, chainload_linux_orig, chainload_manager_require_bootnext_absent, chainload_linux_volume_resolve, chainload_dp_resolve, chainload_try_path, chainload_cmos_rd, chainload_cmos_wr, cl_linux_live_attempted, cl_linux_fail_rc, cl_linux_selected_boot, cl_linux_dp_len, cl_linux_selftest_ok, cl_manager_fail_rc, cl_manager_selected_boot, chainload_linux_arm_bootnext, chainload_windows_arm_bootnext
-;; IMPORTS boot/serial, boot/header, boot/boot_v2_handoff
+;; EXPORTS chainload_cmos_nvram_ok, chainload_escalate_check, chainload_m_check, chainload_windows_orig, chainload_linux_orig, chainload_manager_require_bootnext_absent, chainload_linux_volume_resolve, chainload_dp_resolve, chainload_try_path, chainload_cmos_rd, chainload_cmos_wr, cl_linux_live_attempted, cl_linux_fail_rc, cl_linux_selected_boot, cl_linux_dp_len, cl_linux_selftest_ok, cl_manager_fail_rc, cl_manager_selected_boot, chainload_linux_arm_bootnext, chainload_windows_arm_bootnext, chainload_windows_default_ready
+;; IMPORTS boot/serial, boot/header, boot/boot_v2_handoff, boot/smbios
 ;; CAPS
 ;; OWNER saga:boot
 ; ============================================================================
@@ -62,8 +62,9 @@ CL_WINDOWS_FILE_NODE_LEN equ (4 + CL_WINDOWS_PATH_BYTES)
 CL_EFI_NOT_FOUND         equ 0x800000000000000E
 
 ; HP CMOS allowlist (Q8): legacy CMOS NVRAM I/O (0x70/0x71) is limited to
-; GenuineIntel, i.e. the Lenovo/Dell/Beelink/MSI fleet whose CMOS canon is
-; metal-proven. On AMD (HP EliteDesk 705 G5: PaOS CMOS writes are the leading
+; GenuineIntel except MSI firmware, whose scratch-byte ownership is unknown.
+; MSI receives the same volatile/no-port view as the HP. On AMD (HP EliteDesk
+; 705 G5: PaOS CMOS writes are the leading
 ; explanation of BIOS error 005 / factory-default resets) and any other vendor
 ; PaOS performs NO CMOS port I/O: reads return 0 (the fresh-CMOS view: no trial,
 ; not confirmed, no override) and writes are dropped. Volatile-only on those CPUs.
@@ -73,6 +74,11 @@ CL_EFI_NOT_FOUND         equ 0x800000000000000E
 chainload_cmos_nvram_ok:
     cmp  byte [rel pbm_try_media], 1
     je   .try_media
+    push rax
+    call smbios_msi_cmos_volatile
+    test eax,eax
+    pop rax
+    jnz .msi_volatile
     cmp  byte [rel chainload_cmos_vendor], 0
     jne  .known
     push rax
@@ -100,6 +106,13 @@ chainload_cmos_nvram_ok:
     ret
 .try_media:
     cmp  byte [rel pbm_try_media], 0  ; 1 != 0 -> ZF=0: no CMOS port I/O
+    ret
+
+.msi_volatile:
+    push rax
+    mov eax,1
+    test eax,eax                    ; ZF=0, every GPR preserved
+    pop rax
     ret
 
 ; chainload_cmos_rd(DIL=index) -> AL. clobbers RAX,RDX.
@@ -583,6 +596,47 @@ chainload_windows_arm_bootnext:
     mov  eax, 1
 .out:
     add  rsp, 32
+    pop  rbx
+    ret
+
+; A Try boot must not write BootNext. It can return through firmware's existing
+; default only when live reads prove that default is the unique Windows option.
+; This is not an arm operation: no selected-target ownership marker is created.
+chainload_windows_default_ready:
+    push rbx
+    mov  rbx, rsp
+    and  rsp, -16                    ; firmware boundary tolerates either native caller parity
+    sub  rsp, 32
+    mov  byte [rel cl_windows_fail_rc], 0
+    call chainload_manager_require_bootnext_absent
+    test eax, eax
+    jnz  .foreign
+    mov  byte [rel cl_linux_target_mode], 1
+    call chainload_linux_volume_resolve
+    mov  byte [rel cl_linux_target_mode], 0
+    test eax, eax
+    jnz  .resolve
+    mov  ax, [rel cl_linux_selected_boot]
+    cmp  ax, [rel cl_linux_bootorder_buf] ; actual first entry, never Boot0000 by assumption
+    jne  .not_default
+    ; Recheck immediately before admitting reset; never consume a foreign one-shot.
+    call chainload_manager_require_bootnext_absent
+    test eax, eax
+    jnz  .foreign
+    xor  eax, eax
+    jmp  .out
+.foreign:
+    mov  byte [rel cl_windows_fail_rc], 1
+    jmp  .fail
+.resolve:
+    mov  byte [rel cl_windows_fail_rc], 2
+    jmp  .fail
+.not_default:
+    mov  byte [rel cl_windows_fail_rc], 5
+.fail:
+    mov  eax, 1
+.out:
+    mov  rsp, rbx
     pop  rbx
     ret
 
@@ -1362,7 +1416,7 @@ cl_linux_grub_count:      db 0
 cl_linux_invalid_count:   db 0
 cl_linux_selected_kind:   db 0       ; 1=shim, 2=grub
 cl_linux_target_mode:     db 0       ; 0=ubuntu, 1=Windows Boot Manager
-cl_windows_fail_rc:       db 0       ; 1=foreign BootNext, 2=route, 3=write/readback uncertain
+cl_windows_fail_rc:       db 0       ; 1=foreign BootNext, 2=route, 3=write/readback uncertain, 5=not default
 cl_linux_fail_rc:         db 0       ; 0 ok, 1 vars, 2 absent, 3 ambiguous, 4 BootNext, 5 reset, 6 malformed
 cl_linux_selftest_done:   db 0
 cl_linux_selftest_ok:     db 0

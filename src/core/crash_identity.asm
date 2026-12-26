@@ -201,18 +201,32 @@ crash_identity_valid:
     pop rbx
     ret
 
-; Normal BSP next-boot task context ONLY. RDI=validated legacy PBCR32 prepared
-; by diag_crash_record_project. It is zero on cold/invalid/missing prior ring.
-; Exact embedded-PBCR equality is mandatory; NEVER consult this boot's image ID.
-; Status0 absent/invalid,1saved,2refused,3uncertain,4identical. At most one bounded
-; SetVariable per boot, no retry/erase, unknown existing variable preserved.
+; RDI=validated legacy PBCR32 from the actual first-fatal path or the normal
+; BSP next-boot projector. Exact embedded-PBCR equality is mandatory; NEVER
+; reconstruct an old identity from this boot's image ID. Each path offers once.
+; Status0 absent/invalid,1saved,2refused,3uncertain,4identical. No retry/erase;
+; unknown existing variables are preserved. Fatal PDMI follows verified PBCI.
 crash_identity_fatal:
     mov al,1
     xchg al,[rel crash_identity_fatal_attempted]
     test al,al
     jnz .done
+    push rbp
+    mov rbp,rsp
+    and rsp,-16
+    mov byte [rel crash_identity_status],0 ; never reuse an earlier projection's success
     lea rsi,[rel crash_identity_current]
-    jmp crash_identity_project.begin
+    call crash_identity_project.begin
+    cmp byte [rel crash_identity_status],1
+    je .deadman
+    cmp byte [rel crash_identity_status],4
+    jne .out
+.deadman:
+    lea rdi,[rel crash_identity_record]
+    call deadman_identity_fatal          ; same verified first-fatal tuple, before recovery
+.out:
+    mov rsp,rbp
+    pop rbp
 .done:
     ret
 

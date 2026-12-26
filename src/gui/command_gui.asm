@@ -1,7 +1,7 @@
 ;; MODULE gui/command_gui
 ;; LAYER 6
-;; EXPORTS gui_declare, gui_dpms_declare, gui_cursor_apply_relative, cmd_verb_kbinj, cmd_verb_kbdbuf, cmd_verb_mouseinj, cmd_verb_mousestat, cmd_verb_flicker, clock_zone_select, gui_out_buf, gui_out_ready, gui_out_cur
-;; IMPORTS gui/clock_paint, gui/kbd_prefs, gui/lang_prefs, gui/wallpaper_prefs, gui/config_prefs, gui/clock_prefs, core/lib/fmt, svc/command, svc/command_auth, gui/window, gui/cadence_mark, dev/input/ps2, gui/input_route, dev/usb/hid, gui/wm_pointer, gui/widget, gui/chat_app, core/time, gui/window_mgmt, sec/keyprov, gui/input_domain_pad
+;; EXPORTS gui_kbinj_hold_tick, gui_kbinj_hold_note, gui_declare, gui_dpms_declare, gui_cursor_apply_relative, cmd_verb_kbinj, cmd_verb_kbdbuf, cmd_verb_mouseinj, cmd_verb_mousestat, cmd_verb_flicker, clock_zone_select, gui_out_buf, gui_out_ready, gui_out_cur
+;; IMPORTS gui/clock_rules, gui/clock_paint, gui/kbd_prefs, gui/lang_prefs, gui/wallpaper_prefs, gui/config_prefs, gui/clock_prefs, core/lib/fmt, svc/command, svc/command_auth, gui/window, gui/cadence_mark, dev/input/ps2, gui/input_route, dev/usb/hid, gui/wm_pointer, gui/widget, gui/chat_app, core/time, gui/window_mgmt, sec/keyprov, gui/input_domain_pad
 ;; CAPS
 ;; OWNER saga:gui_substrate_input
 ; ============================================================================
@@ -99,6 +99,13 @@ gui_declare:
     ; --- 2026-09-08 input awareness + control (Peter): INPUTSTAT reads, INPUTSET adjusts ---
     lea  rdi, [rel str_verb_inputstat]
     lea  rsi, [rel cmd_verb_inputstat]
+    xor  edx, edx
+    mov  ecx, ARGT_TEXT
+    xor  r8, r8
+    xor  r9, r9
+    call command_register_verb
+    lea  rdi, [rel str_verb_imestat]       ; bounded public IME metadata; never selects or commits
+    lea  rsi, [rel cmd_verb_imestat]
     xor  edx, edx
     mov  ecx, ARGT_TEXT
     xor  r8, r8
@@ -299,7 +306,16 @@ cmd_verb_clock:
     mov  rax, [rdi + REQ_ARG]
     test rax, rax
     jz   .ordinary
-    ; Exact selector only; nonces and all legacy arguments retain CLOCK bytes.
+    ; Exact selectors only; nonces and all legacy arguments retain CLOCK bytes.
+    cmp  dword [rax], 'RULE'
+    jne  .paint
+    cmp  byte [rax + 4], 'S'
+    jne  .ordinary
+    cmp  byte [rax + 5], 0
+    jne  .ordinary
+    call clock_rules_format
+    jmp  .ready
+.paint:
     cmp  byte [rax + 0], 'P'
     jne  .ordinary
     cmp  byte [rax + 1], 'A'
@@ -503,6 +519,14 @@ cmd_verb_tzset:
     call gui_out_str
     jmp  .tz_reply
 .tz_name:
+%if PAOS_PUBLICITY_LAB_PROFILE
+    mov  rdi, rbx
+    call clock_lab_tzif_offer
+    test eax, eax
+    jg   .tz_applied
+    lea  rdi, [rel str_tz_malformed]
+    js   .tz_refuse
+%endif
     mov  rdi, rbx
     call clock_zone_lookup                  ; bounded scan; EAX = id, 0 unknown, -1 malformed
     lea  rdi, [rel str_tz_malformed]
@@ -546,7 +570,7 @@ clock_zone_select:
     push rbx
     mov  ebx, edi
     lea  eax, [rbx - 1]
-    cmp  eax, CLOCK_ZONE_COUNT
+    cmp  eax, CLOCK_ZONE_COUNT + PAOS_PUBLICITY_LAB_PROFILE
     jae  .refuse                            ; 0 (fixed) and unknown ids never select
     call time_wall_now_s                    ; a seeded wall must be valid for this zone
     test rax, rax
@@ -598,7 +622,7 @@ gui_out_tz_min:
 gui_out_tz_zone:
     movzx eax, byte [rel clock_tz_zone]
     dec  eax
-    cmp  eax, CLOCK_ZONE_COUNT
+    cmp  eax, CLOCK_ZONE_COUNT + PAOS_PUBLICITY_LAB_PROFILE
     jae  .ret                               ; 0 (fixed) wraps; never index past the table
     push rax
     lea  rdi, [rel str_tz_zone]
@@ -625,6 +649,16 @@ gui_out_dec2:
 ;     (the SAME ring IRQ1 fills + the selftest scans). Reply: "kbinj=0xHH head=N". ---
 cmd_verb_kbinj:
     call cmd_handler_prologue
+%ifdef PAOS_LAB_CHANNEL
+    mov rax,[rdi+REQ_ARG]
+    cmp byte [rax],'h'
+    je cmd_verb_kbinj_hold
+    push rdi
+    push rsi
+    call gui_kbinj_hold_release
+    pop rsi
+    pop rdi
+%endif
     push rdi
     push rsi
     push r12
@@ -636,6 +670,21 @@ cmd_verb_kbinj:
     mov  rdi, [rsp + 16]                     ; the request: its principal owns the byte (GA0-K)
     call keyprov_inject_scancode             ; same bounded producer as IRQ/USB, origin INJECTED
     mov  r12d, eax                           ; measured queued/drop result
+%ifdef PAOS_LAB_CHANNEL
+    ; Capture this original slot-bound enqueue before formatting can run.
+    ; UNTETHERED/no-slot/drop has no receipt. This adds no authority.
+    xor ecx,ecx
+    cmp eax,1
+    jne .receipt_captured
+    cmp dl,KO_UNTETHERED
+    je .receipt_captured
+    test dl,KO_INJECTED
+    jz .receipt_captured
+    mov rcx,[rel ps2_kbd_injected_receipt]
+.receipt_captured:
+    sub rsp,16
+    mov [rsp],rcx
+%endif
     ; reply "kbinj=0xHH head=N"
     call gui_out_reset
     lea  rdi, [rel str_gu_kbinj]
@@ -654,6 +703,13 @@ cmd_verb_kbinj:
     call gui_out_str
     mov  edi, r12d
     call gui_out_dec
+%ifdef PAOS_LAB_CHANNEL
+    lea rdi,[rel str_gu_receipt]
+    call gui_out_str
+    mov rdi,[rsp]
+    call gui_out_dec
+    add rsp,16
+%endif
     mov  byte [rel gui_out_ready], 1
     pop  r12
     pop  rsi
@@ -662,6 +718,391 @@ cmd_verb_kbinj:
     mov  [rsi + RSP_VAL], rax
     mov  qword [rsi + RSP_CODE], CMDE_OK
     ret
+
+
+%ifdef PAOS_LAB_CHANNEL
+; KBINJ hold <slot> <full-generation> <decimal Set-1 code> <600..2000 ms>.
+; One finite press, native initial delay/cadence and automatic break. Printable
+; keys/backspace only: this hook cannot hold a modifier, lock, Enter or prefix.
+; The existing KBINJ registry/auth policy remains its only ingress.
+cmd_verb_kbinj_hold:
+    mov byte [rel gui_out_ready],0
+    mov byte [rel gui_out_buf],0
+    mov qword [rel gui_out_cur],0
+    push rbx
+    push r12
+    sub rsp,16
+    mov rbx,rdi
+    mov r12,rsi
+    mov rdi,[rbx+REQ_ARG]
+    mov rsi,rsp
+    call gui_kbinj_hold_parse
+    test eax,eax
+    jz .bad
+    mov rdi,rbx
+    mov rsi,rsp
+    call gui_kbinj_hold_begin
+    cmp eax,1
+    je .armed
+    cmp eax,-1
+    je .locked
+    mov rsi,r12
+    call wmx_stage_denied
+    jmp .out
+.armed:
+    call gui_out_reset
+    lea rdi,[rel str_gu_hold_armed]
+    call gui_out_str
+    mov edi,[rsp]
+    call gui_out_dec
+    lea rdi,[rel str_gu_wheel_gen]
+    call gui_out_str
+    mov edi,[rsp+4]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_ms]
+    call gui_out_str
+    mov edi,[rsp+12]
+    call gui_out_dec
+    lea rdi,[rel str_gu_origin_injected]
+    call gui_out_str
+    lea rdi,[rel str_gu_receipt]
+    call gui_out_str
+    mov rdi,[rel ps2_kbd_injected_receipt]
+    call gui_out_dec
+    mov byte [rel gui_out_ready],1
+    mov qword [r12+RSP_CODE],CMDE_OK
+    mov qword [r12+RSP_VAL],1
+    jmp .out
+.locked:
+    mov rsi,r12
+    call wmx_stage_locked
+    jmp .out
+.bad:
+    mov qword [r12+RSP_CODE],CMDE_BADARG
+    mov qword [r12+RSP_VAL],0
+.out:
+    add rsp,16
+    pop r12
+    pop rbx
+    ret
+
+gui_kbinj_hold_parse:
+    cmp byte [rdi],'h'
+    jne .bad
+    cmp byte [rdi+1],'o'
+    jne .bad
+    cmp byte [rdi+2],'l'
+    jne .bad
+    cmp byte [rdi+3],'d'
+    jne .bad
+    cmp byte [rdi+4],' '
+    jne .bad
+    add rdi,5
+    push rbx
+    xor ebx,ebx
+.next:
+    call gui_wheel_uint
+    test edx,edx
+    jz .pop_bad
+    mov [rsi+rbx*4],eax
+    inc ebx
+    cmp ebx,4
+    je .last
+    cmp byte [rdi],' '
+    jne .pop_bad
+    inc rdi
+    jmp .next
+.last:
+    cmp byte [rdi],0
+    jne .pop_bad
+    pop rbx
+    mov eax,1
+    ret
+.pop_bad:
+    pop rbx
+.bad:
+    xor eax,eax
+    ret
+
+; Original request + parsed private u32[4]. EAX=1 armed, -1 locked, 0 refused.
+; An extra kbd_slot_pending reference pins the ORIGINAL {principal,source,mask}
+; until the automatic break is in the common ring. No request/ticket pointer
+; survives this call; later repeats cannot borrow ambient command authority.
+gui_kbinj_hold_begin:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12,rdi
+    mov r13,rsi
+    call session_shell_require_unlocked
+    test eax,eax
+    jnz .locked
+    cmp byte [rel gui_kbinj_hold_state],0
+    jne .no
+    mov rdi,r12
+    call session_shell_request_principal
+    cmp rax,PRIN_OWNER
+    jne .no
+    cmp [r12+REQ_PRINCIPAL],rax
+    jne .no
+    cmp [rel session_bound_pid],rax
+    jne .no
+    mov rax,[rel keyprov_active_taint]
+    test rax,rax
+    jz .tethered
+    cmp qword [rax+KT_STATE],KT_UNTETHERED
+    je .no
+.tethered:
+    mov ebx,[r13]
+    cmp ebx,WM_MAX
+    jae .no
+    cmp ebx,[rel wm_focus]
+    jne .no
+    lea rax,[rel wm_state]
+    cmp dword [rax+rbx*4],WM_VISIBLE
+    jne .no
+    mov ecx,[r13+4]
+    test ecx,ecx
+    jz .no
+    lea rax,[rel wm_gen]
+    cmp [rax+rbx*4],ecx
+    jne .no
+    cmp byte [rel gd_capture],0
+    jne .no
+    cmp ebx,[rel gd_slot]
+    je .no
+    cmp byte [rel wm_pointer_mode],0
+    jne .no
+    cmp byte [rel input_kbd_mods],0
+    jne .no
+    cmp byte [rel input_win_down],0
+    jne .no
+    mov rdi,r12
+    mov esi,ebx
+    call wmx_req_may_act
+    test eax,eax
+    jnz .no
+    mov eax,[r13+8]
+    cmp eax,14
+    je .key_ok
+    cmp eax,57
+    je .key_ok
+    cmp eax,16
+    jb .no
+    cmp eax,25
+    jbe .key_ok
+    cmp eax,30
+    jb .no
+    cmp eax,38
+    jbe .key_ok
+    cmp eax,44
+    jb .no
+    cmp eax,50
+    ja .no
+.key_ok:
+    mov r15d,[r13+12]
+    cmp r15d,600
+    jb .no
+    cmp r15d,2000
+    ja .no
+    imul r15,r15,1000
+    call time_monotonic_now_us
+    test rax,rax
+    jz .no
+    mov r14,rax
+    add r15,rax
+    jc .no
+    ; duration >= initial delay, so its checked end also bounds initial due.
+    mov rdi,r12
+    mov al,[r13+8]
+    call keyprov_inject_scancode
+    cmp eax,1
+    jne .no
+    ; Untethered was refused before the offer; this successful original byte
+    ; carries its existing slot. Retain that exact context, never rebind it.
+    mov [rel gui_kbinj_hold_origin],dl
+    mov rax,[rel ps2_kbd_injected_receipt]
+    mov [rel gui_kbinj_hold_receipt],rax
+    mov qword [rel gui_kbinj_hold_break_receipt],0
+    mov dword [rel gui_kbinj_hold_makes],1
+    mov byte [rel gui_kbinj_hold_break_seen],0
+    movzx ecx,dl
+    and ecx,KO_SLOTS-1
+    lea rax,[rel kbd_slot_pending]
+    inc byte [rax+rcx]
+    mov eax,[r13+8]
+    mov [rel gui_kbinj_hold_code],al
+    mov [rel gui_kbinj_hold_slot],ebx
+    mov eax,[r13+4]
+    mov [rel gui_kbinj_hold_generation],eax
+    mov eax,[rel wgt_focus_id]
+    mov [rel gui_kbinj_hold_widget],eax
+    mov rax,[rel session_authority_epoch]
+    mov [rel gui_kbinj_hold_epoch],rax
+    mov rax,[rel session_key_handle]
+    mov [rel gui_kbinj_hold_key_handle],rax
+    mov [rel gui_kbinj_hold_last],r14
+    add r14,500000
+    mov [rel gui_kbinj_hold_due],r14
+    mov [rel gui_kbinj_hold_end],r15
+    mov byte [rel gui_kbinj_hold_state],1
+    mov eax,1
+    jmp .out
+.locked:
+    mov eax,-1
+    jmp .out
+.no:
+    xor eax,eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; Called by the original GUI idle input pass, not a host command loop. At most
+; one make per pass. Same 500ms/33333us cadence and late-pass policy as USB HID;
+; no zero/regressing clock, catch-up burst or input in a replacement window.
+gui_kbinj_hold_tick:
+    cmp byte [rel gui_kbinj_hold_state],0
+    je .out
+    cmp byte [rel gui_kbinj_hold_state],1
+    jne gui_kbinj_hold_release
+    cmp byte [rel session_locked],SESSION_UNLOCKED
+    jne gui_kbinj_hold_release
+    cmp qword [rel session_bound_pid],PRIN_OWNER
+    jne gui_kbinj_hold_release
+    mov rax,[rel session_authority_epoch]
+    cmp rax,[rel gui_kbinj_hold_epoch]
+    jne gui_kbinj_hold_release
+    mov rax,[rel session_key_handle]
+    cmp rax,[rel gui_kbinj_hold_key_handle]
+    jne gui_kbinj_hold_release
+    mov ecx,[rel gui_kbinj_hold_slot]
+    cmp ecx,[rel wm_focus]
+    jne gui_kbinj_hold_release
+    lea rax,[rel wm_state]
+    cmp dword [rax+rcx*4],WM_VISIBLE
+    jne gui_kbinj_hold_release
+    lea rax,[rel wm_gen]
+    mov eax,[rax+rcx*4]
+    cmp eax,[rel gui_kbinj_hold_generation]
+    jne gui_kbinj_hold_release
+    mov eax,[rel wgt_focus_id]
+    cmp eax,[rel gui_kbinj_hold_widget]
+    jne gui_kbinj_hold_release
+    cmp byte [rel gd_capture],0
+    jne gui_kbinj_hold_release
+    cmp ecx,[rel gd_slot]
+    je gui_kbinj_hold_release
+    cmp byte [rel wm_pointer_mode],0
+    jne gui_kbinj_hold_release
+    cmp byte [rel input_kbd_mods],0
+    jne gui_kbinj_hold_release
+    cmp byte [rel input_win_down],0
+    jne gui_kbinj_hold_release
+    call time_monotonic_now_us
+    test rax,rax
+    jz gui_kbinj_hold_release
+    cmp rax,[rel gui_kbinj_hold_last]
+    jb gui_kbinj_hold_release
+    mov [rel gui_kbinj_hold_last],rax
+    cmp rax,[rel gui_kbinj_hold_end]
+    jae gui_kbinj_hold_release
+    cmp rax,[rel gui_kbinj_hold_due]
+    jb .out
+    mov rcx,[rel gui_kbinj_hold_due]
+    mov rdx,rax
+    sub rdx,rcx
+    cmp rdx,33333
+    jb .advance
+    mov rcx,rax
+.advance:
+    add rcx,33333
+    jc gui_kbinj_hold_release
+    mov [rel gui_kbinj_hold_due],rcx
+    cmp byte [rel kbd_count],GUI_KBD_RING_LEN/2
+    jae .out                           ; retain release room, never flood ring
+    mov al,[rel gui_kbinj_hold_code]
+    jmp gui_kbinj_hold_send
+.out:
+    ret
+
+; A second KBINJ byte or different physical/injected dequeued byte cancels the
+; press. Release remains queued under its original origin even if locked or
+; focus changed; printable breaks cannot execute an action in the new field.
+gui_kbinj_hold_release:
+    cmp byte [rel gui_kbinj_hold_state],0
+    je .out
+    mov byte [rel gui_kbinj_hold_state],2
+    mov al,[rel gui_kbinj_hold_code]
+    or al,0x80
+    call gui_kbinj_hold_send
+    test eax,eax
+    jz .out                            ; full: no more repeats; retry break next pass
+    movzx ecx,byte [rel gui_kbinj_hold_origin]
+    and ecx,KO_SLOTS-1
+    lea rax,[rel kbd_slot_pending]
+    dec byte [rax+rcx]                  ; queued break now pins the same slot
+    mov byte [rel gui_kbinj_hold_state],0
+.out:
+    ret
+
+gui_kbinj_hold_send:
+    mov dl,[rel gui_kbinj_hold_origin]
+    call ps2_kbd_enqueue_origin
+    test eax,eax
+    jz .out
+    inc dword [rel keyprov_inj_seq]
+    cmp byte [rel gui_kbinj_hold_state],2
+    je .break
+    inc dword [rel gui_kbinj_hold_makes]
+    jmp .out
+.break:
+    mov rdx,[rel ps2_kbd_injected_receipt]
+    mov [rel gui_kbinj_hold_break_receipt],rdx
+.out:
+    ret
+
+; AL/last_origin are the just-dequeued original byte; preserve all registers.
+gui_kbinj_hold_note:
+    push rax
+    push rcx
+    push rdx
+    ; Observe the actual queued break dequeue, independently of timer state.
+    ; A queued break alone is not a consumed release receipt.
+    mov dl,[rel gui_kbinj_hold_code]
+    or dl,0x80
+    cmp al,dl
+    jne .active
+    mov dl,[rel ps2_kbd_last_origin]
+    cmp dl,[rel gui_kbinj_hold_origin]
+    jne .active
+    mov rdx,[rel gui_kbinj_hold_break_receipt]
+    test rdx,rdx
+    jz .active
+    cmp rdx,[rel ps2_kbd_last_receipt]
+    jne .active
+    mov byte [rel gui_kbinj_hold_break_seen],1
+.active:
+    cmp byte [rel gui_kbinj_hold_state],1
+    jne .out
+    cmp al,[rel gui_kbinj_hold_code]
+    jne .release
+    mov dl,[rel ps2_kbd_last_origin]
+    cmp dl,[rel gui_kbinj_hold_origin]
+    je .out
+.release:
+    call gui_kbinj_hold_release
+.out:
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+%endif
 
 ; --- VERB: KBDBUF — protected ring diagnostics. Typed completion is graded
 ;     through WIDGETGET of the textfield's shared live value bytes. ---
@@ -718,6 +1159,42 @@ cmd_verb_kbdbuf:
     call gui_out_str
     mov  rdi, [rel input_kbd_submits]
     call gui_out_dec
+%ifdef PAOS_LAB_CHANNEL
+    lea rdi,[rel str_gu_hold_diag]
+    call gui_out_str
+    movzx edi,byte [rel gui_kbinj_hold_state]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_receipt]
+    call gui_out_str
+    mov rdi,[rel gui_kbinj_hold_receipt]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_makes]
+    call gui_out_str
+    mov edi,[rel gui_kbinj_hold_makes]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_break]
+    call gui_out_str
+    mov rdi,[rel gui_kbinj_hold_break_receipt]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_seen]
+    call gui_out_str
+    movzx edi,byte [rel gui_kbinj_hold_break_seen]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_focus]
+    call gui_out_str
+    mov edi,[rel wm_focus]
+    call gui_out_dec
+    lea rdi,[rel str_gu_hold_diag_gen]
+    call gui_out_str
+    xor edi,edi
+    mov ecx,[rel wm_focus]
+    cmp ecx,WM_MAX
+    jae .hold_focus_done
+    lea rdx,[rel wm_gen]
+    mov edi,[rdx+rcx*4]
+.hold_focus_done:
+    call gui_out_dec
+%endif
     mov  byte [rel gui_out_ready], 1
     pop  rsi
     pop  rdi
@@ -731,6 +1208,11 @@ cmd_verb_kbdbuf:
 ;     motion path uses. Reply: "mouseinj x=NNN y=NNN btn=N". ---
 cmd_verb_mouseinj:
     call cmd_handler_prologue
+%ifdef PAOS_LAB_CHANNEL
+    mov  rax, [rdi + REQ_ARG]
+    cmp  byte [rax], 'w'
+    je   cmd_verb_mousewheel
+%endif
     push rdi
     push rsi
     mov  rax, [rdi + REQ_ARG]                ; "x,y,btn"
@@ -797,6 +1279,165 @@ cmd_verb_mouseinj:
     mov  [rsi + RSP_VAL], rax
     mov  qword [rsi + RSP_CODE], CMDE_OK
     ret
+
+%ifdef PAOS_LAB_CHANNEL
+; Lab-only exact MOUSEINJ payload: wheel slot generation x y signed-notches.
+; It keeps MOUSEINJ's original registry mutation, injection and SSH policy.
+; No cursor/button event is manufactured before the wheel operation.
+cmd_verb_mousewheel:
+    mov  byte [rel gui_out_ready], 0
+    mov  byte [rel gui_out_buf], 0
+    mov  qword [rel gui_out_cur], 0
+    push rbx
+    push r12
+    push r13
+    sub  rsp, 32
+    mov  rbx, rdi
+    mov  r12, rsi
+    mov  rdi, [rbx + REQ_ARG]
+    mov  rsi, rsp
+    call gui_wheel_parse
+    test eax, eax
+    jz   .bad
+    mov  rdi, rbx
+    mov  rsi, rsp
+    call wm_pointer_wheel_input
+    cmp  eax, 1
+    je   .sent
+    cmp  eax, -1
+    je   .locked
+    mov  rsi, r12
+    call wmx_stage_denied
+    jmp  .out
+.sent:
+    call gui_out_reset
+    lea  rdi, [rel str_gu_wheel_sent]
+    call gui_out_str
+    mov  edi, [rsp]
+    call gui_out_dec
+    lea  rdi, [rel str_gu_wheel_gen]
+    call gui_out_str
+    mov  edi, [rsp + 4]
+    call gui_out_dec
+    lea  rdi, [rel str_gu_origin_injected]
+    call gui_out_str
+    mov  byte [rel gui_out_ready], 1
+    mov  qword [r12 + RSP_CODE], CMDE_OK
+    mov  qword [r12 + RSP_VAL], 1
+    jmp  .out
+.locked:
+    mov  rsi, r12
+    call wmx_stage_locked
+    jmp  .out
+.bad:
+    mov  qword [r12 + RSP_CODE], CMDE_BADARG
+    mov  qword [r12 + RSP_VAL], 0
+.out:
+    add  rsp, 32
+    pop  r13
+    pop  r12
+    pop  rbx
+    ret
+
+; RDI text, RSI private output[5]u32. EAX=1 iff the whole canonical payload
+; parses. All fields are bounded u32; only the last may have a minus sign.
+; No target or global state is written while parsing.
+gui_wheel_parse:
+    cmp  byte [rdi], 'w'
+    jne  .bad
+    cmp  byte [rdi + 1], 'h'
+    jne  .bad
+    cmp  byte [rdi + 2], 'e'
+    jne  .bad
+    cmp  byte [rdi + 3], 'e'
+    jne  .bad
+    cmp  byte [rdi + 4], 'l'
+    jne  .bad
+    cmp  byte [rdi + 5], ' '
+    jne  .bad
+    add  rdi, 6
+    push rbx
+    xor  ebx, ebx
+.field:
+    call gui_wheel_uint
+    test edx, edx
+    jz   .pop_bad
+    mov  [rsi + rbx*4], eax
+    cmp  byte [rdi], ' '
+    jne  .pop_bad
+    inc  rdi
+    inc  ebx
+    cmp  ebx, 4
+    jb   .field
+    xor  ebx, ebx
+    cmp  byte [rdi], '-'
+    jne  .notches
+    inc  rdi
+    inc  ebx
+.notches:
+    call gui_wheel_uint
+    test edx, edx
+    jz   .pop_bad
+    test eax, eax
+    jz   .pop_bad
+    cmp  eax, 127
+    ja   .pop_bad
+    cmp  byte [rdi], 0
+    jne  .pop_bad
+    test ebx, ebx
+    jz   .store
+    neg  eax
+.store:
+    mov  [rsi + 16], eax
+    pop  rbx
+    mov  eax, 1
+    ret
+.pop_bad:
+    pop  rbx
+.bad:
+    xor  eax, eax
+    ret
+
+; RDI input -> EAX canonical u32, EDX=1 success, RDI past its digits.
+; Reject overflow before multiplication, empty numbers and leading zeroes.
+gui_wheel_uint:
+    xor  eax, eax
+    movzx ecx, byte [rdi]
+    sub  ecx, '0'
+    cmp  ecx, 9
+    ja   .bad
+    test ecx, ecx
+    jnz  .digit
+    inc  rdi
+    movzx ecx, byte [rdi]
+    sub  ecx, '0'
+    cmp  ecx, 9
+    jbe  .bad
+    jmp  .ok
+.digit:
+    cmp  eax, 429496729
+    ja   .bad
+    jne  .add
+    cmp  ecx, 5
+    ja   .bad
+.add:
+    imul eax, eax, 10
+    add  eax, ecx
+    inc  rdi
+    movzx ecx, byte [rdi]
+    sub  ecx, '0'
+    cmp  ecx, 9
+    jbe  .digit
+.ok:
+    mov  edx, 1
+    ret
+.bad:
+    xor  edx, edx
+    ret
+
+str_gu_wheel_sent: db "mouseinj wheel=dispatched idx=",0
+str_gu_wheel_gen: db " gen=",0
+%endif
 
 ; --- VERB: MOUSESTAT — live cursor state. Reply: "x=NNN y=NNN btn=N". ---
 cmd_verb_mousestat:
@@ -1061,6 +1702,62 @@ cmd_verb_inputstat:
     lea  rdi, [rel str_in_ref_dup]
     call gui_out_str
     mov  rdi, [rel usb_hid_refused_duplicate]
+    call gui_out_dec
+    mov  byte [rel gui_out_ready], 1
+    pop  rbx
+    pop  rsi
+    pop  rdi
+    mov  rax, [rdi + REQ_ARG]
+    mov  [rsi + RSP_VAL], rax
+    mov  qword [rsi + RSP_CODE], CMDE_OK
+    ret
+
+; --- VERB: IMESTAT — public IME metadata, at most 83 bytes including NUL.
+; available=0 hides every field when the seam is absent, locked or from an old session.
+; method: 0 OFF, 1 ja, 2 zh-Hans; state: 0 idle, 1 composing, 2 converting;
+; flags: IME_F_NO_CANDIDATES=1, IME_F_UNAVAILABLE=2; dictionary: 0 absent, 1 bound.
+; The argument is only echoed by the ordinary dispatcher; no text or mutation API is exposed.
+cmd_verb_imestat:
+    call cmd_handler_prologue
+    push rdi
+    push rsi
+    push rbx
+    call gui_out_reset
+    xor  ebx, ebx
+    mov  rax, [rel input_ime_ops + INPUT_IME_READ]
+    test rax, rax
+    jz   .report
+    call rax
+    mov  ebx, eax
+.report:
+    lea  rdi, [rel str_imestat_available]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 31
+    and  edi, 1
+    call gui_out_dec
+    lea  rdi, [rel str_imestat_method]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 16
+    and  edi, 255
+    call gui_out_dec
+    lea  rdi, [rel str_imestat_state]
+    call gui_out_str
+    mov  edi, ebx
+    and  edi, 255
+    call gui_out_dec
+    lea  rdi, [rel str_imestat_flags]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 8
+    and  edi, 255
+    call gui_out_dec
+    lea  rdi, [rel str_imestat_dictionary]
+    call gui_out_str
+    mov  edi, ebx
+    shr  edi, 24
+    and  edi, 1
     call gui_out_dec
     mov  byte [rel gui_out_ready], 1
     pop  rbx
@@ -1553,12 +2250,43 @@ align 8
 gui_out_buf:      times 1400 db 0              ; bounded FLICKER v2 evidence stays below one UDP payload
 
 ; --- verb name strings ---
+
+%ifdef PAOS_LAB_CHANNEL
+align 8
+gui_kbinj_hold_epoch: dq 0
+gui_kbinj_hold_key_handle: dq 0
+gui_kbinj_hold_last: dq 0
+gui_kbinj_hold_due: dq 0
+gui_kbinj_hold_end: dq 0
+gui_kbinj_hold_slot: dd 0
+gui_kbinj_hold_generation: dd 0
+gui_kbinj_hold_widget: dd 0
+gui_kbinj_hold_state: db 0
+gui_kbinj_hold_origin: db 0
+gui_kbinj_hold_code: db 0
+align 8
+gui_kbinj_hold_receipt: dq 0
+gui_kbinj_hold_break_receipt: dq 0
+gui_kbinj_hold_makes: dd 0
+gui_kbinj_hold_break_seen: db 0
+str_gu_hold_diag: db " hold_max_ms=2000 hold_state=",0
+str_gu_hold_diag_receipt: db " hold_receipt=",0
+str_gu_hold_diag_makes: db " hold_makes=",0
+str_gu_hold_diag_break: db " hold_break_receipt=",0
+str_gu_hold_diag_seen: db " hold_break_seen=",0
+str_gu_hold_diag_focus: db " hold_focus=",0
+str_gu_hold_diag_gen: db " hold_focus_gen=",0
+str_gu_hold_armed: db "kbinj hold=armed idx=",0
+str_gu_hold_ms: db " duration_ms=",0
+%endif
+
 str_verb_kbinj:     db "KBINJ", 0
 str_verb_kbdbuf:    db "KBDBUF", 0
 str_verb_mouseinj:  db "MOUSEINJ", 0
 str_verb_mousestat: db "MOUSESTAT", 0
 str_verb_flicker:   db "FLICKER", 0
 str_verb_inputstat: db "INPUTSTAT", 0
+str_verb_imestat:   db "IMESTAT", 0
 str_verb_inputset:  db "INPUTSET", 0
 str_verb_clock:     db "CLOCK", 0
 str_verb_tzset:     db "TZSET", 0
@@ -1628,6 +2356,11 @@ str_in_ref_abs:     db " hid_refused_absolute=", 0
 str_in_ref_ws:      db " hid_refused_wrong_slot=", 0
 str_in_ref_stale:   db " hid_refused_stale=", 0
 str_in_ref_dup:     db " hid_refused_duplicate=", 0
+str_imestat_available:  db " imestat available=", 0
+str_imestat_method:     db " method=", 0
+str_imestat_state:      db " state=", 0
+str_imestat_flags:      db " flags=", 0
+str_imestat_dictionary: db " dictionary=", 0
 str_is_head:        db " inputset applied=", 0
 str_is_unknown:     db " unknown=", 0
 str_key_speed:      db "mouse_speed=", 0
@@ -1637,6 +2370,9 @@ str_key_reset:      db "reset", 0
 str_gu_minus:       db "-", 0
 
 ; --- staged reply fragments ---
+%ifdef PAOS_LAB_CHANNEL
+str_gu_receipt:     db " receipt=",0
+%endif
 str_gu_kbinj:       db " kbinj=", 0
 str_gu_head:        db " head=", 0
 str_gu_tail:        db " tail=", 0

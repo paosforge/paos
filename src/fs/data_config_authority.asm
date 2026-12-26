@@ -1,7 +1,7 @@
 ;; MODULE fs/data_config_authority
 ;; LAYER 4
-;; EXPORTS data_config_write_session_guarded, data_config_bind_provisioned, data_config_acquire_provisioned, data_config_write_learned, data_config_write_local_guarded, data_config_write_app_guarded, data_config_write_documents, data_config_write_updates_guarded, data_config_write_daily_guarded, data_config_write_terminal_network_guarded
-;; IMPORTS fs/data_config_provider, fs/fat32_disk, fs/vol_owner_data, fs/storage_access, fs/blockdev, fs/vfs, core/lib/mem
+;; EXPORTS data_config_write_session_guarded, data_config_bind_provisioned, data_config_acquire_provisioned, data_config_write_learned, data_config_write_local_guarded, data_config_write_app_guarded, data_config_write_documents, data_config_write_updates_guarded, data_config_write_daily_guarded, data_config_write_terminal_network_guarded, data_config_node_identity_snapshot, data_config_read_node_identity_fresh, data_config_create_node_identity_guarded
+;; IMPORTS fs/data_config_provider, fs/fat32_disk, fs/vol_owner_data, fs/storage_access, fs/blockdev, fs/vfs, sec/node_identity_reserved, core/lib/mem
 ;; CAPS
 ;; OWNER saga:fs_wave
 ;; CONTEXT: bsp_only
@@ -146,6 +146,71 @@ fd_data_select_sealed:
     add rsp, 64
     jmp fat32_disk_select_ro_exact.auth
 
+ ; Read-only exact sealed-role/journal snapshot. RDI=token112 ->0,RDX=namespace.
+; No grant, recovery, namespace mutation or caller-selected name.
+data_config_node_identity_snapshot:
+    sub rsp,8
+    cmp byte [rel fd_data_active],0
+    jne .no
+    cmp dword [rel fd_data_ctx+FD_TX_BUSY],0
+    jne .no
+    cmp dword [rel fd_cp_phase],FD_CP_IDLE
+    jne .no
+    call data_config_current
+    test rax,rax
+    jnz .out
+    call fd_data_role_current
+    test rax,rax
+    jnz .out
+    lea rdi,[rel fd_data_ctx]
+    call fd_read_cache_drop
+    call fd_data_clean_root
+    test rax,rax
+    jnz .out
+    mov rdx,[rel fd_data_ctx+FD_NAMESPACE_GEN]
+    jmp .out
+.no:
+    mov rax,-1
+.out:
+    add rsp,8
+    ret
+
+ ; Fixed fresh read; no cache equality masquerading as independent media views.
+; RDI=token112,RDX=out288 ->length/-4/-1. All pending journals still refuse.
+data_config_read_node_identity_fresh:
+    push r12
+    push r13
+    sub rsp,8
+    mov r12,rdi
+    mov r13,rdx
+    call data_config_node_identity_snapshot
+    test rax,rax
+    jnz .out
+    lea rdi,[rel fd_data_ctx]
+    call fd_read_cache_drop
+    mov rdi,r12
+    lea rsi,[rel fd_data_node]
+    mov rdx,r13
+    mov ecx,FD_DATA_NODE_MAX
+    call data_config_read
+.out:
+    add rsp,8
+    pop r13
+    pop r12
+    ret
+
+; No caller name, checker, PID or authority tuple can widen this entry.
+data_config_create_node_identity_guarded:
+    lea rdi,[rel nis_data_token]
+    lea rdx,[rel nis_data_record]
+    mov ecx,FD_DATA_NODE_MAX
+    lea rsi,[rel fd_data_node]
+    xor r8d,r8d
+    xor r9d,r9d
+    xor r11d,r11d
+    mov r10d,9
+    jmp fd_data_write_common
+
 data_config_write_learned:
     mov r10d, 1
     jmp fd_data_write_common
@@ -214,6 +279,8 @@ fd_data_authorize_start:
     jne .no
     jmp .role
 .local:
+    cmp r10d,9
+    je .node
     cmp r10d,8
     je .session
     cmp r10d, 7
@@ -231,6 +298,16 @@ fd_data_authorize_start:
     cmp eax, 1024
     jne .no
     jmp .checked
+.node:
+    cmp eax,FD_DATA_NODE_CLASS
+    jne .no
+    call node_identity_store_first_create_current
+    test rax,rax
+    jnz .out
+    mov rax,[rel nis_data_namespace]
+    cmp rax,[rel fd_data_ctx+FD_NAMESPACE_GEN]
+    jne .no
+    jmp .role
 .session:
     cmp eax,FD_DATA_SESSION_CLASS
     jne .no
@@ -279,6 +356,8 @@ fd_data_authorize_start:
     test rdi, rdi
     jz .no
     call fd_data_policy
+    cmp eax,FD_DATA_NODE_CLASS
+    je .no
     cmp eax,FD_DATA_SESSION_CLASS
     je .no
     cmp eax, FD_DATA_TERMINAL_CLASS
@@ -319,6 +398,8 @@ fd_data_role_current:
     ret
 
 fd_data_authorize_effect:
+    cmp dword [rel fd_data_mode],9
+    je .node
     cmp dword [rel fd_data_mode],8
     je .checked
     cmp dword [rel fd_data_mode], 7
@@ -338,6 +419,20 @@ fd_data_authorize_effect:
     cmp dword [rel fd_data_mode], 2
     jne .no
     jmp .checked
+.node:
+    ; First enrollment has no recovery authority. An uncertain physical result
+    ; ends this operation, including the copy engine's best-effort cleanup.
+    cmp byte [rel fd_data_io_failed],0
+    jne .no
+    cmp byte [rel fd_data_node_invalid],0
+    jne .no
+    mov rax,[rel fd_data_node_namespace]
+    cmp rax,[rel fd_data_ctx+FD_NAMESPACE_GEN]
+    jne .no
+    call node_identity_store_first_create_current
+    test rax,rax
+    jnz .no
+    jmp fd_data_role_current
 .app:
     call fd_data_role_current
     test rax, rax
@@ -383,6 +478,8 @@ fd_data_authority_end:
     mov qword [rel fd_data_local_pid], 0
     mov qword [rel fd_data_local_authority], 0
     mov qword [rel fd_data_local_check], 0
+    mov qword [rel fd_data_node_namespace],0
+    mov byte [rel fd_data_node_invalid],0
     ret
 
 ; Called only at the central physical write, after its per-effect gate.
@@ -404,6 +501,43 @@ fd_data_owned_write:
     ret
 .generic:
     xor r11d, r11d
+    ret
+
+ ; Called only by fd_invalidate_caches, immediately BEFORE its actual increment.
+; Preserve every register/flag. It grants nothing; unexpected generation or an
+; unrelated context makes the fixed identity operation refuse at its next gate.
+fd_data_node_namespace_advance:
+    pushfq
+    push rax
+    cmp byte [rel fd_data_active],1
+    jne .out
+    cmp dword [rel fd_data_mode],9
+    jne .out
+    lea rax,[rel fd_data_ctx]
+    cmp rdi,rax
+    je .match
+    lea rax,[rel fd_dir_ctx]
+    cmp rdi,rax
+    jne .out
+    lea rax,[rel fd_data_ctx]
+    cmp [rel fd_dir_owner],rax
+    jne .bad
+    ; The locked directory view has its own cache counter. Only the actual
+    ; DATA root counter is the captured transaction namespace.
+    jmp .out
+.match:
+    mov rax,[rel fd_data_node_namespace]
+    cmp rax,[rdi+FD_NAMESPACE_GEN]
+    jne .bad
+    cmp rax,-1
+    je .bad
+    inc qword [rel fd_data_node_namespace]
+    jmp .out
+.bad:
+    mov byte [rel fd_data_node_invalid],1
+.out:
+    pop rax
+    popfq
     ret
 
 ; Read-only scan before narrow authority enters any recovery. No journal of

@@ -1,7 +1,7 @@
 ;; MODULE gui/compose_job
 ;; LAYER 6
-;; EXPORTS fb_compose_context_current, fb_compose_serial, fb_compose_request, fb_compose_idle_poll, fb_compose_idle_progress, fb_compose_pending, fb_compose_defer_scene, fb_compose_defer_periodic, fb_compose_live, fb_compose_live_start
-;; IMPORTS svc/command_scap, gui/compose_idle, gui/window, gui/present_idle, boot/gop, sec/session, core/reset_wipe, gui/cadence_mark, core/time
+;; EXPORTS fb_compose_context_current, fb_compose_serial, fb_compose_completed, fb_compose_requested, fb_compose_completed_tsc, fb_compose_job_tile_width, fb_compose_job_active, fb_compose_request, fb_compose_restart_scene, fb_compose_idle_poll, fb_compose_idle_progress, fb_compose_pending, fb_compose_defer_scene, fb_compose_defer_periodic, fb_compose_live, fb_compose_live_start
+;; IMPORTS gui/form_loader, svc/command_scap, gui/compose_idle, gui/window, gui/present_idle, boot/gop, sec/session, core/reset_wipe, gui/cadence_mark, core/time
 ;; CAPS
 ;; OWNER saga:gui
 ; Idle composition owner. The scene entry is fixed by the native composition
@@ -116,6 +116,25 @@ fb_compose_defer_periodic:
     popfq
 %endmacro
 
+; A newly focused Monitor lifetime cannot inherit a scene begun before it
+; existed: earlier completed tiles contain the old workspace. Its first
+; cadence edge may discard an active RAM-only cursor once. Never interrupt a
+; complete shadow's scanout copy, enter from a painter, or grant completion.
+fb_compose_restart_scene:
+    pushfq
+    cmp byte [rel fb_compose_live],1
+    jne .out
+    cmp byte [rel fb_compose_clip_active],0
+    jne .out
+    cmp byte [rel fb_compose_job_active],1
+    jne .out
+    mov byte [rel fb_compose_job_active],0
+    mov qword [rel fb_compose_done],0
+    mov byte [rel fb_compose_pending],1
+.out:
+    popfq
+    ret
+
 ; Record a changed logical scene. The generation never wraps. Saturation or a
 ; broken scene contract holds pending indefinitely and cannot earn completion.
 fb_compose_request:
@@ -133,7 +152,8 @@ fb_compose_request:
     ; replay that prefix against a newly requested live scene. Retain complete
     ; tiles, but redraw the incomplete tile from its background. If a tile
     ; needed multiple turns, shrink it so normal redraw churn can still make
-    ; bounded progress. Quiet scenes retain arbitrary-depth continuation.
+    ; bounded progress; a row no request reaches widens it again (.next_row).
+    ; Quiet scenes retain arbitrary-depth continuation.
     cmp byte [rel fb_compose_job_active],0
     je .copy
     cmp qword [rel fb_compose_done],0
@@ -159,7 +179,11 @@ fb_compose_request:
     jmp .immediate
 
 ; The boot idle loop is the sole caller, between transport turns, with no open
-; paint batch. Normal tiles spend 800 units. A width-one transaction may use
+; paint batch. A tile is one row of the job width (T5-21.C3/T1-6.X2: every tile
+; re-walks the whole native scene, so a 64x1 tile cost 40 walks per 2560 row).
+; It spends 12.5 units per column, at least 800 (the former 64-wide budget);
+; a halved tile keeps the same rule, so 64 wide and narrower still spend 800.
+; The 2 ms batch clock below, not the tile, bounds a turn. A width-one transaction may use
 ; four times the largest depth already observed by a complete scene traversal.
 ; This explicitly raises the deep-pixel work bound: retaining an incompatible
 ; prefix or silently discarding an overlay would instead corrupt the pixel.
@@ -288,10 +312,14 @@ fb_compose_idle_step:
     mov [rel fb_compose_job_locked],al
     mov dword [rel fb_compose_x0],0
     mov dword [rel fb_compose_y0],0
-    mov dword [rel fb_compose_job_tile_width],64
+    mov eax,[rel fb_compose_job_width]
+    mov [rel fb_compose_job_tile_width],eax
+    mov rax,[rel fb_compose_requested]
+    mov [rel fb_compose_row_requested],rax
     mov qword [rel fb_compose_pixel_units],800
     mov qword [rel fb_compose_done],0
     mov byte [rel fb_compose_job_active],1
+    call form_netmon_refresh_scene_begin
 .tile:
     mov eax,[rel fb_compose_x0]
     mov edx,[rel fb_compose_job_tile_width]
@@ -304,15 +332,31 @@ fb_compose_idle_step:
     inc eax
     mov [rel fb_compose_y1],eax
     mov qword [rel fb_compose_seen],0
-    mov eax,800
-    cmp dword [rel fb_compose_job_tile_width],1
-    jne .budget_ready
+    ; One operation may cover the whole tile row; never less than the former
+    ; 200-pixel cap. The unsigned32 width keeps area*4 far from wrapping.
+    mov eax,[rel fb_compose_job_tile_width]
+    mov ecx,200
+    cmp eax,ecx
+    cmovb eax,ecx
+    mov [rel fb_compose_op_limit],rax
+    mov eax,[rel fb_compose_job_tile_width]
+    cmp eax,1
+    jne .row_budget
     mov rax,[rel fb_compose_pixel_units]
+    jmp .budget_ready
+.row_budget:
+    imul rax,rax,25                  ; ceil(width*12.5), in 64 bits
+    inc rax
+    shr rax,1
+    mov ecx,800
+    cmp rax,rcx
+    cmovb rax,rcx
 .budget_ready:
     mov [rel fb_compose_turn_units],rax
     mov [rel fb_compose_budget],rax
     mov byte [rel fb_compose_blocked],0
     mov byte [rel fb_compose_clip_active],1
+    call form_netmon_refresh_scene_replay
     call fb_compose_scene
     ; This is the only yield boundary. No painter stack, prepaid source, or
     ; batch may survive it; a broken scene refuses future work and completion.
@@ -346,6 +390,24 @@ fb_compose_idle_step:
     jmp .out
 .next_row:
     mov dword [rel fb_compose_x0],0
+    ; A tile halved under redraw churn stays narrow only while churn lasts
+    ; (T5-21.C3, HP ec8be6b8: Monitor redraws halved 2560 to 10 for the rest
+    ; of the job, so the scene never completed). After a row no request
+    ; reached, the next row doubles back toward the job width. A row that
+    ; saw a request keeps its width, so constant churn and deep tiles keep
+    ; the bounded progress above. Width <= fb_width < 2^31: no wrap.
+    mov rax,[rel fb_compose_requested]
+    cmp rax,[rel fb_compose_row_requested]
+    mov [rel fb_compose_row_requested],rax
+    jne .row_width
+    mov eax,[rel fb_compose_job_tile_width]
+    add eax,eax
+    cmp eax,[rel fb_compose_job_width]
+    jbe .widened
+    mov eax,[rel fb_compose_job_width]
+.widened:
+    mov [rel fb_compose_job_tile_width],eax
+.row_width:
     mov eax,[rel fb_compose_y1]
     mov [rel fb_compose_y0],eax
     cmp eax,[rel fb_compose_job_height]
@@ -356,6 +418,12 @@ fb_compose_idle_step:
     mov byte [rel fb_compose_pending],0
     mov rax,[rel fb_compose_job_generation]
     mov [rel fb_compose_completed],rax
+    ; Read-only STATUS witness (rc-root 183395): the TSC of this completion.
+    rdtsc
+    shl rdx,32
+    or rax,rdx
+    mov [rel fb_compose_completed_tsc],rax
+    call form_netmon_refresh_scene_complete
     call fb_compose_frame_ready
     jmp .out
 .learn_depth:
@@ -496,6 +564,7 @@ align 8
 fb_compose_serial: dq 0
 fb_compose_requested: dq 0
 fb_compose_completed: dq 0
+fb_compose_completed_tsc: dq 0
 fb_compose_job_generation: dq 0
 fb_compose_job_authority: dq 0
 fb_compose_job_base: dq 0
@@ -505,6 +574,7 @@ fb_compose_turn_units: dq 0
 fb_compose_job_width: dd 0
 fb_compose_job_height: dd 0
 fb_compose_job_tile_width: dd 0
+fb_compose_row_requested: dq 0
 fb_compose_job_stride: dd 0
 fb_compose_job_out_stride: dd 0
 fb_compose_job_scale: db 0

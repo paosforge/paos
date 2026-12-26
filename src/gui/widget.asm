@@ -1,7 +1,7 @@
 ;; MODULE gui/widget
 ;; LAYER 6
-;; EXPORTS wgt_menu_text_ptr, wgt_menu_get, wgt_secret_key, wgt_sensitive_current, wgt_sensitive_plan, wgt_sensitive_set_result, wgt_provider_bind, wgt_provider_plan, wgt_provider_pending, wgt_provider_decision, wgt_provider_set_result, wgt_provider_result, wgt_guard_bind, wgt_guard_provider_refused, wgt_birth_lifetime, wgt_terminal_fill_op, wgt_button_paint_hook, wgt_form_event_hook, wgt_form_signal_hook, wgt_secret_owner, wgt_text_paint_hook, wgt_secret_human, wgt_secret_revision, wgt_secret_hidden, str_wgt_withheld, wgt_focus_visible, wgt_reserve_run, wgt_alloc_next, wgt_library_init, wgt_declare, wgt_type_register, wgt_type_bind_capture, wgt_type_capture_buttons, wgt_type_capture_motion, wgt_pointer_motion, wgt_pointer_capture_press, wgt_pointer_capture_press_button, wgt_pointer_capture_find, wgt_pointer_capture_event, wgt_type_headroom_report, wgt_create, wgt_slot_ptr, wgt_draw_id, wgt_draw_desktop, wgt_desktop_erase_rect, wgt_draw_glyph, wgt_rect_hittest, wgt_focus_window, wgt_focus_at, wgt_textfield_key, wgt_tab_reverse, wgt_textfield_event_hook, wgt_textfield_event_hook2, wgt_textfield_clip_get, wgt_textfield_clip_set, wgt_focus_id, wgt_count, wgt_out_buf, wgt_out_ready, wgt_m_library, wgt_m_registry, wgt_fill_rect, wgt_draw_text, wgt_pointer_hit_dispatch, wgt_type_name_of, wgt_shift_window, wgt_resize_window, wgt_secret_register, wgt_secret_clear, wgt_secret_selftest, wgt_secret_type, wgt_secret_bytes, wgt_secret_len, wgt_key_filter, wgt_click_hook, wgt_button_open_hook, wgt_button_get_hook, wgt_action_hook, wgt_hot_id, wgt_press_id, wgt_state_of, wgt_focus_ring_draw, wgt_hover_at, wgt_press_set, wgt_row_shown, wgt_overlay_host_shown, wgt_flyout_painted, wgt_mark_sectext, wgt_mark_formtext, wgt_mark_ascii, wgt_text_buf, wgt_text_len, wgt_text_refused, wgt_textfield_preedit, wgt_tf_buf, wgt_tf_long_free, wgt_textfield_long
-;; IMPORTS gui/compose_job, gui/form_events, gui/summon_palette, gui/settings_terminal_network, gui/form_loader, gui/calendar, boot/serial, core/unicode_edit, gui/window, gui/window_mgmt, gui/widget_containers, gui/chat_app, gui/cadence_mark, svc/command, svc/clipboard, core/lib/fmt, core/lib/str, dev/input/ps2, sec/keyprov, sec/session, gui/widget_image, gui/widget_scalar_inputs, gui/lock_screen, gui/input_route
+;; EXPORTS wgt_secret_pointer_key, accessibility_public_text_draw, wgt_public_caption_draw, wgt_menu_text_ptr, wgt_menu_get, wgt_secret_key, wgt_sensitive_current, wgt_sensitive_plan, wgt_sensitive_set_result, wgt_provider_bind, wgt_provider_plan, wgt_provider_pending, wgt_provider_decision, wgt_provider_set_result, wgt_provider_result, wgt_guard_bind, wgt_guard_provider_refused, wgt_birth_lifetime, wgt_terminal_fill_op, wgt_button_paint_hook, wgt_form_event_hook, wgt_form_signal_hook, wgt_secret_owner, wgt_text_paint_hook, wgt_secret_human, wgt_secret_revision, wgt_secret_hidden, str_wgt_withheld, wgt_focus_visible, wgt_reserve_run, wgt_alloc_next, wgt_library_init, wgt_declare, wgt_type_register, wgt_type_bind_capture, wgt_type_capture_buttons, wgt_type_capture_motion, wgt_pointer_motion, wgt_pointer_capture_press, wgt_pointer_capture_press_button, wgt_pointer_capture_find, wgt_pointer_capture_event, wgt_type_headroom_report, wgt_create, wgt_slot_ptr, wgt_draw_id, wgt_draw_desktop, wgt_desktop_erase_rect, wgt_draw_glyph, wgt_rect_hittest, wgt_focus_window, wgt_focus_at, wgt_textfield_key, wgt_tab_reverse, wgt_textfield_event_hook, wgt_textfield_event_hook2, wgt_textfield_clip_get, wgt_textfield_clip_set, wgt_focus_id, wgt_count, wgt_out_buf, wgt_out_ready, wgt_m_library, wgt_m_registry, wgt_fill_rect, wgt_draw_text, wgt_pointer_hit_dispatch, wgt_type_name_of, wgt_shift_window, wgt_resize_window, wgt_secret_register, wgt_secret_clear, wgt_secret_selftest, wgt_secret_type, wgt_secret_bytes, wgt_secret_len, wgt_key_filter, wgt_click_hook, wgt_button_open_hook, wgt_button_get_hook, wgt_action_hook, wgt_hot_id, wgt_press_id, wgt_state_of, wgt_focus_ring_draw, wgt_hover_at, wgt_press_set, wgt_row_shown, wgt_overlay_host_shown, wgt_flyout_painted, wgt_mark_sectext, wgt_mark_formtext, wgt_mark_ascii, wgt_text_buf, wgt_text_len, wgt_text_refused, wgt_textfield_preedit, wgt_tf_buf, wgt_tf_long_free, wgt_textfield_long
+;; IMPORTS gui/wm_pointer, gui/text_view, gui/help_view, gui/app_reader, gui/font_aa, gui/accessibility, gui/compose_job, gui/form_events, gui/summon_palette, gui/settings_terminal_network, gui/form_loader, gui/calendar, boot/serial, core/unicode_edit, gui/window, gui/window_mgmt, gui/widget_containers, gui/chat_app, gui/cadence_mark, svc/command, svc/clipboard, core/lib/fmt, core/lib/str, dev/input/ps2, sec/keyprov, sec/session, gui/widget_image, gui/widget_scalar_inputs, gui/lock_screen, gui/input_route
 ;; CAPS
 ;; OWNER saga:gui
 ; ============================================================================
@@ -76,7 +76,7 @@ WT_SZ       equ 48
 ; form identity/layout and typed list/progress state. The clipboard-sized value
 ; keeps every established offset stable; only the role pointer moves from the
 ; reclaimed adjacent word to the new additive tail. ---
-WGT_MAX     equ 128                    ; ROB-04: resident sign-in + Summon and twelve app windows
+WGT_MAX     equ 192                    ; resident OSK adds 52 nodes; retain the original app budget
                                        ; per-widget provenance must match (KP_FIELD_MAX, sec/keyprov)
 WGI_TYPE    equ 0                     ; dd: 0 = free, else vtable index + 1
 WGI_WIN     equ 4                     ; dd: host wm_* slot (0=A 1=B 2=chat)
@@ -162,7 +162,11 @@ GUI_INPUT_MODAL_EDIT equ 2
 WGT_PAD_X   equ 16                    ; left inset inside the host slot
 WGT_PAD_Y   equ 64                    ; top inset (clears title bar + BB tile row)
 WGT_PITCH   equ 40                    ; vertical stacking pitch (proven 32+8 spacing)
-WGT_OUT_MAX equ 1152                  ; staged-reply capacity (bounded appends)
+; The Monitor getter can return a bounded 2304-byte observation (including
+; isolation details and its selected-member/native facts). Keep that observation
+; whole through WIDGETGET's id/field envelope. The original command transports
+; retain their own bounds and UDP truncation disclosure.
+WGT_OUT_MAX equ 2560                  ; staged-reply capacity (bounded appends)
 WGT_HOST_DESKTOP equ WM_MAX
 WGT_EDIT_OPEN     equ 0x0001
 WGT_EDIT_DISABLED equ 0x0002
@@ -2896,10 +2900,100 @@ wgt_label_draw:
 wgt_public_text_draw:
     mov  rax, [rel wgt_text_paint_hook]
     test rax, rax
-    jz   .native
+    jz   wgt_public_caption_draw
     jmp  rax
-.native:
+
+; Trusted adapters retain first refusal. Only their ordinary-caption fallback
+; reaches accessibility; fixed lock/recovery catalog records keep their painter.
+wgt_public_caption_draw:
+    call accessibility_public_text_draw
+    test eax, eax
+    jnz  .out
     jmp  fb_draw_str_n
+.out:
+    ret
+
+; R12=widget, RDI=already escaped/normalized caption, ordinary text-paint ABI.
+; EAX=1 handled, 0 unchanged. Lock captions keep their trusted catalog painter;
+; the lock's contained contrast backing is set through its existing backend.
+; No secret/editor pixels, form state, hit targets or credential bytes change.
+accessibility_public_text_draw:
+    xor  eax, eax
+    cmp  dword [r12 + WGI_WIN], LOCK_SLOT
+    je   .out
+    cmp  byte [rel accessibility_contrast], 0
+    jne  .paint
+    cmp  byte [rel accessibility_larger], 0
+    je   .out
+.paint:
+    push rbx
+    push rcx
+    push rdx
+    push rdi
+    push r9
+    push r10
+    push r11
+    cmp  byte [rel accessibility_contrast], 0
+    je   .size
+    mov  ebx, GUI_TOK_ACCESS_TEXT
+    mov  ecx, GUI_TOK_ACCESS_BG
+.size:
+    cmp  byte [rel accessibility_larger], 0
+    je   .normal
+    ; Existing 9x19 atlas; cap by BOTH original character budget and widget
+    ; rectangle. Never make a caption bleed into another control or focus ring.
+    cmp  dword [r12 + WGI_H], 19
+    jl   .normal
+    mov  r10d, [r12 + WGI_Y]
+    add  r10d, [r12 + WGI_H]
+    sub  r10d, 19
+    cmp  r9d, r10d
+    cmovg r9d, r10d
+    cmp  r9d, [r12 + WGI_Y]
+    jl   .normal
+    mov  eax, [r12 + WGI_X]
+    add  eax, [r12 + WGI_W]
+    sub  eax, r8d
+    jle  .done
+    xor  edx, edx
+    mov  r10d, 9
+    div  r10d
+    cmp  r11d, eax
+    cmova r11d, eax
+    ; The AA atlas is ASCII-only. Keep the original renderer for any extended
+    ; byte rather than silently replace a native accented caption with '?'.
+    xor  r10d, r10d
+.scan:
+    cmp  r10d, r11d
+    jae  .large
+    movzx eax, byte [rdi + r10]
+    test eax, eax
+    jz   .large
+    cmp  eax, 32
+    jb   .normal_restore
+    cmp  eax, 126
+    ja   .normal_restore
+    inc  r10d
+    jmp  .scan
+.large:
+    call fb_draw_str_aa_n
+    jmp  .done
+.normal_restore:
+    mov  r11d, [rsp]
+    mov  r9d, [rsp + 16]
+.normal:
+    call fb_draw_str_n
+.done:
+    pop  r11
+    pop  r10
+    pop  r9
+    pop  rdi
+    pop  rdx
+    pop  rcx
+    pop  rbx
+    mov  eax, 1
+.out:
+    ret
 
 ; wgt_sec_text(R12 = widget slot, RDI = its text, RSI = WGT_SEC_TEXT_MAX bytes)
 ;   -> RDI = the text to paint. RCQ-38 L3a (rc-sec N1, 2026-10-10 10:56:48): a
@@ -3410,17 +3504,22 @@ wgt_button_set:
 .action:
     mov  rax, [rel wgt_action_hook]
     test rax, rax
-    jz   .bad
+    jz   .semantic
     mov  edi, r12d
     mov  rsi, r13
     call rax
     test eax, eax
-    jnz  .out
+    jnz  .semantic
     mov  edi, r12d
     call wgt_slot_ptr
     mov  dword [rax + WGI_INTENT], WGT_BUTTON_INTENT_VERB_SET
     inc  qword [rax + WGI_INTENT_SEQ]
     xor  eax, eax
+    jmp  .out
+.semantic:
+    mov  edi, r12d
+    mov  rsi, r13
+    call wgt_semantic_activate
     jmp  .out
 .bad:
     mov  eax, 1
@@ -3428,6 +3527,72 @@ wgt_button_set:
     pop  r14
     pop  r13
     pop  r12
+    ret
+
+; Semantic activation is an ordinary WIDGETSET, after the command/session/
+; host-owner gates above. It dispatches the live button's existing form event
+; and application callbacks, without coordinates, keys, focus or HUMAN origin.
+; EAX 0 means dispatched, not that the application's protected action succeeded.
+; Human confirmation remains the native consumer's decision. Save both pointer
+; provenance bytes: a previous real mouse event must never authorize this call.
+; No slot access after a callback: it may close and reuse this widget's slot.
+wgt_semantic_activate:
+    push rbx
+    push r12
+    push r13
+    mov  r12d, edi
+    lea  rdi, [rel str_wf_activate]
+    call strcmp
+    test eax, eax
+    jnz  .bad
+    cmp  r12d, [rel wgt_count]
+    jae  .bad
+    mov  edi, r12d
+    call wgt_slot_ptr
+    cmp  dword [rax + WGI_TYPE], WGT_TYPE_BUTTON
+    jne  .bad
+    test dword [rax + WGI_FLAGS], 1
+    jz   .bad
+    test dword [rax + WGI_EDIT], WGT_EDIT_DISABLED
+    jnz  .bad
+    mov  edx, [rax + WGI_WIN]
+    cmp  edx, WM_MAX
+    jae  .bad
+    lea  rcx, [rel wm_state]
+    cmp  dword [rcx + rdx*4], WM_VISIBLE
+    jne  .bad
+    call wgt_flyout_painted
+    jc   .bad
+    mov  edi, r12d
+    call wgt_slot_ptr
+    mov  dword [rax + WGI_INTENT], WGT_BUTTON_INTENT_VERB_SET
+    inc  qword [rax + WGI_INTENT_SEQ]
+    movzx ebx, byte [rel wm_pointer_origin]
+    mov  bh, [rel wm_pointer_gesture_origin]
+    mov  byte [rel wm_pointer_origin], WM_PTR_ORIGIN_INJECTED
+    mov  byte [rel wm_pointer_gesture_origin], WM_PTR_ORIGIN_INJECTED
+    mov  rax, [rel wgt_form_event_hook]
+    test rax, rax
+    jz   .click
+    mov  edi, r12d
+    call rax
+.click:
+    mov  rax, [rel wgt_click_hook]
+    test rax, rax
+    jz   .restore
+    mov  edi, r12d
+    call rax
+.restore:
+    mov  [rel wm_pointer_origin], bl
+    mov  [rel wm_pointer_gesture_origin], bh
+    xor  eax, eax
+    jmp  .out
+.bad:
+    mov  eax, 1
+.out:
+    pop  r13
+    pop  r12
+    pop  rbx
     ret
 
 ; --- per-type GET-field: validate the field name -> RAX = live value ptr
@@ -5124,6 +5289,15 @@ cmd_verb_widgetget:
     call strcmp
     test eax, eax
     jz   .get_census
+    ; Help pages use the same original content admission; the selector is not
+    ; a new read principal and never calls a replacement type callback.
+    mov rdi,r13
+    call wgt_help_page_selector
+    test eax,eax
+    jz .not_help_page
+    mov edx,eax
+    jmp .content_dispatch
+.not_help_page:
     ; A public editor page stays on the original content/identity authority path.
     mov rdi,r13
     call wgt_editor_page_selector
@@ -5452,6 +5626,12 @@ wgt_content_emit:
     jae  .bad
     cmp  eax, 3
     jb   .bad
+    cmp eax,[rel app_reader_type]
+    je .appreader_type
+    cmp eax,[rel help_view_type]
+    je .helptext_type
+    cmp eax,[rel text_view_type]
+    je .textview_type
     cmp eax,[rel wgt_editor_type]
     je .editor_type
     cmp  eax, [rel wgt_scalar_toggle_type]
@@ -5468,6 +5648,57 @@ wgt_content_emit:
 .toggle_type:
     lea  rsi, [rel str_wt_toggle]
     jmp .scalar_type
+.appreader_type:
+    ; Generic app-reader GET deliberately withholds its app-fed body. The
+    ; typed observer exports only its public rectangle, never body/binding,
+    ; length, scroll, callback output or current app authority.
+    test dword [rbx + WGI_FLAGS], 1
+    jz .bad
+    cmp dword [rbx + WGI_LAYER], 0
+    jne .bad
+    push rax
+    mov ecx, [rbx + WGI_WIN]
+    call wgt_overlay_host_shown
+    pop rax                         ; preserves CF and registration index
+    jc .bad
+    lea rsi, [rel str_wct_appreader_name]
+    lea rdx, [rel ar_get]            ; exact null getter identity, never called
+    mov r15d, 18
+    jmp .registered_type
+.textview_type:
+    cmp byte [rel session_locked], SESSION_LOCKED
+    je .bad
+    ; The exact Text Viewer getter exposes opened-instance counts only.
+    ; No file bytes, path, selected-source binding or callback is consulted.
+    test dword [rbx + WGI_FLAGS], 1
+    jz .bad
+    cmp dword [rbx + WGI_LAYER], 0
+    jne .bad
+    push rax
+    mov ecx, [rbx + WGI_WIN]
+    call wgt_overlay_host_shown
+    pop rax
+    jc .bad
+    lea rsi, [rel str_wct_textview_name]
+    lea rdx, [rel text_view_get]
+    mov r15d, 20
+    jmp .registered_type
+.helptext_type:
+    ; Help state is public only for the current visible focused Help host.
+    ; Compare the native registration, never invoke a replacement callback.
+    test dword [rbx + WGI_FLAGS], 1
+    jz .bad
+    cmp dword [rbx + WGI_LAYER], 0
+    jne .bad
+    push rax
+    mov ecx, [rbx + WGI_WIN]
+    call wgt_overlay_host_shown
+    pop rax
+    jc .bad
+    lea rsi, [rel str_wct_helptext_name]
+    lea rdx, [rel help_view_get]
+    mov r15d, 19
+    jmp .registered_type
 .editor_type:
     mov ecx,[rbx+WGI_WIN]
     call wgt_overlay_host_shown
@@ -5716,6 +5947,39 @@ wgt_content_emit:
     test rax, rax
     jz   .bad
 .existing_content:
+    cmp r15d, 20
+    jne .existing_help_content
+    ; Original getter owns full native birth/stamped-host/open binding and
+    ; produces only bounded numeric state. Preflight before the typed header.
+    mov edi, r12d
+    lea rsi, [rel str_wf_value]
+    call text_view_get
+    test rax, rax
+    jz .bad
+.existing_help_content:
+    cmp r15d, 19
+    jne .content_mode
+    ; Preflight before emitting anything. The original Help state reader owns
+    ; live view/birth/stamped WM identity, lock and bounded navigation checks.
+    ; It neither binds nor navigates, and no text or callback is read here.
+    mov edi, r12d
+    lea rsi, [rel str_wct_helptext_state]
+    call help_view_get
+    test rax, rax
+    jz .bad
+.content_mode:
+    cmp ebp,0x10000000
+    jb .not_help_content_page
+    cmp r15d,19
+    jne .bad
+    mov edi,r12d
+    mov esi,ebp
+    xor edx,edx                       ; preflight: no record before whole slice fits
+    call wgt_help_content_page
+    test eax,eax
+    jz .bad
+    jmp .emit_identity
+.not_help_content_page:
     cmp ebp,3
     jb .legacy_content_mode
     cmp r15d,17                       ; page selectors admit only public editor
@@ -5749,6 +6013,15 @@ wgt_content_emit:
     call wgt_out_str
     mov  edi, [rbx + WGI_TYPE]
     call wgt_out_dec
+    lea rdi, [rel str_wct_textview_context]
+    cmp r15d, 20
+    je .context
+    lea rdi, [rel str_wct_helptext_context]
+    cmp r15d, 19
+    je .context
+    lea rdi, [rel str_wct_appreader_context]
+    cmp r15d, 18
+    je .context
     lea  rdi, [rel str_wct_secret_context]
     cmp  r15d, 16
     je   .context
@@ -5843,6 +6116,12 @@ wgt_content_emit:
     call wgt_editor_content
     jmp .out
 .legacy_content:
+    cmp r15d, 20
+    je .row_geometry
+    cmp r15d, 19
+    je .row_geometry
+    cmp r15d, 18
+    je .row_geometry
     cmp  r15d, 16
     je   .row_geometry
     cmp  r15d, 15
@@ -5908,7 +6187,7 @@ wgt_content_emit:
     cmp  dword [rbx + WGI_TYPE], WGT_TYPE_TEXTFIELD
     je   .textfield_fields
     cmp  dword [rbx + WGI_TYPE], WGT_TYPE_BUTTON
-    jne  .label_end                     ; label/menu advertise no button state or mutation
+    jne  .label_end                     ; label/menu use their own declared built-in setter
     lea  rdi, [rel str_wct_disabled]
     call wgt_out_str
     xor  edi, edi
@@ -5972,8 +6251,46 @@ wgt_content_emit:
     lea  rdi, [rel str_wct_console_grid_end]
     jmp  .emit_end
 .declared_grid:
+    cmp r15d, 20
+    jne .declared_help_geometry
+    lea rdi, [rel str_wct_helptext_space]
+    call wgt_out_str
+    mov edi, r12d
+    lea rsi, [rel str_wf_value]
+    call text_view_get                  ; same single-threaded original read
+    mov rdi, rax
+    call wgt_out_str
+    lea rdi, [rel str_wct_textview_end]
+    jmp .emit_end
+.declared_help_geometry:
+    cmp r15d, 19
+    jne .other_geometry
+    ; Single-threaded native observation: no callback, rebind or navigation
+    ; occurs between preflight and this exact same read. Legacy content keeps
+    ; text withheld; an explicit Help page adds one bounded public slice.
+    lea rdi, [rel str_wct_helptext_space]
+    call wgt_out_str
+    mov edi, r12d
+    lea rsi, [rel str_wct_helptext_state]
+    call help_view_get
+    mov rdi, rax
+    call wgt_out_str
+    cmp ebp,0x10000000
+    jb .help_navigation_end
+    mov edi,r12d
+    mov esi,ebp
+    mov edx,1
+    call wgt_help_content_page
+    jmp .out
+.help_navigation_end:
+    lea rdi, [rel str_wct_helptext_end]
+    jmp .emit_end
+.other_geometry:
+    cmp r15d, 18                      ; app-reader body remains fixed withheld
+    je .withheld_geometry
     cmp  r15d, 16                      ; exact registered secret: fixed word only
     jne  .not_secret_geometry
+.withheld_geometry:
     lea  rdi, [rel str_wct_secret_end]
     jmp  .emit_end
 .not_secret_geometry:
@@ -5990,6 +6307,12 @@ wgt_content_emit:
     mov  edi, [rbx + WGI_COLS]
     call wgt_out_dec
 .geometry_end:
+    lea  rdi, [rel str_wct_separator_end]
+    cmp  r15d, 14
+    je   .emit_end
+    lea  rdi, [rel str_wct_console_grid_legacy_end]
+    cmp  r15d, 15
+    je   .emit_end
     lea  rdi, [rel str_wct_row_end]
     jmp  .emit_end
 .toggle_value:
@@ -6695,6 +7018,216 @@ wgt_out_dec:
 .skip:
     ret
 
+; Help text page selector: content_help.<record>.<byte offset>. Record zero
+; is the public title; record N+1 is native block N. Canonical decimals only,
+; record <=65535 and offset <=1024. Encoded selectors cannot overlap editor,
+; chart or image modes. Recognition does not grant admission to any type.
+wgt_help_page_selector:
+    push rbx
+    push r12
+    lea rsi,[rel str_wct_help_page_prefix]
+.prefix:
+    mov al,[rsi]
+    test al,al
+    jz .record
+    cmp al,[rdi]
+    jne .bad
+    inc rdi
+    inc rsi
+    jmp .prefix
+.record:
+    mov rbx,rdi
+    call wgt_parse_dec
+    test rcx,rcx
+    jz .bad
+    cmp rcx,5
+    ja .bad
+    cmp rax,65535
+    ja .bad
+    cmp byte [rdx],'.'
+    jne .bad
+    cmp rcx,1
+    je .offset
+    cmp byte [rbx],'0'
+    je .bad
+.offset:
+    mov r12d,eax
+    lea rdi,[rdx+1]
+    mov rbx,rdi
+    call wgt_parse_dec
+    test rcx,rcx
+    jz .bad
+    cmp rcx,4
+    ja .bad
+    cmp rax,1024
+    ja .bad
+    cmp byte [rdx],0
+    jne .bad
+    cmp rcx,1
+    je .ok
+    cmp byte [rbx],'0'
+    je .bad
+.ok:
+    shl r12d,11
+    or eax,r12d
+    or eax,0x10000000
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; EDI exact admitted Help id, ESI selector, EDX 0 preflight / 1 emit. The
+; original Help getter supplies the title/block through its trusted native
+; composition and live/birth/host/lock checks. Never read value/text (the form
+; token), navigate, bind, allocate, call a hook, or infer mutation authority.
+; Each page carries <=128 public bytes as hex. Even with full-width identity,
+; rectangle and navigation, the complete typed record is <WGT_OUT_MAX.
+; Native BSP observation cannot rebind/navigate between preflight and emit.
+wgt_help_content_page:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp,40                       ; 32-byte native field + emit flag
+    mov qword [rsp],0
+    mov [rsp+32],edx
+    mov r12d,edi
+    mov r13d,esi
+    lea rsi,[rel str_wct_help_blocks]
+    call help_view_get
+    test rax,rax
+    jz .bad
+    mov rdi,rax
+    call wgt_parse_dec
+    test rcx,rcx
+    jz .bad
+    cmp rcx,5
+    ja .bad
+    cmp rax,65535
+    ja .bad
+    cmp byte [rdx],0
+    jne .bad
+    mov ebp,eax                       ; original native block count
+    mov r14d,r13d
+    shr r14d,11
+    and r14d,65535
+    cmp r14d,ebp
+    ja .bad
+    lea rsi,[rel str_wct_help_title]
+    test r14d,r14d
+    jz .read
+    mov dword [rsp],'bloc'
+    mov word [rsp+4],'k:'
+    lea edi,[r14d-1]
+    lea rsi,[rsp+6]
+    call fmt_dec
+    mov byte [rsp+rax+6],0
+    mov rsi,rsp
+.read:
+    mov edi,r12d
+    call help_view_get
+    test rax,rax
+    jz .bad
+    mov rbx,rax
+    xor r15d,r15d
+.length:
+    cmp r15d,1024
+    ja .bad
+    cmp byte [rbx+r15],0
+    je .range
+    inc r15d
+    jmp .length
+.range:
+    and r13d,2047                     ; exact requested byte offset
+    cmp r13d,r15d
+    ja .bad
+    lea r14d,[r13d+128]
+    cmp r14d,r15d
+    jbe .bounded
+    mov r14d,r15d
+.bounded:
+    cmp dword [rsp+32],0
+    je .ok
+    lea rdi,[rel str_wct_help_text_index]
+    call wgt_out_str
+    ; Recover the original record index from the field we just used. Title
+    ; leaves a zero marker; block decimal is retained in the local field.
+    xor edi,edi
+    cmp dword [rsp],'bloc'
+    jne .index
+    lea rdi,[rsp+6]
+    call wgt_parse_dec
+    lea edi,[eax+1]
+.index:
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_block_count]
+    call wgt_out_str
+    mov edi,ebp
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_offset]
+    call wgt_out_str
+    mov edi,r13d
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_total]
+    call wgt_out_str
+    mov edi,r15d
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_next]
+    call wgt_out_str
+    mov edi,r14d
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_more]
+    call wgt_out_str
+    xor edi,edi
+    cmp r14d,r15d
+    setb dil
+    call wgt_out_dec
+    lea rdi,[rel str_wct_help_hex]
+    call wgt_out_str
+    cmp r13d,r14d
+    jb .hex
+    lea rdi,[rel str_wct_help_dash]
+    call wgt_out_str
+.hex:
+    cmp r13d,r14d
+    jae .end
+    movzx eax,byte [rbx+r13]
+    mov ecx,eax
+    shr eax,4
+    and ecx,15
+    lea rdx,[rel str_wct_help_digits]
+    mov al,[rdx+rax]
+    mov cl,[rdx+rcx]
+    mov [rsp],al
+    mov [rsp+1],cl
+    mov byte [rsp+2],0
+    mov rdi,rsp
+    call wgt_out_str
+    inc r13d
+    jmp .hex
+.end:
+    lea rdi,[rel str_wct_help_page_end]
+    call wgt_out_str
+.ok:
+    mov eax,1
+    jmp .out
+.bad:
+    xor eax,eax
+.out:
+    add rsp,40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; --- gui/widget data ---------------------------------------------------------
 align 8
 ; Stock secret input: its public WGI_VAL is ALWAYS a mask. The one focused
@@ -6745,9 +7278,22 @@ wgt_secret_clear:
     pop  rdi
     ret
 
+; Native on-screen keys use the pointer's real source without modifying the
+; keyboard origin or enrolling/trusting any keyboard device.
+wgt_secret_pointer_key:
+    xor r8d, r8d
+    cmp byte [rel wm_pointer_origin], WM_PTR_ORIGIN_HUMAN
+    sete r8b
+    jmp wgt_secret_key.edit
 wgt_secret_key:
+    xor r8d, r8d
+    cmp byte [rel input_key_origin], KO_HUMAN
+    sete r8b
+.edit:
     push rbx
     push r12
+    push r13
+    mov r13d, r8d
     mov  r12d, edi
     mov  ebx, eax
     cmp  edi, [rel wgt_secret_owner]
@@ -6778,8 +7324,8 @@ wgt_secret_key:
 .mask:
     ; Sticky across edits, even deletion to empty. Only an explicit full clear
     ; starts a clean buffer. A final HUMAN Enter never sanitizes prior input.
-    cmp  byte [rel input_key_origin], KO_HUMAN
-    je   .origin
+    test r13d, r13d
+    jnz .origin
     mov  byte [rel wgt_secret_tainted], 1
 .origin:
     call wgt_secret_revise
@@ -6810,6 +7356,7 @@ wgt_secret_key:
     call wgt_draw_id
 .done:
     mov  eax, 1
+    pop  r13
     pop  r12
     pop  rbx
     ret
@@ -6817,6 +7364,7 @@ wgt_secret_key:
 ; Non-secret custody metadata only. Saturation invalidates deferred gestures
 ; forever this boot rather than permitting revision wrap/ABA.
 wgt_secret_revise:
+    call lock_peek_end                 ; no revealed pixels survive an editor revision
     cmp  qword [rel wgt_secret_revision], -1
     je   .out
     inc  qword [rel wgt_secret_revision]
@@ -6999,7 +7547,7 @@ str_wf_content_mode: db "content_mode", 0
 str_wf_content_refusal: db "content_refusal", 0
 str_wct_image_refusal_context: db " kind=image_refusal source=",0
 str_wct_image_refusal: db " refusal=",0
-str_wct_image_refusal_end: db " read=bound_refusal set=unchecked authority=unchecked action=na end=1",0
+str_wct_image_refusal_end: db " base_set=rect,sel read=bound_refusal builtin_set=none set=unchecked authority=unchecked action=na end=1",0
 str_wct_start: db " widget content v=1 id=", 0
 str_wct_context: db " type=1 source=", 0
 str_wct_label_context: db " type=3 source=", 0
@@ -7011,26 +7559,49 @@ str_wct_numeric_context: db " kind=numeric source=", 0
 str_wct_chart_mode_context: db " kind=chart_mode source=", 0
 str_wct_chart_mode_raw: db " mode_raw=", 0
 str_wct_chart_mode: db " mode=", 0
-str_wct_chart_mode_end: db " read=mode set=unchecked authority=unchecked action=na end=1", 0
+str_wct_chart_mode_end: db " base_set=rect,sel read=mode builtin_set=mode set=unchecked authority=unchecked action=na end=1", 0
 str_wct_chart_context: db " kind=chart source=", 0
 str_wct_chart_count: db " count=", 0
 str_wct_chart_scale: db " scale=", 0
-str_wct_chart_end: db " read=count,scale set=unchecked authority=unchecked action=na end=1", 0
-str_wct_chart_samples_end: db " read=count,scale,samples set=unchecked authority=unchecked action=na end=1", 0
+str_wct_chart_end: db " base_set=rect,sel read=count,scale builtin_set=mode set=unchecked authority=unchecked action=na end=1", 0
+str_wct_chart_samples_end: db " base_set=rect,sel read=count,scale,samples builtin_set=mode set=unchecked authority=unchecked action=na end=1", 0
 str_wct_listview_context: db " kind=listview source=", 0
 str_wct_listview_selection: db " selection=", 0
 str_wct_listview_scroll: db " scroll=", 0
-str_wct_listview_end: db " read=selection,scroll set=unchecked authority=unchecked action=na end=1", 0
+str_wct_listview_end: db " base_set=rect,sel read=selection,scroll builtin_set=mode,open,overlay,parents,expanded,disabled,selection,value,scroll,text set=unchecked authority=unchecked action=na end=1", 0
 
 str_wct_tabstrip_context: db " kind=tabstrip source=", 0
 str_wct_menu_context: db " kind=menu source=", 0
 str_wct_menu_open: db " open=1", 0
 str_wct_overlay_context: db " kind=overlay source=", 0
 str_wct_col_context: db " kind=col source=", 0
+str_wct_appreader_name: db "appreader", 0
+str_wct_appreader_context: db " kind=appreader source=", 0
+str_wct_textview_name: db "textview",0
+str_wct_textview_context: db " kind=textview source=",0
+str_wct_textview_end: db " content=withheld base_set=rect,sel read=geometry,state builtin_set=readonly builtin_navigation=textnav set=unchecked authority=unchecked action=na end=1",0
+str_wct_helptext_name: db "helptext", 0
+str_wct_helptext_context: db " kind=helptext source=", 0
+str_wct_help_page_prefix: db "content_help.",0
+str_wct_help_blocks: db "blocks",0
+str_wct_help_title: db "title",0
+str_wct_help_text_index: db " text_index=",0
+str_wct_help_block_count: db " blocks=",0
+str_wct_help_offset: db " offset=",0
+str_wct_help_total: db " total=",0
+str_wct_help_next: db " next=",0
+str_wct_help_more: db " more=",0
+str_wct_help_hex: db " text_hex=",0
+str_wct_help_dash: db "-",0
+str_wct_help_digits: db "0123456789abcdef",0
+str_wct_help_page_end: db " text_complete=1 base_set=rect,sel read=geometry,state,public_text builtin_set=navigate set=unchecked authority=unchecked action=na end=1",0
+str_wct_helptext_state: db "state", 0
+str_wct_helptext_space: db " ", 0
+str_wct_helptext_end: db " content=withheld base_set=rect,sel read=geometry,state builtin_set=navigate set=unchecked authority=unchecked action=na end=1", 0
 str_wct_secret_context: db " kind=secret source=", 0
-str_wct_secret_end: db " value=withheld read=geometry set=unchecked authority=unchecked action=na end=1", 0
+str_wct_secret_end: db " value=withheld base_set=rect,sel read=geometry builtin_set=none set=unchecked authority=unchecked action=na end=1", 0
 str_wct_console_grid_context: db " kind=console_grid source=", 0
-str_wct_console_grid_end: db " read=geometry,grid_handle,cols,rows set=unchecked authority=unchecked action=na end=1", 0
+str_wct_console_grid_end: db " base_set=rect,sel read=geometry,grid_handle,cols,rows builtin_set=feed,input,close,minimize,restore,spawn set=unchecked authority=unchecked action=na end=1", 0
 str_wct_separator_context: db " kind=separator source=", 0
 str_wct_grid_context: db " kind=grid source=", 0
 str_wct_row_context: db " kind=row source=", 0
@@ -7040,7 +7611,9 @@ str_wct_row_w: db " w=", 0
 str_wct_row_h: db " h=", 0
 str_wct_grid_rows: db " rows=", 0
 str_wct_grid_cols: db " cols=", 0
-str_wct_row_end: db " read=geometry set=unchecked authority=unchecked action=na end=1", 0
+str_wct_separator_end: db " base_set=rect,sel read=geometry builtin_set=none set=unchecked authority=unchecked action=na end=1",0
+str_wct_console_grid_legacy_end: db " base_set=rect,sel read=geometry builtin_set=feed,input,close,minimize,restore,spawn set=unchecked authority=unchecked action=na end=1",0
+str_wct_row_end: db " base_set=rect,sel read=geometry builtin_set=value,text,disabled set=unchecked authority=unchecked action=na end=1", 0
 str_wct_status_context: db " kind=status source=", 0
 str_wct_progress_context: db " kind=progress source=", 0
 str_wct_progress_text_mode: db " text_mode=", 0
@@ -7049,22 +7622,22 @@ str_wct_progress_cadence: db " cadence=", 0
 str_wct_progress_phase: db " phase=", 0
 str_wct_progress_ticks: db " ticks=", 0
 str_wct_progress_job_id: db " job_id=", 0
-str_wct_progress_end: db " read=value,max,text_mode,indeterminate,cadence,phase,ticks,job_id builtin_set=value,max,text_mode,indeterminate,cadence,job_id set=unchecked authority=unchecked action=na end=1", 0
+str_wct_progress_end: db " base_set=rect,sel read=value,max,text_mode,indeterminate,cadence,phase,ticks,job_id builtin_set=value,max,text_mode,indeterminate,cadence,job_id set=unchecked authority=unchecked action=na end=1", 0
 str_wct_slider_min: db " min=", 0
 str_wct_slider_max: db " max=", 0
 str_wct_slider_step: db " step=", 0
-str_wct_slider_end: db " read=value,min,max,step set=unchecked authority=unchecked action=na end=1", 0
+str_wct_slider_end: db " base_set=rect,sel read=value,min,max,step builtin_set=value,min,max,step,disabled set=unchecked authority=unchecked action=na end=1", 0
 str_wct_toggle_value: db " value=", 0
-str_wct_toggle_end: db " read=value set=unchecked authority=unchecked action=na end=1", 0
+str_wct_toggle_end: db " base_set=rect,sel read=value builtin_set=value,disabled set=unchecked authority=unchecked action=na end=1", 0
 str_wct_principal: db " principal=", 0
 str_wct_text: db " text_hex=", 0
 str_wct_complete: db " text_complete=", 0
 str_wct_disabled: db " disabled=", 0
 str_wct_submits: db " submits=", 0
-str_wct_textfield_end: db " read=value,text,disabled,submits builtin_set=value,text,disabled set=unchecked authority=unchecked action=na end=1", 0
+str_wct_textfield_end: db " base_set=rect,sel read=value,text,disabled,submits builtin_set=value,text,disabled set=unchecked authority=unchecked action=na end=1", 0
 str_wct_open: db " open=", 0
-str_wct_end: db " read=value,disabled,open set=value,disabled authority=unchecked action=na end=1", 0
-str_wct_label_end: db " read=value,text set=unchecked authority=unchecked action=na end=1", 0
+str_wct_end: db " base_set=rect,sel read=value,disabled,open builtin_set=value,label,disabled,open,action set=value,disabled authority=unchecked action=na end=1", 0
+str_wct_label_end: db " base_set=rect,sel read=value,text builtin_set=value,text,disabled set=unchecked authority=unchecked action=na end=1", 0
 str_wf_census:    db "census", 0
 str_wc_start: db " widget census v=1 id=", 0
 str_wc_life: db " life=", 0
@@ -7128,7 +7701,7 @@ str_wo_cat_vacant: db "-", 0
 str_wo_cat_end: db " end=1", 0
 str_wo_e_type:  db " widget new=ERR bad_type expected=button|textfield|label", 0
 str_wo_e_win:   db " widget new=ERR bad_win max=8", 0
-str_wo_e_full:  db " widget new=ERR full max=128", 0
+str_wo_e_full:  db " widget new=ERR full max=192", 0
 str_wo_e_id:    db " widget op=ERR bad_id (WIDGETLIST enumerates live ids)", 0
 str_wo_e_field: db " widget op=ERR bad_field expected=value|text|label|role|sel", 0
 str_wo_e_size:  db " widget set=ERR oversize max=31", 0
@@ -7174,7 +7747,7 @@ str_wct_image_natural_w: db " natural_w=",0
 str_wct_image_natural_h: db " natural_h=",0
 str_wct_image_output_w: db " output_w=",0
 str_wct_image_output_h: db " output_h=",0
-str_wct_image_end: db " read=bound_state set=unchecked authority=unchecked action=na end=1",0
+str_wct_image_end: db " base_set=rect,sel read=bound_state builtin_set=none set=unchecked authority=unchecked action=na end=1",0
 
 %include "gui/widget_toggle_change.inc"
 %include "gui/widget_guard.inc"
@@ -7185,3 +7758,5 @@ str_wct_image_end: db " read=bound_state set=unchecked authority=unchecked actio
 %include "gui/widget_sensitive.inc"
 
 %include "gui/widget_editor.inc"
+
+str_wf_activate: db "activate",0

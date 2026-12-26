@@ -1,0 +1,52 @@
+{
+  "schema": "paos.driver-domain.full-pair.v1",
+  "files": {
+    "DDKERN": {
+      "size": 13181952,
+      "sha256": "48d2014a935c92cc8111e2f46f6495345a8e5f68eb565b80107c317d34397fd7"
+    },
+    "DDINIT.ZST": {
+      "size": 976196699,
+      "sha256": "8dde26a2b2ddf643051d780159a569d504bab821e177cd7959834a2bd1fcd715"
+    },
+    "profile.bin": {
+      "size": 280,
+      "sha256": "8d812690543476728c4127f3ab2d314a3aad0a4148b1c9dee97d0338da78dc9a"
+    },
+    "profile.inc": {
+      "size": 1556,
+      "sha256": "4e2facec501e27f44902b9361b77d49eb4d2159a7bd4922de40ed9d91b2e4d68"
+    },
+    "closure.json": {
+      "size": 4205385,
+      "sha256": "0f4b698bf64db4bb436d4608da5ae4e2bf8a082cc58fd1cf76163c6aba813336"
+    }
+  },
+  "lab_only": true,
+  "release_allowed": false,
+  "description": "T6-1 identical full Linux comparison arms from frozen stage461 packed-module inputs with the existing disposable lab SSH and exact return oracle; full-pair.json unchanged",
+  "second_stage": {
+    "sums": {
+      "path": "etc/paos/stage2.sha256",
+      "sha256": "cc18bfd7b6e5e9adcf131753795de4e96fce9881a5652f778e237d1fd8355a43",
+      "size": 294
+    },
+    "parts": [
+      {
+        "path": "etc/paos/stage2/part-00.cpio.xz",
+        "size": 111784224,
+        "sha256": "b672a21bdabca94f72fa581ccbab8043511c7f29c9aba240ab8caadd9daea0ad"
+      },
+      {
+        "path": "etc/paos/stage2/part-01.cpio.xz",
+        "size": 248249644,
+        "sha256": "44d54896dc0a4d460b0e98dec9cd26d783ae5b2f00dadd5cba86fdc1f1f22398"
+      },
+      {
+        "path": "etc/paos/stage2/part-02.cpio.xz",
+        "size": 397980096,
+        "sha256": "d03cdb054b1e0c39ef597e0bc3d0906388f2b69cc6ee56706b2bfea09503a26c"
+      }
+    ]
+  }
+}

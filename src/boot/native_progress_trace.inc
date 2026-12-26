@@ -2,8 +2,9 @@
 ; PNPFD002,224B: nonce8,phase16,handle24,measuredD32,acceptedPBH1[128]64,
 ; accepted flag192, full watchdog status200,TSC208,reserved zero216.
 ; 2=watchdog CALL returned (not success);3=validator accepted;4=pre-EBS path
-; about to start (before memory-map/allocation/EBS work). Only phase3/4 bind
-; the handoff. Later writes overwrite earlier progress, never early Entry.
+; about to start (before memory-map/allocation/EBS work);5=replay-floor call
+; returned (not persistence/success). Phases3/4/5 bind the accepted handoff.
+; Later writes overwrite earlier progress, never early Entry.
 ; All are best effort positive lower bounds; persist-then-nonreturn remains
 ; possible. No call after EBS/child return, no readback/retry/policy consumer.
 %macro PAOS_NATIVE_PROGRESS_CODE 0
@@ -36,7 +37,7 @@ native_progress_mark:
     mov r12d,eax
     cmp r12d,2
     jb %%out
-    cmp r12d,4
+    cmp r12d,5
     ja %%out
     cmp r12d,2
     je %%phase_ok

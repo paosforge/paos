@@ -1,6 +1,6 @@
 ;; MODULE sec/node_identity
 ;; LAYER 5
-;; EXPORTS node_identity_generate_proof, node_identity_bootstrap, node_identity_active, node_identity_public, node_identity_sign, node_identity_sign_active, node_identity_verify, node_identity_envelope_export, node_identity_envelope_import, node_identity_clear_runtime, node_identity_selftest, node_identity_selftest_consumer
+;; EXPORTS node_identity_generate_proof, node_identity_bootstrap, node_identity_active, node_identity_public, node_identity_sign, node_identity_sign_active, node_identity_verify, node_identity_envelope_export, node_identity_envelope_import, node_identity_clear_runtime, node_identity_selftest, node_identity_selftest_consumer, node_identity_reason_name
 ;; IMPORTS core/lib/ed25519, core/lib/aes256_gcm, core/csprng, core/lib/mem, boot/serial
 ;; CAPS
 ;; OWNER saga:sec
@@ -304,12 +304,22 @@ nid_create:
     lea  rdx, [rel nid_seed_scratch]
     lea  rcx, [rel nid_nonce_scratch]
     call nid_seal_seed
-    pop  r12
+    mov r12d,eax
+    lea rdi,[rel nid_nonce_scratch]
+    xor esi,esi
+    mov edx,12
+    call memset
+    mov eax,r12d
+    pop r12
     ret
 .fail:
     lea  rdi, [rel nid_seed_scratch]
     xor  esi, esi
     mov  edx, 32
+    call memset
+    lea rdi,[rel nid_nonce_scratch]
+    xor esi,esi
+    mov edx,12
     call memset
     mov  eax, -1
     pop  r12
@@ -519,15 +529,95 @@ node_identity_clear_runtime:
     xor  eax, eax
     ret
 
+; ----------------------------------------------------------------------------
+; node_identity_reason_name — observation only (rc-root 12-19 12:07:09).
+;   in: none.  out: RAX = NUL-terminated finite name of the terminal branch of
+;   this boot's single node_identity_store_bootstrap attempt, latched there
+;   (not_attempted until it runs). Clobbers RAX, RDX only. AUTHSTAT renders it;
+;   no admission, refusal, writer or retry reads it.
+; ----------------------------------------------------------------------------
+NIR_NOT_ATTEMPTED   equ 0
+NIR_ACTIVE          equ 1
+NIR_RETIRED         equ 2
+NIR_LEGACY          equ 3
+NIR_DATA_UNBOUND    equ 4
+NIR_KAT             equ 5
+NIR_CUSTODY         equ 6
+NIR_CONTEXT         equ 7
+NIR_OWNER           equ 8
+NIR_NODE            equ 9
+NIR_ENTROPY         equ 10
+NIR_JOURNAL         equ 11
+NIR_DATA_REFUSED    equ 12
+NIR_DUAL_PRESENT    equ 13
+NIR_ABSENCE_CHANGED equ 14
+NIR_CREATE_FAILED   equ 15
+NIR_ACTIVATE_FAILED equ 16
+NIR_COUNT           equ 17
+NIR_NAME_BYTES      equ 16
+node_identity_reason_name:
+    movzx eax, byte [rel nid_bootstrap_reason]
+    cmp  eax, NIR_COUNT
+    jb   .known
+    xor  eax, eax
+.known:
+    shl  eax, 4
+    lea  rdx, [rel nid_reason_names]
+    add  rax, rdx
+    ret
+%macro NIR_NAME 1
+%%s: db %1,0
+    times NIR_NAME_BYTES-($-%%s) db 0
+%endmacro
+; Constant, read-only: fixed-width finite names indexed by NIR_*.
+nid_reason_names:
+    NIR_NAME "not_attempted"
+    NIR_NAME "active"
+    NIR_NAME "retired"
+    NIR_NAME "legacy"
+    NIR_NAME "data_unbound"
+    NIR_NAME "kat"
+    NIR_NAME "custody"
+    NIR_NAME "context"
+    NIR_NAME "owner"
+    NIR_NAME "node"
+    NIR_NAME "entropy"
+    NIR_NAME "journal"
+    NIR_NAME "data_refused"
+    NIR_NAME "dual_present"
+    NIR_NAME "absence_changed"
+    NIR_NAME "create_failed"
+    NIR_NAME "activate_failed"
+%if $-nid_reason_names != NIR_COUNT*NIR_NAME_BYTES
+%error "nid_reason_names must hold exactly NIR_COUNT fixed-width names"
+%endif
+
 ; Return 1 only for the runtime-valid state accepted by node_identity_public.
 ; Observers must not infer Ed25519 enrollment from the RSA owner key id.
 node_identity_active:
+%ifdef PAOS_NODE_IDENTITY_DURABLE_COMPOSITION
+    sub rsp,8
+    call node_identity_store_runtime_current
+    add rsp,8
+    test eax,eax
+    jnz .bad
+%endif
     xor  eax, eax
     cmp  byte [rel nid_runtime_valid], 1
     sete al
     ret
+.bad:
+    xor eax,eax
+    ret
 
 node_identity_public:
+%ifdef PAOS_NODE_IDENTITY_DURABLE_COMPOSITION
+    sub rsp,8
+    call node_identity_store_runtime_current ; preserves arguments; expires changed custody
+    add rsp,8
+    test eax,eax
+    jnz .bad
+%endif
     test rdi, rdi
     jz   .bad
     cmp  rsi, 32
@@ -628,6 +718,11 @@ node_identity_sign:
     mov  r14, rdx
     mov  r15, rcx
     mov  rbx, r8
+%ifdef PAOS_NODE_IDENTITY_DURABLE_COMPOSITION
+    call node_identity_store_runtime_current
+    test eax,eax
+    jnz .fail
+%endif
     cmp  rsi, 32
     jne  .fail
     cmp  r13, 64
@@ -670,6 +765,13 @@ node_identity_sign:
 ; or plaintext seed; node_identity_sign unwraps into the serialized scratch and
 ; wipes it on every exit.
 node_identity_sign_active:
+%ifdef PAOS_NODE_IDENTITY_DURABLE_COMPOSITION
+    sub rsp,8
+    call node_identity_store_runtime_current ; preserves arguments; expires changed custody
+    add rsp,8
+    test eax,eax
+    jnz .bad
+%endif
     cmp  byte [rel nid_active_kek_valid], 1
     jne  .bad
     ; A validity byte is state, not authorization.  Refuse either compiled KAT
@@ -1165,6 +1267,7 @@ nid_public_check:   times 32 db 0
 nid_aad:            times 48 db 0
 
 nid_aad_domain: db "PaOS-node-id-v1!"
+nid_bootstrap_reason: db 0           ; NIR_*, observation only; see node_identity_reason_name
 nid_test_nonce: db 0,0,0,0,0,0,0,0,0,0,0,1 ; SELF-TEST ONLY (fixed vectors); production never seals with it
 nid_hex_digits: db "0123456789abcdef"
 nid_public_hex: times 65 db 0

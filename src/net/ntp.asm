@@ -1,6 +1,6 @@
 ;; MODULE net/ntp
 ;; LAYER 4
-;; EXPORTS ntp_first_commit_us, ntp_first_commit_origin, ntp_reply_view, ntp_reply_start_ms, ntp_reply_done_ms, ntp_route_revoke, ntp_sample_t1_1, ntp_sample_t1_2, ntp_sample_t1_3, ntp_sample_t1_4, ntp_sample_t4_1, ntp_sample_t4_2, ntp_sample_t4_3, ntp_sample_t4_4, ntp_init, ntp_mark_ready, ntp_sync_start, ntp_sync_start_ip, ntp_sync_wall_offset, ntp_origin, ntp_receipt_origin, ntp_tick, ntp_wire_ingest, ntp_applied, ntp_offset_ms, ntp_delay_ms, ntp_stratum, ntp_state, ntp_reason, ntp_server_port, ntp_timeout_phase, ntp_arp_tx, ntp_query_tx, ntp_rx_udp, ntp_rx_match, ntp_sample_count, ntp_selected_sample, ntp_wall_offset_before, ntp_wall_offset_after, ntp_sync_mono_start, ntp_sync_mono_commit, ntp_rtc_reads_before, ntp_rtc_reads_after, ntp_rtc_writes_before, ntp_rtc_writes_after, ntp_guard_start_ms, ntp_guard_deadline_ms, ntp_guard_fire_ms, ntp_guard_fired, ntp_receipt_valid, ntp_receipt_persisted, ntp_receipt_objid, ntp_receipt_version, ntp_receipt_owner, ntp_receipt_schema, ntp_receipt_checksum, ntp_receipt_utc_us, ntp_receipt_offset_fp, ntp_receipt_delay_fp, ntp_receipt_server_ip, ntp_receipt_samples, ntp_receipt_selected, ntp_receipt_stratum, ntp_m_ready, ntp_m_query, ntp_m_apply
+;; EXPORTS ntp_first_commit_us, ntp_first_commit_origin, ntp_reply_view, ntp_reply_start_ms, ntp_reply_done_ms, ntp_route_revoke, ntp_sample_t1_1, ntp_sample_t1_2, ntp_sample_t1_3, ntp_sample_t1_4, ntp_sample_t4_1, ntp_sample_t4_2, ntp_sample_t4_3, ntp_sample_t4_4, ntp_init, ntp_mark_ready, ntp_sync_start, ntp_sync_start_ip, ntp_sync_wall_offset, ntp_origin, ntp_receipt_origin, ntp_tick, ntp_wire_ingest, ntp_applied, ntp_offset_ms, ntp_delay_ms, ntp_stratum, ntp_state, ntp_reason, ntp_server_port, ntp_timeout_phase, ntp_arp_tx, ntp_query_tx, ntp_rx_udp, ntp_rx_match, ntp_sample_count, ntp_selected_sample, ntp_wall_offset_before, ntp_wall_offset_after, ntp_sync_mono_start, ntp_sync_mono_commit, ntp_rtc_reads_before, ntp_rtc_reads_after, ntp_rtc_writes_before, ntp_rtc_writes_after, ntp_receipt_valid, ntp_receipt_persisted, ntp_receipt_objid, ntp_receipt_version, ntp_receipt_owner, ntp_receipt_schema, ntp_receipt_checksum, ntp_receipt_utc_us, ntp_receipt_offset_fp, ntp_receipt_delay_fp, ntp_receipt_server_ip, ntp_receipt_samples, ntp_receipt_selected, ntp_receipt_stratum, ntp_m_ready, ntp_m_query, ntp_m_apply
 ;; IMPORTS lib/safe_buffer, boot/serial, core/lib/mem, core/lib/fixed, core/time, net/arp_cache, net/dns, net/udp
 ;; CAPS
 ;; OWNER saga:net
@@ -369,6 +369,8 @@ ntp_sync_start:
     mov  rax, [rel time_rtc_write_count]
     mov  [rel ntp_rtc_writes_before], rax
     mov  [rel ntp_rtc_writes_after], rax
+    ; Disarm before replacing the IRQ-visible record; publish armed last.
+    mov  byte [rel ntp_guard_armed], 0
     call boot_ms_now
     mov  [rel ntp_guard_start_ms], rax
     mov  [rel ntp_guard_deadline_ms], rax
@@ -641,20 +643,6 @@ ntp_tick:
     pop  r12
     pop  rbx
 .tick_out:
-    ret
-
-; A real monotonic deadline armed before synchronization.  It remains live
-; after wall_offset changes and can fire only from boot_ms_now, never wall time.
-ntp_timeout_guard_tick:
-    cmp  byte [rel ntp_guard_armed], 1
-    jne  .guard_out
-    call boot_ms_now
-    cmp  rax, [rel ntp_guard_deadline_ms]
-    jb   .guard_out
-    mov  [rel ntp_guard_fire_ms], rax
-    mov  byte [rel ntp_guard_fired], 1
-    mov  byte [rel ntp_guard_armed], 0
-.guard_out:
     ret
 
 ; ntp_wire_ingest(RDI=Ethernet frame, RSI=len) -> EAX=1 consumed / 0 unrelated.
@@ -1350,9 +1338,6 @@ ntp_rtc_reads_before:   dq 0
 ntp_rtc_reads_after:    dq 0
 ntp_rtc_writes_before:  dq 0
 ntp_rtc_writes_after:   dq 0
-ntp_guard_start_ms:      dq 0
-ntp_guard_deadline_ms:   dq 0
-ntp_guard_fire_ms:       dq 0
 ntp_kat_guard_offset:    dq 0
 ntp_server_ip:   dd 0
 ntp_next_hop_ip: dd 0
@@ -1365,8 +1350,6 @@ ntp_sample_count:   db 0
 ntp_selected_sample: db 0
 ntp_best_valid:     db 0
 ntp_best_stratum:   db 0
-ntp_guard_armed:    db 0
-ntp_guard_fired:    db 0
 ntp_timeout_phase: db 0
 ntp_m_ready:     db 0
 ntp_m_query:     db 0

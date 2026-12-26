@@ -94,6 +94,15 @@ hook_image_plan:
 .list:
     cmp byte [rdx],0
     jne .bad
+    ; Cache inventory is a native read, not a decoder or a cache mutation.
+    ; Resolve its live registry entry below and retain the original caller.
+    push rsi
+    mov rdi,rsi
+    lea rsi,[rel hie_cache_selector]
+    call command_hook_word_eq
+    pop rsi
+    test eax,eax
+    jnz .cache
     lea r8,[rel hie_first]
     cmp byte [rsi],0
     je .list_ok
@@ -107,6 +116,11 @@ hook_image_plan:
 .list_ok:
     mov r9d,1
     lea r10,[rel hie_list]
+    jmp .argument
+.cache:
+    lea r8,[rel hie_empty]
+    mov r9d,4
+    lea r10,[rel hie_cache]
 .argument:
     push r9
     push r10
@@ -148,13 +162,22 @@ hook_image_post:
 .publication:
     movzx eax,byte [rel hie_pending]
     dec eax
-    cmp eax,2
+    cmp eax,3
     ja .bad
     cmp byte [rel img_out_ready],1
     jne .bad
+    ; Catalog reads bind their argument pointer. IMGCACHE has no name argument
+    ; and returns its existing zero value; do not change the native ABI.
+    cmp byte [rel hie_pending],4
+    je .cache_binding
     lea rax,[rel command_hook_arg]
-    cmp [rbx+RSP_VAL],rax                ; native argument-binding contract
+    cmp [rbx+RSP_VAL],rax
     jne .bad
+    jmp .stage
+.cache_binding:
+    cmp qword [rbx+RSP_VAL],0
+    jne .bad
+.stage:
     lea r12,[rel img_out_buf]
     xor ecx,ecx
 .length:
@@ -214,7 +237,10 @@ hie_kind: db "service",0
 hie_list: db "IMGLIST",0
 hie_info: db "IMGINFO",0
 hie_dec: db "IMGDEC",0
+hie_cache: db "IMGCACHE",0
+hie_cache_selector: db "CACHE",0
+hie_empty: db 0
 hie_decode: db "DECODE",0
 hie_first: db "1",0
 hie_error: db " hook err=image_reply_incomplete",0
-hie_schema: db "v=1 scope=builtin-catalog-only list=image[:page1..3]:IMGLIST{page,n,name,fmt,bytes} get=image:<name1..63>[decode]:IMGINFO|IMGDEC name=case-sensitive[A-Za-z0-9_.-] info={imginfo,reason?,name?,fmt?,w?,h?,bpp?} decode={imgdec,reason?,name?,fmt?,w?,h?,rgba_crc32?,ms?,heap_delta,heap_now} authority=native observe=whole-reply(decode-includes-ms-and-heap) decode=synchronous-diagnostic-no-pixels-or-files set=na input=na cancel=na",0
+hie_schema: db "v=1 scope=builtin-catalog-only list=image[:page1..3]:IMGLIST{page,n,name,fmt,bytes}|image:cache:IMGCACHE{n,bytes,hits,misses,evictions,entry=name:wxh:bytes} get=image:<name1..63>[decode]:IMGINFO|IMGDEC name=case-sensitive[A-Za-z0-9_.-] info={imginfo,reason?,name?,fmt?,w?,h?,bpp?} decode={imgdec,reason?,name?,fmt?,w?,h?,rgba_crc32?,ms?,heap_delta,heap_now} authority=native observe=whole-reply(decode-includes-ms-and-heap) decode=synchronous-diagnostic-no-pixels-or-files set=na input=na cancel=na",0
